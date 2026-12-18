@@ -264,7 +264,14 @@ fn insert_chapter(
         ],
     )?;
     let chapter_id = tx.last_insert_rowid();
-    insert_segments(tx, chapter_id, 0, ctx.narrator, segs)
+    insert_segments(
+        tx,
+        chapter_id,
+        0,
+        Some(ctx.narrator),
+        SegmentStatus::Pending,
+        segs,
+    )
 }
 
 /// 从 `first_idx` 起连续编号插入句子。
@@ -272,7 +279,8 @@ pub fn insert_segments(
     tx: &Transaction<'_>,
     chapter_id: i64,
     first_idx: u32,
-    narrator: i64,
+    character_id: Option<i64>,
+    status: SegmentStatus,
     segs: &[NewSegment],
 ) -> Result<(), ProjectError> {
     let mut stmt = tx.prepare_cached(
@@ -290,9 +298,9 @@ pub fn insert_segments(
             s.text_raw,
             s.text_spoken,
             s.lang.as_code(),
-            narrator,
+            character_id,
             s.pause_ms,
-            SegmentStatus::Pending.as_str(),
+            status.as_str(),
             NORMALIZER_VERSION
         ])?;
     }

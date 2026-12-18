@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 写接口：改一句的文字、人工覆盖朗读文本、书的结构、章是否朗读。
+//! 所有改动内容的写操作都把受影响句子置为 Stale（M1 还没有渲染，等价于 Pending）。
+
+use aw_import::est_duration_ms;
+use aw_text::Lang;
+use rusqlite::{Transaction, params};
+
+use crate::create::{insert_segments, now_secs};
+use crate::read::SegmentInfo;
+use crate::segments::{self, NewSegment};
+use crate::{Project, ProjectError, SegmentKind, SegmentStatus, Structure};
+
+const QUOTES: &[char] = &['“', '”', '「', '」', '『', '』', '‘', '’', '"', '\''];
+
+impl Project {
+    /// 改一句的原文并重新规范化。重新分出多句时把这一句替换成多句、重新编号本章（一个事务）；
+    /// 新句继承原句的段落序号和说话人。返回新句子。
+    pub fn update_segment_text(
+        &self,
+        id: i64,
+        new_raw: &str,
+    ) -> Result<Vec<SegmentInfo>, ProjectError> {
+        let text = new_raw.trim();
+        if text.is_empty() {
+            return Err(ProjectError::Invalid(
+                "文字不能为空；不想朗读这一句可以把朗读文本改成空".into(),
+            ));
+        }
+        let old = self.segment(id)?;
+        let character: Option<i64> = self.conn.query_row(
+            "SELECT character_id FROM segment WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let new = self.resegment(&old, text)?;
+        let n = u32::try_from(new.len()).unwrap_or(u32::MAX);
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM segment WHERE id = ?1", [id])?;
+        if n > 1 {
+            tx.execute(
+                "UPDATE segment SET idx = idx + ?1 WHERE chapter_id = ?2 AND idx > ?3",
+                params![n - 1, old.chapter_id, old.idx],
+            )?;
+        }
+        insert_segments(
+            &tx,
+            old.chapter_id,
+            old.idx,
+            character,
+            SegmentStatus::Stale,
+            &new,
+        )?;
+        if old.kind == SegmentKind::Heading {
+            tx.execute(
+                "UPDATE chapter SET title = ?1 WHERE id = ?2",
+                params![text, old.chapter_id],
+            )?;
+        }
+        refresh_chapter_stats(&tx, old.chapter_id)?;
+        touch(&tx, self.book_id)?;
+        tx.commit()?;
+        let mut out = self.segments(old.chapter_id, old.idx, n)?;
+        out.truncate(new.len());
+        Ok(out)
+    }
+
+    fn resegment(&self, old: &SegmentInfo, text: &str) -> Result<Vec<NewSegment>, ProjectError> {
+        let lexicon = self.load_lexicon()?;
+        if old.kind == SegmentKind::Heading {
+            return Ok(vec![segments::heading(text, old.lang, &lexicon)]);
+        }
+        let mut new = segments::paragraph(text, old.para_idx, old.lang, &lexicon);
+        if new.is_empty() {
+            return Err(ProjectError::Invalid("文字里没有可以朗读的内容".into()));
+        }
+        // 没有引号时沿用原句的旁白 / 对话类型（对话中间的一句本身不带引号）
+        if !text.contains(QUOTES) {
+            for s in new.iter_mut().filter(|s| s.kind != SegmentKind::Pause) {
+                s.kind = old.kind;
+            }
+        }
+        Ok(new)
+    }
+
+    /// 人工覆盖朗读文本。之后规范化重算会跳过这一句。
+    pub fn set_spoken_text(&self, id: i64, text: &str) -> Result<(), ProjectError> {
+        let n = self.conn.execute(
+            "UPDATE segment SET text_spoken = ?1, spoken_override = 1, status = ?2 WHERE id = ?3",
+            params![text, SegmentStatus::Stale.as_str(), id],
+        )?;
+        ensure_found(n)
+    }
+
+    pub fn set_structure(&self, structure: Structure) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "UPDATE book SET structure = ?1, updated_at = ?2 WHERE id = ?3",
+            params![structure.as_str(), now_secs(), self.book_id],
+        )?;
+        Ok(())
+    }
+
+    /// 是否朗读只影响渲染和导出，不改句子内容，所以不置 Stale。
+    pub fn set_chapter_narrate(&self, chapter_id: i64, narrate: bool) -> Result<(), ProjectError> {
+        let n = self.conn.execute(
+            "UPDATE chapter SET narrate = ?1 WHERE id = ?2 AND book_id = ?3",
+            params![narrate, chapter_id, self.book_id],
+        )?;
+        ensure_found(n)
+    }
+}
+
+fn ensure_found(rows: usize) -> Result<(), ProjectError> {
+    if rows == 0 {
+        Err(ProjectError::Invalid("找不到对应的记录".into()))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn touch(tx: &Transaction<'_>, book_id: i64) -> Result<(), ProjectError> {
+    tx.execute(
+        "UPDATE book SET updated_at = ?1 WHERE id = ?2",
+        params![now_secs(), book_id],
+    )?;
+    Ok(())
+}
+
+/// 按句子原文重算章的字数和预计时长（不算标题句和停顿句）。
+fn refresh_chapter_stats(tx: &Transaction<'_>, chapter_id: i64) -> Result<(), ProjectError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT text_raw, lang FROM segment WHERE chapter_id = ?1 AND kind NOT IN ('Heading', 'Pause')",
+    )?;
+    let rows = stmt.query_map([chapter_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let (mut chars, mut ms) = (0u64, 0u64);
+    for row in rows {
+        let (raw, lang) = row?;
+        chars += raw.chars().filter(|c| !c.is_whitespace()).count() as u64;
+        ms += est_duration_ms(&raw, Lang::from_code(&lang).unwrap_or(Lang::Zh));
+    }
+    tx.execute(
+        "UPDATE chapter SET char_count = ?1, est_duration_ms = ?2 WHERE id = ?3",
+        params![
+            i64::try_from(chars).unwrap_or(i64::MAX),
+            i64::try_from(ms).unwrap_or(i64::MAX),
+            chapter_id
+        ],
+    )?;
+    Ok(())
+}
