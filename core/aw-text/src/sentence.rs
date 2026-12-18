@@ -21,7 +21,7 @@ const EN_ABBREVIATIONS: &[&str] = &[
 const CLOSERS: &[char] = &['”', '’', '」', '』', '）', ')', '】', '》', '〉', ']'];
 
 /// 按中英文标点把一段文字切成句子。返回的句子去掉首尾空白，不含空句。
-/// 中文：`。！？!?` 和单个 `…` 是断点，`……`、`——` 不断；英文：`. ! ?` 后跟空白和大写字母（或引号）才断，
+/// 中文：`。！？!?` 和单个 `…` 是断点，`……`、`——` 不断，夹在中文之间的半角 `.` 也断；英文：`. ! ?` 后跟空白和大写字母（或引号）才断，
 /// 避开缩写、首字母、小数和省略号。
 pub fn split_sentences(text: &str, lang: Lang) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
@@ -61,7 +61,11 @@ fn break_after(chars: &[char], i: usize, lang: Lang) -> Option<usize> {
     let is_break = match c {
         '。' | '！' | '？' | '!' | '?' => true,
         '…' => run_end - i == 1,
-        '.' => lang == Lang::En && run_end - i == 1 && !is_abbreviation(chars, i),
+        '.' if run_end - i != 1 => false,
+        '.' => match lang {
+            Lang::En => !is_abbreviation(chars, i),
+            Lang::Zh => zh_halfwidth_period(chars, i),
+        },
         _ => false,
     };
     if !is_break {
@@ -74,9 +78,20 @@ fn break_after(chars: &[char], i: usize, lang: Lang) -> Option<usize> {
     }
     end = absorb_closers(chars, end);
     match lang {
-        Lang::Zh if c != '.' => Some(end),
-        _ => en_boundary_ok(chars, end).then_some(end),
+        Lang::Zh => Some(end),
+        Lang::En => en_boundary_ok(chars, end).then_some(end),
     }
+}
+
+/// 中文里的半角句点（低质量 TXT 常见）：前面是中文、后面是中文 / 右引号 / 段尾时当句末。
+/// 前面是英文字母或数字（`Dr.`、`3.5`）、后面是空白时都不断。
+fn zh_halfwidth_period(chars: &[char], i: usize) -> bool {
+    let wide = |c: char| !c.is_ascii() && !c.is_whitespace();
+    let prev_ok = i > 0 && wide(chars[i - 1]);
+    let next_ok = chars
+        .get(i + 1)
+        .is_none_or(|&n| wide(n) || CLOSERS.contains(&n));
+    prev_ok && next_ok
 }
 
 fn run_end(chars: &[char], i: usize, c: char) -> usize {
@@ -176,17 +191,33 @@ fn limit_into(text: &str, lang: Lang, out: &mut Vec<String>) {
 }
 
 /// 在第一类有可用切点的标点里，找切开后左半最接近一半的字节位置（切在标点之后）。
+/// 一次遍历累加前缀长度，O(n)；原来每个候选都从头量一遍，整章一行时是平方复杂度。
 fn best_cut(text: &str, lang: Lang, total: usize) -> Option<usize> {
     let half = total / 2;
+    // 切点之后必须还有非空白内容
+    let content_end = text.trim_end().len();
     for class in CUT_CLASSES {
-        let best = text
-            .char_indices()
-            .filter(|(_, c)| class.contains(c))
-            .map(|(b, c)| b + c.len_utf8())
-            .filter(|&pos| !text[pos..].trim().is_empty())
-            .min_by_key(|&pos| measure(&text[..pos], lang).abs_diff(half));
-        if best.is_some() {
-            return best;
+        let mut count = 0;
+        let mut prev_ws = true;
+        let mut best: Option<(usize, usize)> = None; // (与一半的差, 位置)
+        for (b, c) in text.char_indices() {
+            let ws = c.is_whitespace();
+            let starts_unit = match lang {
+                Lang::Zh => !ws,
+                Lang::En => !ws && prev_ws,
+            };
+            count += usize::from(starts_unit);
+            prev_ws = ws;
+            let pos = b + c.len_utf8();
+            if class.contains(&c) && pos < content_end {
+                let diff = count.abs_diff(half);
+                if best.is_none_or(|(d, _)| diff < d) {
+                    best = Some((diff, pos));
+                }
+            }
+        }
+        if let Some((_, pos)) = best {
+            return Some(pos);
         }
     }
     None

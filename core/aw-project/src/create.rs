@@ -256,7 +256,7 @@ struct ChapterCtx<'a> {
     lexicon: Lexicon,
 }
 
-/// 逐章处理：读段落 → 分句 → 规范化 → 一个事务插入。每章之间检查取消并回报进度。
+/// 逐章处理：读段落 → 分句 → 规范化 → 一个事务插入。每章、每段之前检查取消，每章回报进度。
 fn insert_chapters(
     conn: &mut Connection,
     ctx: &ChapterCtx<'_>,
@@ -275,7 +275,7 @@ fn insert_chapters(
             .parent
             .and_then(|p| volumes.iter().find(|v| v.0 == p))
             .map(|v| v.1);
-        let segs = chapter_segments(ctx, node);
+        let segs = chapter_segments(ctx, node, cancel)?;
         let tx = conn.transaction()?;
         insert_chapter(&tx, ctx, node, idx, volume_id, &segs)?;
         tx.commit()?;
@@ -291,9 +291,17 @@ fn insert_chapters(
     Ok((segment_count, chars))
 }
 
-fn chapter_segments(ctx: &ChapterCtx<'_>, node: &PreviewNode) -> Vec<NewSegment> {
+/// 一章分句、规范化。每段之前检查取消：整章很长时也能及时响应。
+fn chapter_segments(
+    ctx: &ChapterCtx<'_>,
+    node: &PreviewNode,
+    cancel: &AtomicBool,
+) -> Result<Vec<NewSegment>, ProjectError> {
     let mut segs = vec![segments::heading(&node.title, ctx.language, &ctx.lexicon)];
     for (i, para) in ctx.book.chapter_paragraphs(node).iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
         let para_idx = u32::try_from(i + 1).unwrap_or(u32::MAX);
         segs.extend(segments::paragraph(
             para,
@@ -302,7 +310,7 @@ fn chapter_segments(ctx: &ChapterCtx<'_>, node: &PreviewNode) -> Vec<NewSegment>
             &ctx.lexicon,
         ));
     }
-    segs
+    Ok(segs)
 }
 
 fn insert_chapter(
@@ -371,4 +379,41 @@ pub fn insert_segments(
         ])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_chapter_book(dir: &Path, paragraphs: usize) -> ImportedBook {
+        let body: String = (0..paragraphs)
+            .map(|i| format!("第{i}段正文。\n\n"))
+            .collect();
+        let path = dir.join("书.txt");
+        std::fs::write(&path, format!("第一章 甲\n\n{body}")).expect("写 TXT");
+        aw_import::open_source(&path).expect("导入")
+    }
+
+    /// 整章一段很长时，取消要在章内生效，不能等这一章处理完。
+    #[test]
+    fn chapter_segments_checks_cancel_per_paragraph() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let book = one_chapter_book(dir.path(), 50);
+        let ctx = ChapterCtx {
+            book: &book,
+            book_id: 1,
+            narrator: 1,
+            language: Lang::Zh,
+            lexicon: Lexicon::empty(),
+        };
+        let node = book.preview.chapters().next().expect("章");
+        let not_cancelled = AtomicBool::new(false);
+        let segs = chapter_segments(&ctx, node, &not_cancelled).expect("没取消");
+        assert_eq!(segs.len(), 51);
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            chapter_segments(&ctx, node, &cancelled),
+            Err(ProjectError::Cancelled)
+        ));
+    }
 }
