@@ -59,12 +59,7 @@ impl Project {
     }
 
     /// 改一条（原词也可以改）。返回朗读文本因此改变的句数。
-    pub fn lexicon_update(
-        &self,
-        id: i64,
-        term: &str,
-        reading: &str,
-    ) -> Result<u32, ProjectError> {
+    pub fn lexicon_update(&self, id: i64, term: &str, reading: &str) -> Result<u32, ProjectError> {
         let term = validate(term)?;
         let old = self.entry(id)?;
         self.conn

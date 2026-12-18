@@ -30,7 +30,10 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
 
 fn create(book: &ImportedBook, dir: &Path) -> (PathBuf, Duration) {
     let dest = dir.join("西游记.awproj");
-    let opts = CreateOptions { structure: Structure::Volumes, language: None };
+    let opts = CreateOptions {
+        structure: Structure::Volumes,
+        language: None,
+    };
     let (result, elapsed) =
         timed(|| create_project(book, &dest, &opts, &mut |_| {}, &AtomicBool::new(false)));
     result.expect("建项目");
@@ -42,10 +45,18 @@ fn sample_txt_100k() {
     let (book, preview) = timed(|| open_source(&sample_path()).expect("导入样本"));
     let chapters: Vec<_> = book.preview.chapters().collect();
     assert_eq!(chapters.len(), CHAPTERS);
-    assert!(chapters.iter().all(|c| c.title.starts_with('第') && c.title.contains('回')));
+    assert!(
+        chapters
+            .iter()
+            .all(|c| c.title.starts_with('第') && c.title.contains('回'))
+    );
     let chars: u32 = chapters.iter().map(|c| c.char_count).sum();
     assert!((90_000..=110_000).contains(&chars), "字数 {chars}");
-    assert!(book.preview.warnings.is_empty(), "{:?}", book.preview.warnings);
+    assert!(
+        book.preview.warnings.is_empty(),
+        "{:?}",
+        book.preview.warnings
+    );
 
     let dir = tempfile::tempdir().expect("临时目录");
     let (dest, create_time) = create(&book, dir.path());
@@ -54,7 +65,10 @@ fn sample_txt_100k() {
     let first = project.chapters().expect("章")[0].id;
     let segs = project.segments(first, 0, 10_000).expect("句子");
     assert!(segs.iter().any(|s| s.kind == SegmentKind::Dialogue));
-    assert!(segs.iter().all(|s| s.text_raw.chars().count() <= aw_text::MAX_ZH_CHARS + 20));
+    assert!(
+        segs.iter()
+            .all(|s| s.text_raw.chars().count() <= aw_text::MAX_ZH_CHARS + 20)
+    );
     if !cfg!(debug_assertions) {
         assert!(preview < PREVIEW_LIMIT, "预览用时 {preview:?}");
         assert!(create_time < CREATE_LIMIT, "建项目用时 {create_time:?}");
@@ -68,16 +82,30 @@ fn sample_txt_as_epub() {
     let epub_path = dir.path().join("西游记.epub");
     write_epub(&txt, &epub_path);
     let epub = open_source(&epub_path).expect("导入 EPUB");
-    let titles = |b: &ImportedBook| b.preview.chapters().map(|c| c.title.clone()).collect::<Vec<_>>();
+    let titles = |b: &ImportedBook| {
+        b.preview
+            .chapters()
+            .map(|c| c.title.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(titles(&epub), titles(&txt));
     let chars = |b: &ImportedBook| b.preview.chapters().map(|c| c.char_count).sum::<u32>();
     assert_eq!(chars(&epub), chars(&txt));
     let (dest, _) = create(&epub, dir.path());
-    assert_eq!(Project::open(&dest).expect("打开").chapters().expect("章").len(), CHAPTERS);
+    assert_eq!(
+        Project::open(&dest)
+            .expect("打开")
+            .chapters()
+            .expect("章")
+            .len(),
+        CHAPTERS
+    );
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// 每回一个 XHTML，加 nav 目录。
@@ -106,9 +134,14 @@ fn write_epub(book: &ImportedBook, path: &Path) {
             escape(&ch.title)
         );
         put(&format!("c{i}.xhtml"), &doc);
-        manifest.push_str(&format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#));
+        manifest.push_str(&format!(
+            r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#
+        ));
         spine.push_str(&format!(r#"<itemref idref="c{i}"/>"#));
-        nav.push_str(&format!(r#"<li><a href="c{i}.xhtml">{}</a></li>"#, escape(&ch.title)));
+        nav.push_str(&format!(
+            r#"<li><a href="c{i}.xhtml">{}</a></li>"#,
+            escape(&ch.title)
+        ));
     }
     put(
         "nav.xhtml",
