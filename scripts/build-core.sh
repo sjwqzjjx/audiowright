@@ -4,6 +4,10 @@
 #
 # 编译 Rust 核心 → 生成 Swift 绑定 → 打包 XCFramework，放进 app/Packages/AWCore。
 # 用法：scripts/build-core.sh [debug|release]（默认 release）
+#
+# 静态库和 Swift 绑定必须成对更新（UniFFI 运行时会校验 checksum），
+# 所以先全部生成到临时目录，都成功了才替换到目标位置。
+# 兼容 macOS 自带的 bash 3.2。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,19 +17,26 @@ CORE="$ROOT/core"
 PKG="$ROOT/app/Packages/AWCore"
 XCF="$PKG/AWCoreFFI.xcframework"
 SWIFT_OUT="$PKG/Sources/AWCore"
+# 和 Package.swift 的 .macOS(.v14) 保持一致
+export MACOSX_DEPLOYMENT_TARGET=14.0
 
 case "$PROFILE" in
-  release) CARGO_FLAGS=(--release) ;;
-  debug)   CARGO_FLAGS=() ;;
+  release) PROFILE_FLAG="--release" ;;
+  debug)   PROFILE_FLAG="" ;;
   *) echo "未知的 profile：$PROFILE（只支持 debug 或 release）" >&2; exit 2 ;;
 esac
 
-LIB="$CORE/target/$TARGET/$PROFILE/libaw_ffi.a"
+# 尊重 CARGO_TARGET_DIR 和 .cargo/config 里的 target-dir
+TARGET_DIR="$(cd "$CORE" && cargo metadata --format-version 1 --no-deps \
+  | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
+LIB="$TARGET_DIR/$TARGET/$PROFILE/libaw_ffi.a"
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "==> cargo build ($PROFILE)"
-cargo build --manifest-path "$CORE/Cargo.toml" -p aw-ffi --target "$TARGET" "${CARGO_FLAGS[@]}"
+# shellcheck disable=SC2086  # PROFILE_FLAG 为空时不能传空字符串参数
+(cd "$CORE" && cargo build -p aw-ffi --target "$TARGET" $PROFILE_FLAG)
 
 echo "==> 生成 Swift 绑定"
 (cd "$CORE" && cargo run --quiet -p uniffi-bindgen -- \
@@ -36,11 +47,12 @@ cp "$WORK"/gen/*.h "$WORK/headers/"
 cat "$WORK"/gen/*.modulemap > "$WORK/headers/module.modulemap"
 
 echo "==> 打包 XCFramework"
-rm -rf "$XCF"
-xcodebuild -create-xcframework -library "$LIB" -headers "$WORK/headers" -output "$XCF" > /dev/null
+xcodebuild -create-xcframework -library "$LIB" -headers "$WORK/headers" \
+  -output "$WORK/AWCoreFFI.xcframework" > /dev/null
 
+echo "==> 替换产物"
 mkdir -p "$SWIFT_OUT"
-rm -f "$SWIFT_OUT"/*.swift.generated
+rm -rf "$XCF"
+mv "$WORK/AWCoreFFI.xcframework" "$XCF"
 cp "$WORK"/gen/*.swift "$SWIFT_OUT/"
 echo "==> 完成：$XCF"
-ls "$WORK/gen"

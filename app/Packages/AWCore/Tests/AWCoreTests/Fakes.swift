@@ -4,42 +4,65 @@
 import AWCore
 import Foundation
 
+struct UnrelatedSwiftError: Error {}
+
 /// 测试用 TTS 引擎：每个字 240 个采样；可配置失败的句子、每次耗时、返回的采样数。
+/// 所有计数都在锁内读写。
 final class FakeTtsEngine: TtsEngine, @unchecked Sendable {
     static let samplesPerChar = 240
 
     private let lock = NSLock()
     private var inFlight = 0
-    private(set) var peak = 0
-    private(set) var calls = 0
-    private(set) var engineSeconds: Double = 0
+    private var _peak = 0
+    private var _calls = 0
+    private var _engineSeconds: Double = 0
+
+    var peak: Int { lock.withLock { _peak } }
+    var calls: Int { lock.withLock { _calls } }
+    var engineSeconds: Double { lock.withLock { _engineSeconds } }
 
     let delay: Duration
     let failingTexts: Set<String>
+    let unrelatedErrorTexts: Set<String>
     let fixedSampleCount: Int?
+    /// 每次调用开始时回调（参数是第几次调用，从 1 开始），用来在确定的时机触发取消。
+    let onCall: @Sendable (Int) -> Void
 
-    init(delay: Duration = .milliseconds(20), failingTexts: Set<String> = [], fixedSampleCount: Int? = nil) {
+    init(
+        delay: Duration = .milliseconds(20),
+        failingTexts: Set<String> = [],
+        unrelatedErrorTexts: Set<String> = [],
+        fixedSampleCount: Int? = nil,
+        onCall: @escaping @Sendable (Int) -> Void = { _ in }
+    ) {
         self.delay = delay
         self.failingTexts = failingTexts
+        self.unrelatedErrorTexts = unrelatedErrorTexts
         self.fixedSampleCount = fixedSampleCount
+        self.onCall = onCall
     }
 
     func synthesize(req: TtsRequest) async throws -> TtsAudio {
         let start = ContinuousClock.now
-        lock.withLock {
-            calls += 1
+        let call = lock.withLock {
+            _calls += 1
             inFlight += 1
-            peak = max(peak, inFlight)
+            _peak = max(_peak, inFlight)
+            return _calls
         }
+        onCall(call)
         try? await Task.sleep(for: delay)
         lock.withLock { inFlight -= 1 }
         if failingTexts.contains(req.text) {
             throw EngineError.Failed(message: "boom")
         }
+        if unrelatedErrorTexts.contains(req.text) {
+            throw UnrelatedSwiftError()
+        }
         let n = fixedSampleCount ?? req.text.count * Self.samplesPerChar
         let samples = [Float](repeating: 0.25, count: n)
         let elapsed = ContinuousClock.now - start
-        lock.withLock { engineSeconds += Double(elapsed.components.attoseconds) / 1e18 + Double(elapsed.components.seconds) }
+        lock.withLock { _engineSeconds += Double(elapsed.components.attoseconds) / 1e18 + Double(elapsed.components.seconds) }
         return TtsAudio(sampleRate: 24_000, floatSamples: samples)
     }
 }

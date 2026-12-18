@@ -45,10 +45,26 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let sample_rate: u32 = args[3].parse()?;
     let chapters = parse_chapters(&args[5])?;
     let cover_jpeg = args.get(8).map(std::fs::read).transpose()?;
-    let meta = M4bMeta { title: args[6].clone(), author: args[7].clone(), cover_jpeg };
+    let meta = M4bMeta {
+        title: args[6].clone(),
+        author: args[7].clone(),
+        cover_jpeg,
+    };
     let asc = aac_lc_config(sample_rate, 1)?;
-    write_m4b(Path::new(&args[4]), &frames, asc, sample_rate, &chapters, &meta)?;
-    println!("写出 {}：{} 帧，{} 章", args[4], frames.len(), chapters.len());
+    write_m4b(
+        Path::new(&args[4]),
+        &frames,
+        asc,
+        sample_rate,
+        &chapters,
+        &meta,
+    )?;
+    println!(
+        "写出 {}：{} 帧，{} 章",
+        args[4],
+        frames.len(),
+        chapters.len()
+    );
     Ok(())
 }
 
@@ -57,7 +73,10 @@ fn parse_chapters(spec: &str) -> Result<Vec<Chapter>, Box<dyn std::error::Error>
         .filter(|s| !s.is_empty())
         .map(|item| {
             let (ms, title) = item.split_once('=').ok_or("章节格式应为 毫秒=标题")?;
-            Ok(Chapter { title: title.to_owned(), start_ms: ms.parse()? })
+            Ok(Chapter {
+                title: title.to_owned(),
+                start_ms: ms.parse()?,
+            })
         })
         .collect()
 }

@@ -9,6 +9,6 @@ mod render;
 
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use events::{CoreEvent, CoreEventListener};
-pub use render::{CancelToken, RenderResult, render_batch};
+pub use render::{CancelToken, RenderError, RenderResult, render_batch};
 
 uniffi::setup_scaffolding!("awcore");

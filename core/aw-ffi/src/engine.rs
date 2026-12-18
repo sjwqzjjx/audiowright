@@ -12,7 +12,7 @@ pub struct TtsRequest {
 
 /// 单声道 PCM 音频。采样用小端 Float32 字节传递：UniFFI 对 `Vec<f32>` 逐元素序列化，
 /// 60 秒音频往返要 200 ms 以上；`Vec<u8>` 在 Swift 侧是 `Data`，整块拷贝。
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, PartialEq, uniffi::Record)]
 pub struct TtsAudio {
     pub sample_rate: u32,
     pub pcm_f32le: Vec<u8>,
@@ -20,9 +20,23 @@ pub struct TtsAudio {
 
 const BYTES_PER_SAMPLE: usize = 4;
 
+/// 只输出采样率和字节数，避免日志和断言失败时打印几 MB 的音频。
+impl std::fmt::Debug for TtsAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TtsAudio")
+            .field("sample_rate", &self.sample_rate)
+            .field("pcm_bytes", &self.pcm_f32le.len())
+            .finish()
+    }
+}
+
 impl TtsAudio {
+    /// 从 Float32 采样构造（转成小端字节）。
     pub fn from_samples(sample_rate: u32, samples: &[f32]) -> Self {
-        let pcm_f32le = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut pcm_f32le = Vec::with_capacity(samples.len() * BYTES_PER_SAMPLE);
+        samples
+            .iter()
+            .for_each(|s| pcm_f32le.extend_from_slice(&s.to_le_bytes()));
         Self {
             sample_rate,
             pcm_f32le,
@@ -34,6 +48,7 @@ impl TtsAudio {
         self.pcm_f32le.len() / BYTES_PER_SAMPLE
     }
 
+    /// 解码成 Float32 采样。
     pub fn samples(&self) -> Vec<f32> {
         self.pcm_f32le
             .chunks_exact(BYTES_PER_SAMPLE)

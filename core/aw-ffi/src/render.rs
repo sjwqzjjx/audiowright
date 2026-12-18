@@ -9,7 +9,25 @@ use crate::engine::TtsAudio;
 pub struct RenderResult {
     pub index: u32,
     pub audio: Option<TtsAudio>,
-    pub error: Option<String>,
+    pub error: Option<RenderError>,
+}
+
+/// 单句失败的原因。`message` 是引擎给的原始信息，界面文案由 Swift 侧本地化。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RenderError {
+    Cancelled,
+    Unavailable { message: String },
+    Failed { message: String },
+}
+
+impl From<EngineError> for RenderError {
+    fn from(e: EngineError) -> Self {
+        match e {
+            EngineError::Cancelled => Self::Cancelled,
+            EngineError::Unavailable { message } => Self::Unavailable { message },
+            EngineError::Failed { message } => Self::Failed { message },
+        }
+    }
 }
 
 use std::sync::Arc;
@@ -17,10 +35,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::StreamExt;
 
-use crate::engine::{TtsEngine, TtsRequest};
+use crate::engine::{EngineError, TtsEngine, TtsRequest};
 use crate::events::{CoreEvent, CoreEventListener};
-
-const CANCELLED: &str = "cancelled";
 
 /// 显式取消令牌。UniFFI 不会把 Swift 的 Task 取消传到 Rust，
 /// 所以由调用方在 `withTaskCancellationHandler` 里调用 `cancel()`。
@@ -47,7 +63,8 @@ impl CancelToken {
 
 /// 按 `concurrency`（0 视为 1）并发合成 `texts`，结果按输入顺序返回。
 /// 单句失败不影响其他句；每句结束时向 `listener` 推送一个事件。
-/// 取消后尚未开始的句子不再调用引擎，结果标记为 "cancelled"（不推送事件）。
+/// 取消后尚未开始的句子不再调用引擎，结果是 `RenderError::Cancelled` 并推送 `SegmentCancelled`；
+/// 已经在合成的句子会跑完并照常推送 `SegmentDone`（引擎级的中断留到 M1 设计）。
 #[uniffi::export]
 pub async fn render_batch(
     engine: Arc<dyn TtsEngine>,
@@ -82,40 +99,47 @@ async fn render_one(
     text: String,
 ) -> RenderResult {
     if cancel.is_cancelled() {
-        return RenderResult {
-            index,
-            audio: None,
-            error: Some(CANCELLED.to_owned()),
-        };
+        return finish(listener, index, Err(RenderError::Cancelled));
     }
     let req = TtsRequest {
         text,
         voice_id: String::new(),
         seed: 0,
     };
-    match engine.synthesize(req).await {
-        Ok(audio) => {
-            listener.on_event(CoreEvent::SegmentDone {
-                index,
-                duration_ms: audio.duration_ms(),
-            });
-            RenderResult {
-                index,
-                audio: Some(audio),
-                error: None,
-            }
-        }
-        Err(e) => {
-            let message = e.to_string();
-            listener.on_event(CoreEvent::SegmentFailed {
+    let outcome = engine.synthesize(req).await.map_err(RenderError::from);
+    finish(listener, index, outcome)
+}
+
+/// 推送这一句的事件并生成结果。
+fn finish(
+    listener: &dyn CoreEventListener,
+    index: u32,
+    outcome: Result<TtsAudio, RenderError>,
+) -> RenderResult {
+    let event = match &outcome {
+        Ok(audio) => CoreEvent::SegmentDone {
+            index,
+            duration_ms: audio.duration_ms(),
+        },
+        Err(RenderError::Cancelled) => CoreEvent::SegmentCancelled { index },
+        Err(RenderError::Unavailable { message } | RenderError::Failed { message }) => {
+            CoreEvent::SegmentFailed {
                 index,
                 message: message.clone(),
-            });
-            RenderResult {
-                index,
-                audio: None,
-                error: Some(message),
             }
         }
+    };
+    listener.on_event(event);
+    match outcome {
+        Ok(audio) => RenderResult {
+            index,
+            audio: Some(audio),
+            error: None,
+        },
+        Err(e) => RenderResult {
+            index,
+            audio: None,
+            error: Some(e),
+        },
     }
 }
