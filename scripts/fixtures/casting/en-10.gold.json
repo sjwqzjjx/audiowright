@@ -1,0 +1,170 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "dialogue",
+      "speaker": "Catherine"
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Catherine"
+    },
+    {
+      "index": 3,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 4,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "Catherine"
+    },
+    {
+      "index": 6,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 8,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "Catherine"
+    },
+    {
+      "index": 10,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 12,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 14,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 15,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 17,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "Heathcliff"
+    },
+    {
+      "index": 20,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "Heathcliff"
+    },
+    {
+      "index": 22,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 23,
+      "kind": "dialogue",
+      "speaker": "Heathcliff"
+    },
+    {
+      "index": 24,
+      "kind": "dialogue",
+      "speaker": "Lockwood"
+    },
+    {
+      "index": 25,
+      "kind": "dialogue",
+      "speaker": "Heathcliff"
+    },
+    {
+      "index": 26,
+      "kind": "dialogue",
+      "speaker": "Hareton"
+    },
+    {
+      "index": 27,
+      "kind": "narration",
+      "speaker": null
+    }
+  ],
+  "characters": [
+    {
+      "name": "Catherine",
+      "aliases": [
+        "the young lady",
+        "Mrs. Heathcliff"
+      ]
+    },
+    {
+      "name": "Lockwood",
+      "aliases": [
+        "I"
+      ]
+    },
+    {
+      "name": "Heathcliff",
+      "aliases": []
+    },
+    {
+      "name": "Hareton",
+      "aliases": [
+        "the young man",
+        "he of the shabby coat"
+      ]
+    }
+  ]
+}

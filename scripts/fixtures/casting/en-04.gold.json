@@ -1,0 +1,162 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 5,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 8,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 10,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 12,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 14,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 17,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "Dr. Watson"
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 20,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 22,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 23,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 24,
+      "kind": "dialogue",
+      "speaker": "King of Bohemia"
+    },
+    {
+      "index": 25,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 26,
+      "kind": "narration",
+      "speaker": null
+    }
+  ],
+  "characters": [
+    {
+      "name": "King of Bohemia",
+      "aliases": [
+        "Count Von Kramm",
+        "the Count",
+        "our strange visitor"
+      ]
+    },
+    {
+      "name": "Sherlock Holmes",
+      "aliases": [
+        "Holmes"
+      ]
+    },
+    {
+      "name": "Dr. Watson",
+      "aliases": [
+        "Watson",
+        "I"
+      ]
+    }
+  ]
+}

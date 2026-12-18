@@ -1,0 +1,160 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 5,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 7,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 10,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 13,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 15,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 17,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 20,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 22,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 23,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 24,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 25,
+      "kind": "dialogue",
+      "speaker": "Scrooge"
+    },
+    {
+      "index": 26,
+      "kind": "dialogue",
+      "speaker": "Fred"
+    },
+    {
+      "index": 27,
+      "kind": "narration",
+      "speaker": null
+    }
+  ],
+  "characters": [
+    {
+      "name": "Scrooge",
+      "aliases": [
+        "uncle",
+        "the uncle"
+      ]
+    },
+    {
+      "name": "Fred",
+      "aliases": [
+        "Scrooge's nephew",
+        "the nephew"
+      ]
+    }
+  ]
+}

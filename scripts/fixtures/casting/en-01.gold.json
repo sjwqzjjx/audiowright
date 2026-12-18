@@ -1,0 +1,134 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 5,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 7,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 9,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 10,
+      "kind": "dialogue",
+      "speaker": "Mr. Bennet"
+    },
+    {
+      "index": 11,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "Mr. Bennet"
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "Mr. Bennet"
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "Mr. Bennet"
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 19,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 20,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "Mr. Bennet"
+    },
+    {
+      "index": 22,
+      "kind": "dialogue",
+      "speaker": "Mrs. Bennet"
+    }
+  ],
+  "characters": [
+    {
+      "name": "Mrs. Bennet",
+      "aliases": [
+        "his lady",
+        "his wife"
+      ]
+    },
+    {
+      "name": "Mr. Bennet",
+      "aliases": [
+        "my dear"
+      ]
+    }
+  ]
+}

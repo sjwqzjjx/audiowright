@@ -1,0 +1,172 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 1,
+      "kind": "dialogue",
+      "speaker": "Mr. Lorry"
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 5,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Jacques One"
+    },
+    {
+      "index": 7,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "Jacques One"
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 10,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 11,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "Jacques Two"
+    },
+    {
+      "index": 13,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Jacques Two"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 16,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 17,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 18,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "Jacques Three"
+    },
+    {
+      "index": 20,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 21,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 22,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 23,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 24,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 25,
+      "kind": "dialogue",
+      "speaker": "Monsieur Defarge"
+    },
+    {
+      "index": 26,
+      "kind": "narration",
+      "speaker": null
+    }
+  ],
+  "characters": [
+    {
+      "name": "Mr. Lorry",
+      "aliases": [
+        "the elderly gentleman"
+      ]
+    },
+    {
+      "name": "Monsieur Defarge",
+      "aliases": [
+        "Jacques",
+        "her husband"
+      ]
+    },
+    {
+      "name": "Jacques One",
+      "aliases": [
+        "one of these three"
+      ]
+    },
+    {
+      "name": "Jacques Two",
+      "aliases": [
+        "the second of the three"
+      ]
+    },
+    {
+      "name": "Jacques Three",
+      "aliases": [
+        "The last of the three"
+      ]
+    }
+  ]
+}

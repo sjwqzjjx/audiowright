@@ -1,0 +1,155 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Kevin"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 8,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 10,
+      "kind": "dialogue",
+      "speaker": "Kevin"
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "许棠"
+    },
+    {
+      "index": 12,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "许棠"
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Kevin"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "许棠"
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Kevin"
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 18,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 20,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 21,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 22,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 23,
+      "kind": "dialogue",
+      "speaker": "许棠"
+    },
+    {
+      "index": 24,
+      "kind": "dialogue",
+      "speaker": "周砚"
+    },
+    {
+      "index": 25,
+      "kind": "dialogue",
+      "speaker": "许棠"
+    }
+  ],
+  "characters": [
+    {
+      "name": "周砚",
+      "aliases": [
+        "周总",
+        "老板"
+      ]
+    },
+    {
+      "name": "许棠",
+      "aliases": [
+        "小许"
+      ]
+    },
+    {
+      "name": "Kevin",
+      "aliases": [
+        "Kevin Zhang"
+      ]
+    }
+  ]
+}
