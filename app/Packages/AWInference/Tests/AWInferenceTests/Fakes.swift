@@ -240,13 +240,26 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
     }
 }
 
-/// 假启动器：每次 launch 造一个 FakeWorker，记在 launched 里。
+/// 假启动器：每次 launch 造一个 FakeWorker，记在 launched 里。可以让接下来几次启动抛错。
 final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
+    struct LaunchFailure: Error, CustomStringConvertible {
+        var description: String { "假启动失败" }
+    }
+
     private let workers = Observed<[FakeWorker]>([])
+    private let failures = Observed<Int>(0)
 
     var launched: [FakeWorker] { workers.current }
 
+    /// 接下来 count 次 launch 抛错（不计入 launched）。
+    func failNext(_ count: Int) { failures.update { $0 = count } }
+
     func launch() throws -> any WorkerHandle {
+        var shouldFail = false
+        failures.update { remaining in
+            if remaining > 0 { remaining -= 1; shouldFail = true }
+        }
+        if shouldFail { throw LaunchFailure() }
         let worker = FakeWorker(pid: Int32(1000 + workers.current.count))
         workers.update { $0.append(worker) }
         return worker
@@ -256,5 +269,45 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
     func waitForLaunches(_ count: Int) async -> [FakeWorker] {
         _ = await workers.wait { $0.count >= count }
         return workers.current
+    }
+}
+
+/// 可推进的假时钟：now = 创建时刻 + 偏移。
+final class FakeClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let base = ContinuousClock.now
+    private var offset: Duration = .zero
+
+    var now: ContinuousClock.Instant { lock.withLock { base + offset } }
+
+    func advance(_ duration: Duration) { lock.withLock { offset += duration } }
+}
+
+/// 记录每个提交得到的结果，用来断言 continuation 恰好恢复一次。
+final class OnceRecorder: @unchecked Sendable {
+    private let results = Observed<[String: [Result<SynthesisOutput, InferenceError>]]>([:])
+    private let lock = NSLock()
+    private var tracked: [String] = []
+
+    func track(_ id: String) { lock.withLock { tracked.append(id) } }
+
+    func record(_ id: String, _ result: Result<SynthesisOutput, InferenceError>) {
+        results.update { $0[id, default: []].append(result) }
+    }
+
+    func hasResult(_ id: String) -> Bool { results.current[id] != nil }
+
+    /// 等到这个请求有结果，返回第一个；超时返回 nil。
+    func result(_ id: String) async -> Result<SynthesisOutput, InferenceError>? {
+        _ = await results.wait { $0[id] != nil }
+        return results.current[id]?.first
+    }
+
+    /// 所有提交过的请求都恰好有一个结果（先等全部有结果，超时算失败）。
+    func allExactlyOnce() async -> Bool {
+        let ids = lock.withLock { tracked }
+        _ = await results.wait { current in ids.allSatisfy { current[$0] != nil } }
+        let current = results.current
+        return ids.allSatisfy { current[$0]?.count == 1 } && Set(current.keys) == Set(ids)
     }
 }

@@ -9,8 +9,15 @@ import AWWorkerProtocol
 
 extension Scheduler {
     /// 从队首开始派给空闲的工作进程；最后按需启动新进程。
-    /// 队首是显式请求且要别的模型时切过去；队首是非显式请求而当前处于显式切换状态时，回到 configure 的模型。
+    /// 启动失败让排队请求失败后，队首可能变成别的模型，所以再走一遍；每轮至少移走一个请求，不会无限循环。
     func dispatch() {
+        repeat {
+            assignQueued()
+        } while launchWorkersIfNeeded()
+    }
+
+    /// 队首是显式请求且要别的模型时切过去；队首是非显式请求而当前处于显式切换状态时，回到 configure 的模型。
+    private func assignQueued() {
         while let head = queue.first, let item = pending[head], let current {
             if item.model.id != current.info.id {
                 guard item.explicit || item.model.id == configured?.info.id else {
@@ -26,17 +33,27 @@ extension Scheduler {
             guard let workerID = idleWorker(for: current.info.id) else { break }
             assign(head, to: workerID)
         }
-        launchWorkersIfNeeded()
     }
 
-    /// 队首（及紧随其后）要当前模型的请求还没有进程可用时，启动新进程，直到达到通道数。
-    private func launchWorkersIfNeeded() {
-        guard let current else { return }
+    /// 队首（及紧随其后）要当前模型的请求还没有进程可用时，启动新进程，直到达到有效通道数。
+    /// 返回 true 表示启动失败并让排队请求失败了，需要重新派发。
+    private func launchWorkersIfNeeded() -> Bool {
+        guard let current else { return false }
         let model = current.info
         let waiting = queue.prefix { pending[$0]?.model.id == model.id }.count
-        while activeWorkerCount < current.lanes && loadingWorkerCount(for: model.id) < waiting {
-            guard launchWorker(model) else { return }
+        while activeWorkerCount < effectiveLanes && loadingWorkerCount(for: model.id) < waiting {
+            switch launchWorker(model) {
+            case .launched: continue
+            case .failed(let failedQueued): return failedQueued
+            }
         }
+        return false
+    }
+
+    /// 有效通道数：当前模型的通道数，critical 压力期内不超过 1。
+    var effectiveLanes: Int {
+        let lanes = current?.lanes ?? 0
+        return pressureUntil == nil ? lanes : min(lanes, 1)
     }
 
     /// 不含 stopping 的工作进程数（它们都占着内存）。
@@ -67,19 +84,21 @@ extension Scheduler {
         worker.handle.send(.synthesize(WorkerJob(id: r.id, text: r.text, voice: r.voice, language: r.language, seed: r.seed)))
     }
 
+    private enum LaunchOutcome { case launched, failed(failedQueued: Bool) }
+
     /// 启动一个工作进程并发送 load。失败且该模型没有其他进程时，排队中要这个模型的请求都报 modelLoadFailed。
-    private func launchWorker(_ model: ModelInfo) -> Bool {
+    private func launchWorker(_ model: ModelInfo) -> LaunchOutcome {
         let handle: any WorkerHandle
         do {
             handle = try launcher.launch()
         } catch {
             schedulerLog.error("启动工作进程失败：\(String(describing: error), privacy: .public)")
             let hasOthers = workers.values.contains { $0.model.id == model.id && $0.state != .stopping }
-            if !hasOthers {
-                failQueued(where: { $0.model.id == model.id },
-                           with: InferenceError(.modelLoadFailed, "无法启动工作进程：\(error)"))
-            }
-            return false
+            guard !hasOthers else { return .failed(failedQueued: false) }
+            let before = queue.count
+            failQueued(where: { $0.model.id == model.id },
+                       with: InferenceError(.modelLoadFailed, "无法启动工作进程：\(error)"))
+            return .failed(failedQueued: queue.count < before)
         }
         let id = nextWorkerID
         nextWorkerID += 1
@@ -95,12 +114,12 @@ extension Scheduler {
                              idleSince: nil, peakMemoryMB: nil, eventTask: task)
         schedulerLog.info("启动工作进程 pid=\(handle.pid) 模型=\(model.id.rawValue, privacy: .public)")
         handle.send(.load(modelDir: model.directory.path, modelID: model.id))
-        return true
+        return .launched
     }
 
     // MARK: - 模型切换与停止
 
-    /// 切换工作进程使用的模型；空闲进程立即结束，忙进程做完后结束（见 finish）。
+    /// 切换工作进程使用的模型；空闲和加载中的进程立即结束，忙进程做完后结束（见 finish）。
     /// 回到 configure 的模型时恢复它的通道数和降级原因；显式模型的通道数按预算重算。
     private func switchModel(to model: ModelInfo) {
         if let configured, configured.info.id == model.id {
@@ -110,21 +129,31 @@ extension Scheduler {
             current = ResolvedModel(info: model, lanes: MemoryBudget.plan(limitMB: limit, requested: model.id).lanes)
         }
         schedulerLog.info("切换模型到 \(model.id.rawValue, privacy: .public)，通道数 \(self.current?.lanes ?? 0)")
-        stopIdleWorkers(notMatching: model.id)
+        retireWorkers { $0.model.id != model.id }
+        enforceLaneLimit()
     }
 
-    /// 结束不是指定模型的、未在合成的工作进程（idle 或 loading）。
-    func stopIdleWorkers(notMatching id: ModelID) {
-        let ids = workers.values
-            .filter { $0.model.id != id && ($0.state == .idle || $0.state == .loading) }
-            .map(\.id)
-        for workerID in ids { stopWorker(workerID) }
+    /// 让满足条件的进程退役：没在合成的立即结束，正在合成的标为 stopping、做完再结束。
+    func retireWorkers(where match: (Worker) -> Bool) {
+        let ids = workers.values.filter { $0.state != .stopping && match($0) }.map(\.id).sorted()
+        for workerID in ids { retire(workerID) }
     }
 
-    /// 标为 stopping 并结束进程；记录在 .exited 到达时移除。
+    func retire(_ workerID: Int) {
+        guard var worker = workers[workerID] else { return }
+        if worker.requestID == nil {
+            stopWorker(workerID)
+        } else if worker.state != .stopping {
+            worker.state = .stopping
+            workers[workerID] = worker
+        }
+    }
+
+    /// 标为 stopping 并结束进程（只发一次 terminate）；记录在 .exited 到达时移除，不触发重试。
     func stopWorker(_ workerID: Int) {
-        guard var worker = workers[workerID], worker.state != .stopping else { return }
+        guard var worker = workers[workerID], !worker.killed else { return }
         worker.state = .stopping
+        worker.killed = true
         workers[workerID] = worker
         worker.handle.terminate()
     }
@@ -175,7 +204,8 @@ extension Scheduler {
         }
     }
 
-    /// 回复请求并让工作进程回到空闲。id 与进程当前请求不符时忽略（例如已取消的旧请求）。
+    /// 回复请求并让工作进程回到空闲。id 与进程当前请求不符时忽略（例如已因取消超时结束的请求）。
+    /// 请求在等取消确认时，不论结果如何都以 .cancelled 结束。
     private func finish(_ id: String, on workerID: Int, with result: Result<SynthesisOutput, InferenceError>,
                         peakMemoryMB: Int?) {
         guard var worker = workers[workerID], worker.requestID == id else {
@@ -184,27 +214,17 @@ extension Scheduler {
         }
         if let peakMemoryMB { worker.peakMemoryMB = peakMemoryMB }
         worker.requestID = nil
-        if worker.state == .busy {
+        let retiring = worker.state == .stopping
+        if !retiring {
             worker.state = .idle
             worker.idleSince = now()
         }
         workers[workerID] = worker
-        pending.removeValue(forKey: id)?.reply.resume(returning: result)
-        // 模型已切换：旧模型的进程做完这一句就结束，让出通道。
-        if worker.model.id != current?.info.id { stopWorker(workerID) }
-        dispatch()
-    }
-
-    /// 进程退出：移除记录；正在处理的请求报 workerCrashed（崩溃重试由 Task 7 实现）。
-    private func workerExited(_ workerID: Int, status: Int32) {
-        guard let worker = workers.removeValue(forKey: workerID) else { return }
-        if worker.state != .stopping {
-            schedulerLog.error("工作进程异常退出 pid=\(worker.handle.pid) 状态=\(status)")
+        if let item = pending.removeValue(forKey: id) {
+            item.reply.resume(returning: item.cancelDeadline == nil ? result : .failure(Self.cancelledError))
         }
-        if let id = worker.requestID {
-            pending.removeValue(forKey: id)?.reply.resume(
-                returning: .failure(InferenceError(.workerCrashed, "工作进程异常退出（状态 \(status)）")))
-        }
+        // 标了退役，或模型已切换：做完这一句就结束，让出通道。
+        if retiring || worker.model.id != current?.info.id { stopWorker(workerID) }
         dispatch()
     }
 }

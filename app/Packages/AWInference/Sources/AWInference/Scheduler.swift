@@ -11,7 +11,8 @@ let schedulerLog = Logger(subsystem: "org.audiowright.inference", category: "Sch
 public enum MemoryPressureLevel: Sendable { case warning, critical }
 
 /// 调度者：按内存预算启动 0–4 个工作进程，先进先出派发合成请求。
-/// 派发与事件处理见 Scheduler+Dispatch.swift。
+/// 派发与事件处理见 Scheduler+Dispatch.swift；取消见 Scheduler+Cancel.swift；
+/// 崩溃重试、通道收缩、内存压力、空闲回收见 Scheduler+Lifecycle.swift。
 public actor Scheduler {
     typealias Reply = CheckedContinuation<Result<SynthesisOutput, InferenceError>, Never>
 
@@ -20,10 +21,13 @@ public actor Scheduler {
         let id: Int
         let handle: any WorkerHandle
         let model: ModelInfo
+        /// stopping 且 requestID 非空：做完当前请求再结束（模型切换、通道减少、压力）。
         var state: WorkerStatus.State
+        /// 调度者已对它调用 terminate；之后的 exited 不触发重试。
+        var killed = false
         /// 正在处理的请求（busy 时非空）。
         var requestID: String?
-        /// 进入 idle 的时间，用于空闲回收（Task 7）。
+        /// 进入 idle 的时间，用于空闲回收。
         var idleSince: ContinuousClock.Instant?
         /// 最近一次 result 报告的峰值内存。
         var peakMemoryMB: Int?
@@ -38,9 +42,11 @@ public actor Scheduler {
         /// 请求里显式指定了模型（只给测试和诊断用）。
         let explicit: Bool
         let reply: Reply
-        /// 崩溃重试次数（Task 7）。
+        /// 碰上工作进程崩溃的次数。
         var attempts: Int
         var workerID: Int?
+        /// 执行中被取消：等工作进程确认的截止时间。非空时请求一律以 .cancelled 结束。
+        var cancelDeadline: ContinuousClock.Instant?
     }
 
     let launcher: any WorkerLauncher
@@ -62,6 +68,8 @@ public actor Scheduler {
     /// 排队中的请求 id，先进先出。
     var queue: [String] = []
     var pending: [String: Pending] = [:]
+    /// critical 内存压力的恢复时间；非空时有效通道数不超过 1（不改动 configured/current 的通道数）。
+    var pressureUntil: ContinuousClock.Instant?
 
     public init(launcher: any WorkerLauncher,
                 catalog: @escaping @Sendable (URL) -> ModelCatalog = { ModelCatalog(root: $0) },
@@ -95,7 +103,8 @@ public actor Scheduler {
             configured = resolved
             current = resolved
             if previous != nil, previous != resolved.info.id { rebindQueued(to: resolved.info) }
-            stopIdleWorkers(notMatching: resolved.info.id)
+            retireWorkers { $0.model.id != resolved.info.id }
+            enforceLaneLimit()
             dispatch()
         } catch {
             schedulerLog.error("configure 失败：\(error.message, privacy: .public)")
@@ -103,6 +112,8 @@ public actor Scheduler {
             configured = nil
             current = nil
             failQueued(where: { _ in true }, with: error)
+            // 没有可用模型：空闲/加载中的进程立即结束，忙的做完再结束。
+            retireWorkers { _ in true }
         }
         return status()
     }
@@ -118,22 +129,22 @@ public actor Scheduler {
         }
     }
 
-    /// Task 7：取消排队中或执行中的请求。
-    public func cancel(id: String) {}
+    /// 取消排队中或执行中的请求；已完成、未知或已在等取消确认的 id 忽略。
+    public func cancel(id: String) { cancelRequest(id) }
 
     public func status() -> ServiceStatus {
         let list = workers.values.sorted { $0.id < $1.id }.map {
             WorkerStatus(pid: $0.handle.pid, modelID: $0.model.id, state: $0.state, peakMemoryMB: $0.peakMemoryMB)
         }
-        return ServiceStatus(configured: config != nil, modelID: current?.info.id, lanes: current?.lanes ?? 0,
+        return ServiceStatus(configured: config != nil, modelID: current?.info.id, lanes: effectiveLanes,
                              degradedReason: current?.degradedReason, queued: queue.count, workers: list)
     }
 
-    /// Task 7：内存压力。
-    public func memoryPressure(_ level: MemoryPressureLevel) {}
+    /// 内存压力：warning 结束空闲进程；critical 另外把有效通道限为 1，直到 pressureRecovery 之后。
+    public func memoryPressure(_ level: MemoryPressureLevel) { handlePressure(level) }
 
-    /// Task 7：处理超时；生产环境每秒调用一次。
-    public func tick() {}
+    /// 处理取消超时、压力恢复和空闲回收；生产环境每秒调用一次。
+    public func tick() { handleTick() }
 
     // MARK: - 校验
 
