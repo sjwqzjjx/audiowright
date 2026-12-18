@@ -80,14 +80,26 @@ pub(crate) fn tkhd(track_id: u32, duration_ms: u32, enabled: bool, is_audio: boo
     full_atom(b"tkhd", 0, flags, &b)
 }
 
-pub(crate) fn mdhd(timescale: u32, duration: u32) -> Vec<u8> {
+/// duration 超过 u32 时写 version 1（64 位时间字段）。44.1 kHz 下 u32 采样数只够约 27 小时。
+pub(crate) fn mdhd(timescale: u32, duration: u64) -> Vec<u8> {
     let mut b = Vec::new();
-    b.extend_from_slice(&[0; 8]);
-    b.extend_from_slice(&timescale.to_be_bytes());
-    b.extend_from_slice(&duration.to_be_bytes());
+    let version = match u32::try_from(duration) {
+        Ok(short) => {
+            b.extend_from_slice(&[0; 8]);
+            b.extend_from_slice(&timescale.to_be_bytes());
+            b.extend_from_slice(&short.to_be_bytes());
+            0
+        }
+        Err(_) => {
+            b.extend_from_slice(&[0; 16]);
+            b.extend_from_slice(&timescale.to_be_bytes());
+            b.extend_from_slice(&duration.to_be_bytes());
+            1
+        }
+    };
     b.extend_from_slice(&LANGUAGE_UND.to_be_bytes());
     b.extend_from_slice(&[0; 2]);
-    full_atom(b"mdhd", 0, 0, &b)
+    full_atom(b"mdhd", version, 0, &b)
 }
 
 pub(crate) fn hdlr(handler: &[u8; 4], name: &str) -> Vec<u8> {
@@ -166,7 +178,7 @@ impl AudioTrack<'_> {
         if let Some(id) = self.chapter_track_id {
             children.push(container(b"tref", &[atom(b"chap", &id.to_be_bytes())]));
         }
-        let samples = u32_len(self.frame_sizes.len()) * SAMPLES_PER_AAC_FRAME;
+        let samples = self.frame_sizes.len() as u64 * u64::from(SAMPLES_PER_AAC_FRAME);
         let mut stbl = vec![
             self.stsd(),
             stts(&vec![SAMPLES_PER_AAC_FRAME; self.frame_sizes.len()]),
@@ -260,4 +272,51 @@ fn item(kind: &[u8; 4], data_type: u32, payload: &[u8]) -> Vec<u8> {
     data.extend_from_slice(&[0; 4]); // locale
     data.extend_from_slice(payload);
     container(kind, &[atom(b"data", &data)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 在 box 字节里找到 mdhd，返回（version, duration）。
+    fn read_mdhd(bytes: &[u8]) -> (u8, u64) {
+        let pos = bytes.windows(4).position(|w| w == b"mdhd").expect("没有 mdhd");
+        let version = bytes[pos + 4];
+        let body = &bytes[pos + 8..];
+        if version == 1 {
+            // creation(8) modification(8) timescale(4) duration(8)
+            (version, u64::from_be_bytes(body[20..28].try_into().unwrap()))
+        } else {
+            // creation(4) modification(4) timescale(4) duration(4)
+            (version, u64::from(u32::from_be_bytes(body[12..16].try_into().unwrap())))
+        }
+    }
+
+    #[test]
+    fn mdhd_uses_version_0_when_duration_fits_u32() {
+        assert_eq!(read_mdhd(&mdhd(44_100, 1_000)), (0, 1_000));
+    }
+
+    #[test]
+    fn mdhd_switches_to_version_1_for_long_durations() {
+        let long = u64::from(u32::MAX) + 1;
+        assert_eq!(read_mdhd(&mdhd(44_100, long)), (1, long));
+    }
+
+    #[test]
+    fn audio_track_duration_does_not_overflow_for_30_hour_books() {
+        // 44.1 kHz 下 4_194_305 帧 ≈ 27 小时，样本数超过 u32
+        let frames = vec![1u32; 4_194_305];
+        let track = AudioTrack {
+            frame_sizes: &frames,
+            audio_specific_config: [0x12, 0x10],
+            sample_rate: 44_100,
+            duration_ms: 0,
+            data_offset: 0,
+            chapter_track_id: None,
+            avg_bitrate: 0,
+        };
+        let (_, duration) = read_mdhd(&track.to_trak());
+        assert_eq!(duration, 4_194_305 * u64::from(SAMPLES_PER_AAC_FRAME));
+    }
 }

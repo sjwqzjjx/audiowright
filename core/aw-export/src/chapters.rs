@@ -75,7 +75,7 @@ pub(crate) fn text_trak(
     let mdia = container(
         b"mdia",
         &[
-            mdhd(MOVIE_TIMESCALE, duration_ms),
+            mdhd(MOVIE_TIMESCALE, u64::from(duration_ms)),
             hdlr(b"text", "SubtitleHandler"),
             minf,
         ],
