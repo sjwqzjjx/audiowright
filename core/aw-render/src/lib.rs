@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 渲染调度与缓存。
+
+mod cache;
+mod key;
+
+pub use cache::{AudioCache, GcStats};
+pub use key::{
+    KEY_VERSION, VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed,
+};
