@@ -2,7 +2,7 @@
 // Copyright 2026 The Audiowright Authors
 
 //! 写接口：改一句的文字、人工覆盖朗读文本、书的结构、章是否朗读。
-//! 所有改动内容的写操作都把受影响句子置为 Stale（M1 还没有渲染，等价于 Pending）。
+//! 所有改动内容的写操作都把受影响句子置为 Stale 并把 rev + 1（正在合成的旧结果回来时会被丢弃）。
 
 use aw_import::est_duration_ms;
 use aw_text::Lang;
@@ -90,7 +90,8 @@ impl Project {
     /// 人工覆盖朗读文本。之后规范化重算会跳过这一句。
     pub fn set_spoken_text(&self, id: i64, text: &str) -> Result<(), ProjectError> {
         let n = self.conn.execute(
-            "UPDATE segment SET text_spoken = ?1, spoken_override = 1, status = ?2 WHERE id = ?3",
+            "UPDATE segment SET text_spoken = ?1, spoken_override = 1, status = ?2, rev = rev + 1 \
+             WHERE id = ?3",
             params![text, SegmentStatus::Stale.as_str(), id],
         )?;
         ensure_found(n)

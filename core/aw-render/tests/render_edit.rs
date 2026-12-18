@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 渲染中编辑：改的是正在合成的那一句（假引擎卡住它），结果回来时不能覆盖新内容，
+//! 句子被删时不能让循环暂停。
+
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use aw_project::{Project, SegmentStatus};
+use aw_render::{RenderEvent, VOICE_VERSION, render_key, segment_seed};
+use common::{FakeEngine, Recorder};
+
+/// 按句子当前的朗读文本算出应有的缓存键（nonce 为 0、旁白默认声音）。
+fn expected_key(path: &Path, id: i64) -> String {
+    let p = Project::open(path).unwrap();
+    let spoken = p.segment(id).unwrap().text_spoken;
+    let seed = segment_seed(p.book_seed().unwrap(), &spoken, 0);
+    render_key(&spoken, common::VOICE, VOICE_VERSION, "zh", seed)
+}
+
+fn stored_key(path: &Path, id: i64) -> Option<String> {
+    rusqlite::Connection::open(path.join("project.sqlite"))
+        .unwrap()
+        .query_row("SELECT render_key FROM segment WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn paused(rec: &Recorder) -> usize {
+    rec.count(|e| matches!(e, RenderEvent::EngineUnavailable { .. }))
+}
+
+/// 卡住第 `n` 句，开始渲染整章，等它开始合成后返回。
+fn start_holding(
+    path: &Path,
+    n: usize,
+) -> (
+    aw_render::Renderer,
+    Arc<FakeEngine>,
+    Arc<Recorder>,
+    i64,
+    i64,
+) {
+    let ch = common::chapter_ids(path)[0];
+    let seg = common::segments(path, ch)[n].clone();
+    let engine = Arc::new(FakeEngine::new(5));
+    engine.hold(&seg.text_spoken);
+    let rec = Arc::new(Recorder::default());
+    let r = common::start(path, &engine, &rec, 1);
+    r.enqueue_chapter(ch).unwrap();
+    rec.wait("卡住的句子开始合成", |e| {
+        e.contains(&RenderEvent::SegmentStarted {
+            segment_id: seg.id,
+            chapter_id: ch,
+        })
+    });
+    (r, engine, rec, ch, seg.id)
+}
+
+#[test]
+fn spoken_text_edit_of_in_flight_segment_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 3);
+    let (r, engine, rec, ch, id) = start_holding(&path, 1);
+    Project::open(&path)
+        .unwrap()
+        .set_spoken_text(id, "改过的朗读。")
+        .unwrap();
+    engine.release();
+    rec.wait("改过的句子重新合成", |_| {
+        engine.texts().iter().any(|t| t == "改过的朗读。")
+    });
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    assert_eq!(paused(&rec), 0);
+    assert!(common::all_ready(&path, ch));
+    assert_eq!(stored_key(&path, id), Some(expected_key(&path, id)));
+}
+
+#[test]
+fn text_edit_of_in_flight_segment_does_not_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 3);
+    let (r, engine, rec, ch, id) = start_holding(&path, 1);
+    let new = Project::open(&path)
+        .unwrap()
+        .update_segment_text(id, "删掉重建的句子。")
+        .unwrap();
+    engine.release();
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    assert_eq!(paused(&rec), 0, "{:?}", rec.events());
+    assert!(common::all_ready(&path, ch));
+    assert!(engine.texts().contains(&new[0].text_spoken));
+    // 旧句已经不存在，它的结果被丢弃，不发 SegmentReady
+    assert_eq!(
+        rec.count(
+            |e| matches!(e, RenderEvent::SegmentReady { segment_id, .. } if *segment_id == id)
+        ),
+        0
+    );
+}
+
+#[test]
+fn lexicon_edit_of_in_flight_segment_rerenders() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 3);
+    let (r, engine, rec, ch, id) = start_holding(&path, 1);
+    let changed = Project::open(&path)
+        .unwrap()
+        .lexicon_add("句", "剧")
+        .unwrap();
+    assert!(changed >= 1);
+    let spoken = Project::open(&path)
+        .unwrap()
+        .segment(id)
+        .unwrap()
+        .text_spoken;
+    assert!(spoken.contains('剧'), "{spoken}");
+    engine.release();
+    rec.wait("按词典重新合成", |_| {
+        engine.texts().contains(&spoken)
+    });
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    assert_eq!(paused(&rec), 0);
+    assert_eq!(
+        Project::open(&path).unwrap().segment(id).unwrap().status,
+        SegmentStatus::Ready
+    );
+    assert_eq!(stored_key(&path, id), Some(expected_key(&path, id)));
+}

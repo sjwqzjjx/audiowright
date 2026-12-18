@@ -29,7 +29,7 @@ impl Scheduler {
         self.in_flight.remove(&job.id);
         match outcome {
             // 中止的请求在取消时已经处理过；走到这里说明是丢失的竞态，按待合成处理
-            Err(_aborted) => self.project.mark_pending(job.id),
+            Err(_aborted) => self.project.mark_pending(job.id, job.rev).map(drop),
             Ok(Ok(audio)) => {
                 let written = self
                     .cache
@@ -45,13 +45,13 @@ impl Scheduler {
                             model_id: Some(model_id),
                             duration_ms: ms,
                         };
-                        self.ready(job.id, job.chapter_id, &info, false)
+                        self.ready(job.id, job.chapter_id, job.rev, &info, false)
                     }
                     Err(e) => self.failure(&job, &format!("写缓存失败：{e}")),
                 }
             }
             Ok(Err(SynthError::Unavailable(message))) => {
-                self.project.mark_pending(job.id)?;
+                self.project.mark_pending(job.id, job.rev)?;
                 if !self.engine_down {
                     self.engine_down = true;
                     self.emit(RenderEvent::EngineUnavailable { message });
@@ -69,10 +69,14 @@ impl Scheduler {
         let n = self.attempts.get(&job.id).copied().unwrap_or(0) + 1;
         if n >= MAX_ATTEMPTS {
             self.attempts.remove(&job.id);
-            return self.give_up(job.id, job.chapter_id, message);
+            return self.give_up(job.id, job.chapter_id, job.rev, message);
+        }
+        if !self.project.mark_pending(job.id, job.rev)? {
+            // 句子已被改过或删掉：这次失败作废，不计次
+            self.attempts.remove(&job.id);
+            return Ok(());
         }
         self.attempts.insert(job.id, n);
-        self.project.mark_pending(job.id)?;
         self.emit(RenderEvent::SegmentFailed {
             segment_id: job.id,
             chapter_id: job.chapter_id,
@@ -82,9 +86,17 @@ impl Scheduler {
         Ok(())
     }
 
-    /// 标 Failed 并保存原因，不再重试。
-    pub fn give_up(&mut self, id: i64, chapter_id: i64, message: &str) -> Result<(), ProjectError> {
-        self.project.mark_failed(id, message)?;
+    /// 标 Failed 并保存原因，不再重试。句子已被改过或删掉时什么都不做。
+    pub fn give_up(
+        &mut self,
+        id: i64,
+        chapter_id: i64,
+        rev: i64,
+        message: &str,
+    ) -> Result<(), ProjectError> {
+        if !self.project.mark_failed(id, rev, message)? {
+            return Ok(());
+        }
         self.emit(RenderEvent::SegmentFailed {
             segment_id: id,
             chapter_id,
@@ -96,14 +108,19 @@ impl Scheduler {
     }
 
     /// 写回就绪状态、发事件；章内全部就绪时发 ChapterReady 并把任务置 Done。
+    /// 句子在合成期间被改过（rev 变了）或删掉时丢弃结果：缓存文件按内容寻址，留着无害；
+    /// 改过的句子保持 Stale，稍后按新内容重新合成。
     pub fn ready(
         &mut self,
         id: i64,
         chapter_id: i64,
+        rev: i64,
         info: &ReadyInfo,
         cached: bool,
     ) -> Result<(), ProjectError> {
-        self.project.mark_ready(id, info)?;
+        if !self.project.mark_ready(id, rev, info)? {
+            return Ok(());
+        }
         self.emit(RenderEvent::SegmentReady {
             segment_id: id,
             chapter_id,

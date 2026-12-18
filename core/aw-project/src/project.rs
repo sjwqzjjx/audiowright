@@ -154,7 +154,8 @@ impl Project {
         let mut changed = 0u32;
         {
             let mut update = tx.prepare_cached(
-                "UPDATE segment SET text_spoken = ?1, status = ?2, normalizer_version = ?3 WHERE id = ?4",
+                "UPDATE segment SET text_spoken = ?1, status = ?2, normalizer_version = ?3, rev = rev + 1 \
+                 WHERE id = ?4",
             )?;
             let mut bump =
                 tx.prepare_cached("UPDATE segment SET normalizer_version = ?1 WHERE id = ?2")?;

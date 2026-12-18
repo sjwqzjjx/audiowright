@@ -12,8 +12,8 @@ use rusqlite::{Connection, params};
 use crate::ProjectError;
 
 /// 当前表结构版本。v1：M1-② 导入与项目库；v2：M1-③ 渲染列与任务表；
-/// v3：书的“建完”标记。
-pub const SCHEMA_VERSION: u32 = 3;
+/// v3：书的“建完”标记；v4：句子的内容版本号 rev（渲染结果写回时比对）。
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -123,6 +123,9 @@ CREATE INDEX render_job_state_idx ON render_job (state, priority);
 /// v2 → v3：建项目最后一步才把 import_complete 置 1。迁移前已有的项目都是建完的，默认 1。
 const MIGRATE_V3: &str = "ALTER TABLE book ADD COLUMN import_complete INTEGER NOT NULL DEFAULT 1;";
 
+/// v3 → v4：句子内容每变一次 rev + 1。渲染器提交请求时记下 rev，写回时不同就丢弃结果。
+const MIGRATE_V4: &str = "ALTER TABLE segment ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;";
+
 pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
     conn.execute_batch(SCHEMA_V1)?;
     conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
@@ -145,6 +148,9 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     }
     if version < 3 {
         tx.execute_batch(MIGRATE_V3)?;
+    }
+    if version < 4 {
+        tx.execute_batch(MIGRATE_V4)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

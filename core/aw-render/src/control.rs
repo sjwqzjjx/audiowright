@@ -74,7 +74,8 @@ impl Scheduler {
         for id in ids {
             if let Some(f) = self.in_flight.remove(&id) {
                 f.abort.abort();
-                self.project.mark_pending(id)?;
+                // 句子期间被改过或删掉时不动它（改过的已是 Stale）
+                self.project.mark_pending(id, f.rev)?;
             }
         }
         Ok(())

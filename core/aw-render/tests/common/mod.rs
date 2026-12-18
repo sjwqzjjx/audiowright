@@ -84,6 +84,8 @@ pub struct FakeEngine {
     pub peak: AtomicU32,
     pub completed: AtomicU32,
     pub requests: Mutex<Vec<SynthRequest>>,
+    /// 文字等于它的请求一直卡住，直到 `release()`（模拟正在合成的长句）。
+    pub hold: Mutex<Option<String>>,
 }
 
 impl FakeEngine {
@@ -101,7 +103,21 @@ impl FakeEngine {
             peak: AtomicU32::new(0),
             completed: AtomicU32::new(0),
             requests: Mutex::new(Vec::new()),
+            hold: Mutex::new(None),
         }
+    }
+
+    /// 卡住文字为 `text` 的请求。
+    pub fn hold(&self, text: &str) {
+        *self.hold.lock().unwrap() = Some(text.to_string());
+    }
+
+    pub fn release(&self) {
+        *self.hold.lock().unwrap() = None;
+    }
+
+    fn held(&self, text: &str) -> bool {
+        self.hold.lock().unwrap().as_deref() == Some(text)
     }
 
     pub fn calls(&self) -> u32 {
@@ -134,6 +150,9 @@ impl Synth for FakeEngine {
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(now, Ordering::SeqCst);
         let _guard = InFlightGuard(&self.in_flight);
+        while self.held(&req.text) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         tokio::time::sleep(self.delay).await;
         if let Some(e) = (self.behavior)(&req, n) {
             return Err(e);

@@ -19,10 +19,12 @@ use crate::events::{RenderEvent, RenderListener};
 use crate::key::{VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed};
 use crate::renderer::{Command, RendererConfig};
 
-/// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃。
+/// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃；
+/// `rev` 是提交时句子的内容版本，写回时不同（期间被改过）就丢弃结果。
 pub(crate) struct Job {
     pub id: i64,
     pub chapter_id: i64,
+    pub rev: i64,
     pub key: String,
     pub ticket: u64,
 }
@@ -31,6 +33,7 @@ pub(crate) type Outcome = Result<Result<SynthAudio, SynthError>, Aborted>;
 
 pub(crate) struct InFlight {
     pub chapter_id: i64,
+    pub rev: i64,
     pub ticket: u64,
     pub abort: AbortHandle,
 }
@@ -193,11 +196,12 @@ impl Scheduler {
                 model_id: None,
                 duration_ms: c.pause_ms.unwrap_or(0),
             };
-            return self.ready(c.id, c.chapter_id, &info, true);
+            return self.ready(c.id, c.chapter_id, c.rev, &info, true);
         }
         let code = c.lang.as_code();
         let Some(language) = engine_language(code) else {
-            return self.give_up(c.id, c.chapter_id, &format!("不支持的语言：{code}"));
+            let message = format!("不支持的语言：{code}");
+            return self.give_up(c.id, c.chapter_id, c.rev, &message);
         };
         let voice = resolve_voice(
             None,
@@ -213,9 +217,12 @@ impl Scheduler {
                 render_key: Some(key),
                 duration_ms: ms,
             };
-            return self.ready(c.id, c.chapter_id, &info, true);
+            return self.ready(c.id, c.chapter_id, c.rev, &info, true);
         }
-        self.project.mark_rendering(c.id)?;
+        if !self.project.mark_rendering(c.id, c.rev)? {
+            // 选中之后被另一条连接改过或删掉：下一轮重新选
+            return Ok(());
+        }
         self.emit(RenderEvent::SegmentStarted {
             segment_id: c.id,
             chapter_id: c.chapter_id,
@@ -226,21 +233,24 @@ impl Scheduler {
             language: language.to_string(),
             seed,
         };
-        self.submit(c.id, c.chapter_id, key, req);
+        let job = Job {
+            id: c.id,
+            chapter_id: c.chapter_id,
+            rev: c.rev,
+            key,
+            ticket: 0,
+        };
+        self.submit(job, req);
         Ok(())
     }
 
-    fn submit(&mut self, id: i64, chapter_id: i64, key: String, req: SynthRequest) {
+    fn submit(&mut self, job: Job, req: SynthRequest) {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let (abort, registration) = AbortHandle::new_pair();
         let engine = Arc::clone(&self.engine);
-        let job = Job {
-            id,
-            chapter_id,
-            key,
-            ticket,
-        };
+        let (id, chapter_id, rev) = (job.id, job.chapter_id, job.rev);
+        let job = Job { ticket, ..job };
         let work = Abortable::new(async move { engine.synthesize(req).await }, registration);
         self.futures
             .push(Box::pin(async move { (job, work.await) }));
@@ -248,6 +258,7 @@ impl Scheduler {
             id,
             InFlight {
                 chapter_id,
+                rev,
                 ticket,
                 abort,
             },

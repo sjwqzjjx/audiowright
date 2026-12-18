@@ -29,6 +29,8 @@ pub struct RenderCandidate {
     pub render_key: Option<String>,
     /// 说话人的声音（M1 旁白未设置时为空）。
     pub character_voice: Option<String>,
+    /// 内容版本号：改字、改词典、换一版都会 + 1。写回结果时比对它。
+    pub rev: i64,
 }
 
 /// 一句合成完成后写回的信息。Pause 句和空白句没有 `render_key`。
@@ -40,7 +42,7 @@ pub struct ReadyInfo {
 }
 
 const CANDIDATE_SELECT: &str = "SELECT s.id, s.chapter_id, s.idx, s.kind, s.text_spoken, s.lang, \
-     s.pause_ms, s.nonce, s.status, s.render_key, k.voice_id \
+     s.pause_ms, s.nonce, s.status, s.render_key, k.voice_id, s.rev \
      FROM segment s JOIN chapter c ON c.id = s.chapter_id \
      LEFT JOIN character k ON k.id = s.character_id";
 
@@ -59,6 +61,7 @@ fn candidate_from_row(r: &Row<'_>) -> rusqlite::Result<RawCandidate> {
         status: SegmentStatus::Pending,
         render_key: r.get(9)?,
         character_voice: r.get(10)?,
+        rev: r.get(11)?,
     };
     Ok((c, r.get(3)?, r.get(5)?, r.get(8)?))
 }
@@ -245,44 +248,47 @@ impl Project {
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
-    fn set_status(&self, id: i64, status: SegmentStatus) -> Result<(), ProjectError> {
+    /// 只在句子还存在且 rev 没变时改状态。返回是否改到了（false：句子被改过或删了，结果作废）。
+    fn set_status(&self, id: i64, rev: i64, status: SegmentStatus) -> Result<bool, ProjectError> {
         let n = self.conn.execute(
-            "UPDATE segment SET status = ?1 WHERE id = ?2",
-            params![status.as_str(), id],
+            "UPDATE segment SET status = ?1 WHERE id = ?2 AND rev = ?3",
+            params![status.as_str(), id, rev],
         )?;
-        ensure_found(n)
+        Ok(n > 0)
     }
 
-    pub fn mark_rendering(&self, id: i64) -> Result<(), ProjectError> {
-        self.set_status(id, SegmentStatus::Rendering)
+    pub fn mark_rendering(&self, id: i64, rev: i64) -> Result<bool, ProjectError> {
+        self.set_status(id, rev, SegmentStatus::Rendering)
     }
 
-    pub fn mark_pending(&self, id: i64) -> Result<(), ProjectError> {
-        self.set_status(id, SegmentStatus::Pending)
+    pub fn mark_pending(&self, id: i64, rev: i64) -> Result<bool, ProjectError> {
+        self.set_status(id, rev, SegmentStatus::Pending)
     }
 
     /// 一个语句写完键、模型、时长、状态和完成时间，并清掉之前的错误。
-    pub fn mark_ready(&self, id: i64, info: &ReadyInfo) -> Result<(), ProjectError> {
+    /// 句子在合成期间被改过（rev 变了）或删掉时什么都不写，返回 false。
+    pub fn mark_ready(&self, id: i64, rev: i64, info: &ReadyInfo) -> Result<bool, ProjectError> {
         let n = self.conn.execute(
             "UPDATE segment SET render_key = ?1, model_id = ?2, duration_ms = ?3, status = 'Ready', \
-             rendered_at = ?4, error = NULL WHERE id = ?5",
-            params![info.render_key, info.model_id, info.duration_ms, now_secs(), id],
+             rendered_at = ?4, error = NULL WHERE id = ?5 AND rev = ?6",
+            params![info.render_key, info.model_id, info.duration_ms, now_secs(), id, rev],
         )?;
-        ensure_found(n)
+        Ok(n > 0)
     }
 
-    pub fn mark_failed(&self, id: i64, error: &str) -> Result<(), ProjectError> {
+    pub fn mark_failed(&self, id: i64, rev: i64, error: &str) -> Result<bool, ProjectError> {
         let n = self.conn.execute(
-            "UPDATE segment SET status = 'Failed', error = ?1 WHERE id = ?2",
-            params![error, id],
+            "UPDATE segment SET status = 'Failed', error = ?1 WHERE id = ?2 AND rev = ?3",
+            params![error, id, rev],
         )?;
-        ensure_found(n)
+        Ok(n > 0)
     }
 
-    /// “换一版”：nonce + 1、置 Stale、清错误。
+    /// “换一版”：nonce + 1、rev + 1、置 Stale、清错误。
     pub fn bump_nonce(&self, id: i64) -> Result<(), ProjectError> {
         let n = self.conn.execute(
-            "UPDATE segment SET nonce = nonce + 1, status = 'Stale', error = NULL WHERE id = ?1",
+            "UPDATE segment SET nonce = nonce + 1, status = 'Stale', error = NULL, rev = rev + 1 \
+             WHERE id = ?1",
             [id],
         )?;
         ensure_found(n)
@@ -303,7 +309,7 @@ impl Project {
     /// 用户换了模型档位：用别的模型合成的就绪句置 Stale（不知道模型的不动）。返回句数。
     pub fn mark_stale_unless_model(&self, model_id: &str) -> Result<u32, ProjectError> {
         let n = self.conn.execute(
-            "UPDATE segment SET status = 'Stale' \
+            "UPDATE segment SET status = 'Stale', rev = rev + 1 \
              WHERE status = 'Ready' AND model_id IS NOT NULL AND model_id != ?1",
             [model_id],
         )?;

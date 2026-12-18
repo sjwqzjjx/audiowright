@@ -90,9 +90,9 @@ fn unready_in_chapter_excludes_ready_and_failed() {
     let f = fixture();
     let ch = f.chapters[1].id;
     let all = ids(&f.p, ch);
-    f.p.mark_ready(all[0], &ready("k0")).unwrap();
-    f.p.mark_failed(all[1], "坏了").unwrap();
-    f.p.mark_rendering(all[2]).unwrap();
+    f.p.mark_ready(all[0], 0, &ready("k0")).unwrap();
+    f.p.mark_failed(all[1], 0, "坏了").unwrap();
+    f.p.mark_rendering(all[2], 0).unwrap();
     let got: Vec<i64> =
         f.p.unready_in_chapter(ch, 100)
             .unwrap()
@@ -113,7 +113,7 @@ fn enqueue_is_idempotent_and_resets_failed() {
     let f = fixture();
     let ch = f.chapters[1].id;
     let first = ids(&f.p, ch)[0];
-    f.p.mark_failed(first, "坏了").unwrap();
+    f.p.mark_failed(first, 0, "坏了").unwrap();
     assert_eq!(f.p.enqueue_chapters(&[ch], 0).unwrap(), 1);
     assert_eq!(f.p.segment(first).unwrap().status, SegmentStatus::Pending);
     assert_eq!(f.p.enqueue_chapters(&[ch], 0).unwrap(), 0);
@@ -160,9 +160,9 @@ fn mark_ready_sets_columns_and_status_counts() {
     let f = fixture();
     let ch = f.chapters[1].id;
     let all = ids(&f.p, ch);
-    f.p.mark_ready(all[0], &ready("abc")).unwrap();
-    f.p.mark_failed(all[1], "坏了").unwrap();
-    f.p.mark_rendering(all[2]).unwrap();
+    f.p.mark_ready(all[0], 0, &ready("abc")).unwrap();
+    f.p.mark_failed(all[1], 0, "坏了").unwrap();
+    f.p.mark_rendering(all[2], 0).unwrap();
     let s = f.p.chapter_render_status(ch).unwrap();
     assert_eq!(s.total as usize, all.len());
     assert_eq!((s.ready, s.failed, s.rendering), (1, 1, 1));
@@ -176,9 +176,9 @@ fn mark_ready_sets_columns_and_status_counts() {
     assert_eq!(f.p.model_for_key("nope").unwrap(), None);
     assert!(f.p.referenced_render_keys().unwrap().contains("abc"));
     // mark_ready 清掉之前的错误
-    f.p.mark_ready(all[1], &ready("def")).unwrap();
+    f.p.mark_ready(all[1], 0, &ready("def")).unwrap();
     assert_eq!(f.p.segment(all[1]).unwrap().status, SegmentStatus::Ready);
-    f.p.mark_pending(all[2]).unwrap();
+    f.p.mark_pending(all[2], 0).unwrap();
     assert_eq!(f.p.segment(all[2]).unwrap().status, SegmentStatus::Pending);
 }
 
@@ -199,9 +199,10 @@ fn volume_and_book_status_ignore_non_narrated() {
 fn mark_stale_unless_model_skips_null_and_same() {
     let f = fixture();
     let all = ids(&f.p, f.chapters[1].id);
-    f.p.mark_ready(all[0], &ready("a")).unwrap();
+    f.p.mark_ready(all[0], 0, &ready("a")).unwrap();
     f.p.mark_ready(
         all[1],
+        0,
         &ReadyInfo {
             render_key: Some("b".into()),
             model_id: Some("m-large".into()),
@@ -211,6 +212,7 @@ fn mark_stale_unless_model_skips_null_and_same() {
     .unwrap();
     f.p.mark_ready(
         all[2],
+        0,
         &ReadyInfo {
             render_key: Some("c".into()),
             model_id: None,
@@ -230,7 +232,7 @@ fn segment_audio_path_requires_ready_and_file() {
     let id = ids(&f.p, f.chapters[1].id)[1];
     let key = "ab".repeat(32);
     assert_eq!(f.p.segment_audio_path(id).unwrap(), None);
-    f.p.mark_ready(id, &ready(&key)).unwrap();
+    f.p.mark_ready(id, 0, &ready(&key)).unwrap();
     // 文件还不存在
     assert_eq!(f.p.segment_audio_path(id).unwrap(), None);
     let file = cache_file(&f.path, &key);
@@ -244,7 +246,7 @@ fn segment_audio_path_requires_ready_and_file() {
 fn bump_nonce_increments_and_stales() {
     let f = fixture();
     let id = ids(&f.p, f.chapters[1].id)[1];
-    f.p.mark_ready(id, &ready("k")).unwrap();
+    f.p.mark_ready(id, 0, &ready("k")).unwrap();
     f.p.bump_nonce(id).unwrap();
     f.p.bump_nonce(id).unwrap();
     let c = f.p.candidate(id).unwrap();
@@ -260,10 +262,10 @@ fn progress_counts_cover_queued_chapters() {
     let b = ids(&f.p, c2);
     assert_eq!(f.p.progress_counts().unwrap(), (0, 0, 0));
     f.p.enqueue_chapters(&[c1], 0).unwrap();
-    f.p.mark_ready(a[0], &ready("k")).unwrap();
-    f.p.mark_failed(a[1], "x").unwrap();
+    f.p.mark_ready(a[0], 0, &ready("k")).unwrap();
+    f.p.mark_failed(a[1], 0, "x").unwrap();
     // 不在队列里的章不算
-    f.p.mark_ready(b[0], &ready("k2")).unwrap();
+    f.p.mark_ready(b[0], 0, &ready("k2")).unwrap();
     let n = a.len() as u32;
     assert_eq!(f.p.progress_counts().unwrap(), (n - 2, 1, 1));
     // 完成的章仍计入就绪和失败，不再计入待合成
