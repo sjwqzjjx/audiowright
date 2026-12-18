@@ -95,6 +95,19 @@ final class XpcTests: XCTestCase {
         XCTAssertLessThan(growthMB, 200)
     }
 
+    /// 8 GB 档位的内存门槛：240 字长句合成后，服务进程峰值不超过 4 GB（M1 小块流式解码）。
+    func testLongSentencePeakMemoryUnder4GB() async throws {
+        let client = try makeClient()
+        let fixtures = Self.repoRoot.appendingPathComponent("scripts/fixtures/tts-sentences.json")
+        let items = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures)) as? [[String: Any]] ?? []
+        let long = try XCTUnwrap(items.first { $0["id"] as? String == "zh-long" }?["text"] as? String)
+        let audio = try await client.synthesize(text: long, voice: voice)
+        let peak = try await client.servicePeakMemoryMB()
+        print("M1-METRIC service_peak_mb=\(peak) audio_s=\(audio.samples.count / max(audio.sampleRate, 1))")
+        XCTAssertGreaterThan(audio.samples.count, 30 * audio.sampleRate, "240 字应合成出 30 秒以上的音频")
+        XCTAssertLessThanOrEqual(peak, 4096)
+    }
+
     /// 10 秒音频跨 XPC 传输的耗时（服务端只回传缓存的音频，不推理）。
     func testTenSecondTransferIsFast() async throws {
         let client = try makeClient()

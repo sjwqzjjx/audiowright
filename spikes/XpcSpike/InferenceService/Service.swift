@@ -46,9 +46,16 @@ final class Service: NSObject, InferenceServiceProtocol {
         Task {
             do {
                 let model = try await ModelCache.shared.model(at: modelDir)
-                let audio = try await model.generate(
-                    text: text, voice: voice, refAudio: nil, refText: nil, language: "Chinese")
-                let samples = audio.asArray(Float.self)
+                // 小块流式解码：语音解码器的中间数据和一次解码的 token 数成正比，
+                // 整句一次解码（generate）长句峰值近 19 GB，按 0.8 秒一块解码约 3.5 GB，音频一致。
+                var samples = [Float]()
+                for try await event in model.generateStream(
+                    text: text, voice: voice, refAudio: nil, refText: nil, language: "Chinese",
+                    generationParameters: model.defaultGenerationParameters,
+                    streamingInterval: InferenceLimits.decodeIntervalSeconds
+                ) {
+                    if case .audio(let chunk) = event { samples += chunk.asArray(Float.self) }
+                }
                 reply(samples.withUnsafeBufferPointer { Data(buffer: $0) }, model.sampleRate, nil)
             } catch {
                 reply(nil, 0, "\(error)")
@@ -58,5 +65,16 @@ final class Service: NSObject, InferenceServiceProtocol {
 
     func modelLoadCount(reply: @escaping (Int) -> Void) {
         Task { reply(await ModelCache.shared.loadCount) }
+    }
+
+    func peakMemoryMB(reply: @escaping (Int) -> Void) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        reply(result == KERN_SUCCESS ? Int(info.ledger_phys_footprint_peak / 1_048_576) : -1)
     }
 }
