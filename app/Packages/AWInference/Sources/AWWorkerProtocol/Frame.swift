@@ -18,6 +18,7 @@ public enum FrameError: Error, Equatable {
     case headerTooLarge(Int)
     case payloadTooLarge(Int)
     case malformedHeader(String)
+    case encodingFailed(String)
 }
 
 /// 帧格式：u32be(N1) + 头(N1 字节 JSON) + u32be(N2) + 负载(N2 字节)。
@@ -34,9 +35,16 @@ public enum FrameCodec {
         return out
     }
 
-    public static func encode<M: Encodable>(_ message: M, payload: Data = Data()) -> Data {
-        // 这里的消息类型都是简单的 Codable 枚举，编码不会失败。
-        let header = (try? JSONEncoder().encode(message)) ?? Data()
+    /// 编码消息并检查发送侧上限，避免长度字段回绕。
+    public static func encode<M: Encodable>(_ message: M, payload: Data = Data()) throws(FrameError) -> Data {
+        let header: Data
+        do {
+            header = try JSONEncoder().encode(message)
+        } catch {
+            throw .encodingFailed(String(describing: error))
+        }
+        guard header.count <= maxHeaderBytes else { throw .headerTooLarge(header.count) }
+        guard payload.count <= maxPayloadBytes else { throw .payloadTooLarge(payload.count) }
         return encode(Frame(header: header, payload: payload))
     }
 

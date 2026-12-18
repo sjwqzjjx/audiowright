@@ -25,7 +25,7 @@ struct FrameTests {
             .synthesize(job), .cancel(id: "j1"), .shutdown,
         ]
         for message in scheduler {
-            let frame = try decodeOne(FrameCodec.encode(message))
+            let frame = try decodeOne(try FrameCodec.encode(message))
             #expect(try FrameCodec.decode(SchedulerToWorker.self, from: frame) == message)
             #expect(frame.payload.isEmpty)
         }
@@ -40,14 +40,14 @@ struct FrameTests {
             (.failed(id: "j1", error: InferenceError(.synthesisFailed, "x")), Data()),
         ]
         for (message, payload) in worker {
-            let frame = try decodeOne(FrameCodec.encode(message, payload: payload))
+            let frame = try decodeOne(try FrameCodec.encode(message, payload: payload))
             #expect(try FrameCodec.decode(WorkerToScheduler.self, from: frame) == message)
             #expect(frame.payload == payload)
         }
     }
 
     @Test func splitAcrossChunks() throws {
-        let bytes = FrameCodec.encode(SchedulerToWorker.cancel(id: "a"), payload: Data([1, 2, 3]))
+        let bytes = try FrameCodec.encode(SchedulerToWorker.cancel(id: "a"), payload: Data([1, 2, 3]))
         var decoder = FrameDecoder()
         var produced: [Frame] = []
         for (i, byte) in bytes.enumerated() {
@@ -63,7 +63,7 @@ struct FrameTests {
     @Test func coalescedFrames() throws {
         let ids = ["a", "b", "c"]
         var bytes = Data()
-        for id in ids { bytes.append(FrameCodec.encode(SchedulerToWorker.cancel(id: id))) }
+        for id in ids { bytes.append(try FrameCodec.encode(SchedulerToWorker.cancel(id: id))) }
         var decoder = FrameDecoder()
         let frames = try decoder.append(bytes)
         #expect(frames.count == 3)
@@ -89,7 +89,7 @@ struct FrameTests {
     }
 
     @Test func truncatedFrameIsReported() throws {
-        let bytes = FrameCodec.encode(SchedulerToWorker.cancel(id: "a"), payload: Data(repeating: 9, count: 10))
+        let bytes = try FrameCodec.encode(SchedulerToWorker.cancel(id: "a"), payload: Data(repeating: 9, count: 10))
         var decoder = FrameDecoder()
         #expect(!decoder.hasPartialFrame)
         let frames = try decoder.append(bytes.prefix(bytes.count / 2))
@@ -107,6 +107,27 @@ struct FrameTests {
                 Issue.record("错误类型不对：\(error)")
                 return
             }
+        }
+    }
+
+    @Test func encodingNaNMetadataThrows() {
+        let meta = SynthesisMetadata(sampleRate: 24_000, modelID: .qwen3CustomVoice0_6B,
+                                     audioSeconds: .nan, generationSeconds: 1, workerPeakMemoryMB: 1)
+        do {
+            _ = try FrameCodec.encode(WorkerToScheduler.result(id: "j", metadata: meta))
+            Issue.record("应当抛错")
+        } catch {
+            guard case .encodingFailed = error else {
+                Issue.record("错误类型不对：\(error)")
+                return
+            }
+        }
+    }
+
+    @Test func encodeRejectsOversizedPayload() {
+        let big = Data(count: FrameCodec.maxPayloadBytes + 1)
+        #expect(throws: FrameError.payloadTooLarge(FrameCodec.maxPayloadBytes + 1)) {
+            try FrameCodec.encode(SchedulerToWorker.shutdown, payload: big)
         }
     }
 }
