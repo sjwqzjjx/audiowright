@@ -222,7 +222,7 @@ struct SchedulerDispatchTests {
         try #require(status.modelID == Self.large)
         #expect(status.lanes == 1)
         #expect(status.queued == 1)
-        // 旧模型的忙进程标为 stopping、不占通道，所以立即为排队请求启动 1.7B 进程（Task 7 规则）。
+        #expect(f.launcher.launched.count == 1)
         #expect(status.workers.first?.state == .stopping)
 
         // 旧模型的忙进程做完后结束，排队请求交给新启动的 1.7B 进程。

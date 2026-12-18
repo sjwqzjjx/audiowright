@@ -109,4 +109,14 @@ extension SchedulerLifecycleTests {
         }
         #expect(done, "未能处理完全部请求")
     }
+
+    /// 每次启动时：当时未退出进程的估算峰值 + 新进程的估算峰值超过上限的，返回其启动序号。
+    func budgetViolations(_ h: Harness, limitMB: Int) -> [Int] {
+        let launched = h.launcher.launched
+        return h.launcher.aliveAtLaunch.enumerated().compactMap { index, alive in
+            let peak = { (w: FakeWorker) in w.messages.first?.loadedModel.map(MemoryBudget.estimatedPeakMB) ?? 0 }
+            let total = alive.reduce(0) { $0 + peak($1) } + peak(launched[index])
+            return total > limitMB ? index : nil
+        }
+    }
 }

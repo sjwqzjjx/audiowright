@@ -130,26 +130,31 @@ struct SchedulerLifecycleTests {
     }
 
     @Test func launchFailureRedispatchesNextHead() async throws {
-        let h = try await makeHarness(models: [Self.small, Self.large], limitMB: 4096)
-        let old = try #require(try await busyWorkers(h, ["r0"]).first)
-        await h.submit("r1")                    // 默认模型，configure 后改绑 1.7B
+        // 8192：configure 选 1.7B×1；显式 0.6B 时 0.6B×2。
+        let h = try await makeHarness(models: [Self.small, Self.large], limitMB: 8192)
+        await h.submit("r0", model: Self.small)
+        let old = try #require(await h.launcher.waitForLaunches(1).first)
+        _ = await old.waitForLoad()
+        old.emitReady()
+        #expect(await old.waitForSynthesize(count: 1))
+        // r1 要回到 1.7B：旧 0.6B 进程退役，但 3600 + 4600 > 8192，要等它退出。
+        await h.submit("r1")
         await h.submit("r2", model: Self.small)
         #expect(await h.scheduler.status().queued == 2)
+        #expect(h.launcher.launched.count == 1)
 
-        // 换到 1.7B：启动失败 → r1 失败；随即再派发：r2 要 0.6B，不等旧进程做完就启动新进程。
+        // 旧进程退出后启动 1.7B 失败 → r1 失败；随即再派发：r2 要 0.6B，启动新进程（不修则无人派发、一直挂起）。
         h.launcher.failNext(1)
-        _ = await h.configure(8192)
+        try await complete(h, old)
+        #expect(await old.waitForTermination())
         #expect(await h.result("r1")?.failure?.kind == .modelLoadFailed)
         let second = try #require(await h.launcher.waitForLaunches(2).last)
         #expect(second !== old)
         #expect(await second.waitForLoad()?.loadedModel == Self.small)
-        #expect(!h.recorder.hasResult("r0"))
         second.emitReady()
         #expect(await second.waitForSynthesize(count: 1))
         #expect(second.synthesizedIDs == ["r2"])
         try await complete(h, second)
-        try await complete(h, old)
-        #expect(await old.waitForTermination())
         await h.finish()
     }
 
@@ -200,19 +205,52 @@ struct SchedulerLifecycleTests {
         #expect(old.terminateCount == 0)
         #expect(status.workers.map(\.state) == [.stopping])
 
-        // stopping 的进程不占通道：新请求立即启动 0.6B 进程。
+        // stopping 的进程不占通道但占内存：4096 下要等旧进程退出才启动 0.6B 进程。
         await h.submit("r2")
+        #expect(h.launcher.launched.count == 1)
+        try await complete(h, old)
+        #expect(await old.waitForTermination())
         let new = try #require(await h.launcher.waitForLaunches(2).last)
         let dir = try #require(h.directory(Self.small))
         #expect(await new.waitForLoad() == .load(modelDir: dir, modelID: Self.small))
-
-        try await complete(h, old)
-        #expect(await old.waitForTermination())
         new.emitReady()
         #expect(await new.waitForSynthesize(count: 1))
         #expect(new.synthesizedIDs == ["r2"])
         try await complete(h, new)
         #expect(await eventually { await h.scheduler.status().workers.count == 1 })
+        #expect(h.launcher.aliveAtLaunch.last?.isEmpty == true)  // 4096 档：新进程启动时没有别的进程
+        await h.finish()
+    }
+
+    @Test func switchNeverExceedsMemoryBudget() async throws {
+        let h = try await makeHarness(models: [Self.small, Self.large], limitMB: 8192)
+        for i in 1...3 { await h.submit("s\(i)", model: Self.small) }
+        let smalls = await h.launcher.waitForLaunches(2)
+        try #require(smalls.count == 2)
+        for worker in smalls {
+            _ = await worker.waitForLoad()
+            worker.emitReady()
+        }
+        for worker in smalls { #expect(await worker.waitForSynthesize(count: 1)) }
+        await h.submit("d1")  // 默认 1.7B，排在 s3 后面
+        #expect(await h.scheduler.status().queued == 2)
+
+        // 第一个做完接 s3；之后 d1 到队首，两个 0.6B 进程都退役，1.7B 要等两者都退出。
+        try await complete(h, smalls[0])
+        #expect(await smalls[0].waitForSynthesize(count: 2))
+        try await complete(h, smalls[1])
+        #expect(await smalls[1].waitForTermination())
+        #expect(h.launcher.launched.count == 2)
+        try await complete(h, smalls[0])
+        #expect(await smalls[0].waitForTermination())
+
+        let large = try #require(await h.launcher.waitForLaunches(3).last)
+        #expect(await large.waitForLoad()?.loadedModel == Self.large)
+        large.emitReady()
+        #expect(await large.waitForSynthesize(count: 1))
+        try await complete(h, large)
+        #expect(h.launcher.launched.count == 3)
+        #expect(budgetViolations(h, limitMB: 8192).isEmpty)
         await h.finish()
     }
 

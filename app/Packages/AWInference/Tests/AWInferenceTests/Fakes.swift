@@ -175,6 +175,10 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
     private let continuation: AsyncStream<WorkerEvent>.Continuation
     let received = Observed<[SchedulerToWorker]>([])
     private let terminations = Observed<Int>(0)
+    private let exitedFlag = Observed<Bool>(false)
+
+    /// 已经发出 exited（terminate 或 crash）。
+    var hasExited: Bool { exitedFlag.current }
 
     init(pid: Int32) {
         self.pid = pid
@@ -194,6 +198,7 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
 
     func terminate() {
         terminations.update { $0 += 1 }
+        exitedFlag.update { $0 = true }
         continuation.yield(.exited(status: 9))
         continuation.finish()
     }
@@ -235,6 +240,7 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
     }
 
     func crash(status: Int32 = 1) {
+        exitedFlag.update { $0 = true }
         continuation.yield(.exited(status: status))
         continuation.finish()
     }
@@ -248,8 +254,12 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
 
     private let workers = Observed<[FakeWorker]>([])
     private let failures = Observed<Int>(0)
+    private let aliveSnapshots = Observed<[[FakeWorker]]>([])
 
     var launched: [FakeWorker] { workers.current }
+
+    /// 第 i 次成功启动时，之前启动、还没退出的进程。
+    var aliveAtLaunch: [[FakeWorker]] { aliveSnapshots.current }
 
     /// 接下来 count 次 launch 抛错（不计入 launched）。
     func failNext(_ count: Int) { failures.update { $0 = count } }
@@ -260,6 +270,8 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
             if remaining > 0 { remaining -= 1; shouldFail = true }
         }
         if shouldFail { throw LaunchFailure() }
+        let alive = workers.current.filter { !$0.hasExited }
+        aliveSnapshots.update { $0.append(alive) }
         let worker = FakeWorker(pid: Int32(1000 + workers.current.count))
         workers.update { $0.append(worker) }
         return worker

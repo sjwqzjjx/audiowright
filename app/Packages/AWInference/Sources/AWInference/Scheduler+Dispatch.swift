@@ -41,13 +41,28 @@ extension Scheduler {
         guard let current else { return false }
         let model = current.info
         let waiting = queue.prefix { pending[$0]?.model.id == model.id }.count
-        while activeWorkerCount < effectiveLanes && loadingWorkerCount(for: model.id) < waiting {
+        while activeWorkerCount < effectiveLanes && loadingWorkerCount(for: model.id) < waiting
+                && fitsMemoryBudget(model.id) {
             switch launchWorker(model) {
             case .launched: continue
             case .failed(let failedQueued): return failedQueued
             }
         }
         return false
+    }
+
+    /// 再启动一个 id 模型的进程后，所有尚未退出的进程（含 stopping）的估算峰值之和不超过内存上限。
+    /// stopping 的进程不占通道，但占内存：切换模型时新进程要等旧进程退出（.exited 后会重新派发）。
+    /// 没有任何进程时总允许启动一个，避免显式指定超出预算的模型时永远挂起。
+    private func fitsMemoryBudget(_ id: ModelID) -> Bool {
+        guard !workers.isEmpty else { return true }
+        let alive = workers.values.reduce(0) { $0 + MemoryBudget.estimatedPeakMB($1.model.id) }
+        return alive + MemoryBudget.estimatedPeakMB(id) <= memoryLimitMB
+    }
+
+    /// configure 的内存上限（取下限 4096 后）。
+    var memoryLimitMB: Int {
+        max(config?.memoryLimitMB ?? 0, InferenceSettings.minimumMemoryLimitMB)
     }
 
     /// 有效通道数：当前模型的通道数，critical 压力期内不超过 1。
@@ -125,8 +140,8 @@ extension Scheduler {
         if let configured, configured.info.id == model.id {
             current = configured
         } else {
-            let limit = config?.memoryLimitMB ?? InferenceSettings.minimumMemoryLimitMB
-            current = ResolvedModel(info: model, lanes: MemoryBudget.plan(limitMB: limit, requested: model.id).lanes)
+            current = ResolvedModel(info: model,
+                                    lanes: MemoryBudget.plan(limitMB: memoryLimitMB, requested: model.id).lanes)
         }
         schedulerLog.info("切换模型到 \(model.id.rawValue, privacy: .public)，通道数 \(self.current?.lanes ?? 0)")
         retireWorkers { $0.model.id != model.id }
