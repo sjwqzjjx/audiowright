@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use aw_text::{Lang, Lexicon, NORMALIZER_VERSION};
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::schema::{DB_FILE, SCHEMA_VERSION, configure};
+use crate::schema::{DB_FILE, SCHEMA_VERSION, configure, migrate, seed_from_sql};
 use crate::segments::spoken_for;
 use crate::{ProjectError, SegmentKind, SegmentStatus};
 
@@ -44,6 +44,15 @@ impl Project {
         let conn = Connection::open_with_flags(&db, flags)?;
         configure(&conn)?;
         check_version(&conn)?;
+        migrate(&conn)?;
+        // 上次崩溃或退出时正在合成的句子，回到待合成
+        conn.execute(
+            "UPDATE segment SET status = ?1 WHERE status = ?2",
+            params![
+                SegmentStatus::Pending.as_str(),
+                SegmentStatus::Rendering.as_str()
+            ],
+        )?;
         let book_id = conn
             .query_row("SELECT id FROM book ORDER BY id LIMIT 1", [], |r| r.get(0))
             .map_err(|e| ProjectError::Corrupt(format!("读不到书的信息：{e}")))?;
@@ -58,6 +67,26 @@ impl Project {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 建书时随机生成的种子，参与每句的 seed 计算。
+    pub fn book_seed(&self) -> Result<u64, ProjectError> {
+        let v: Option<i64> = self.conn.query_row(
+            "SELECT book_seed FROM book WHERE id = ?1",
+            [self.book_id],
+            |r| r.get(0),
+        )?;
+        v.map(seed_from_sql)
+            .ok_or_else(|| ProjectError::Corrupt("书缺少随机种子".into()))
+    }
+
+    /// 书的默认声音（M1 未设置时为空，由渲染器配置兜底）。
+    pub fn default_voice_id(&self) -> Result<Option<String>, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT default_voice_id FROM book WHERE id = ?1",
+            [self.book_id],
+            |r| r.get(0),
+        )?)
     }
 
     pub(crate) fn load_lexicon(&self) -> Result<Lexicon, ProjectError> {
@@ -156,6 +185,5 @@ fn check_version(conn: &Connection) -> Result<(), ProjectError> {
     if version > SCHEMA_VERSION {
         return Err(ProjectError::SchemaTooNew);
     }
-    // 版本相同不用迁移；以后的版本在这里按顺序加迁移步骤
     Ok(())
 }

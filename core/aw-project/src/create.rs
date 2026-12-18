@@ -11,7 +11,7 @@ use aw_import::{ImportedBook, NodeKind, PreviewNode};
 use aw_text::{Lang, Lexicon, NORMALIZER_VERSION};
 use rusqlite::{Connection, Transaction, params};
 
-use crate::schema::{DB_FILE, configure, create_schema};
+use crate::schema::{DB_FILE, configure, create_schema, new_book_seed, seed_to_sql};
 use crate::segments::{self, NewSegment};
 use crate::{ChapterKind, CreateOptions, Progress, ProjectError, ProjectSummary, SegmentStatus};
 
@@ -88,7 +88,8 @@ fn build(
     let now = now_secs();
     conn.execute(
         "INSERT INTO book (title, author, language, structure, cover_path, source_path, \
-         normalizer_version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+         normalizer_version, created_at, updated_at, book_seed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
         params![
             p.title,
             p.author,
@@ -97,7 +98,8 @@ fn build(
             cover_rel,
             source_rel,
             NORMALIZER_VERSION,
-            now
+            now,
+            seed_to_sql(new_book_seed())
         ],
     )?;
     let book_id = conn.last_insert_rowid();
