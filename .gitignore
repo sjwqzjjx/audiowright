@@ -24,3 +24,6 @@ spikes/**/models/
 spikes/**/out/
 spikes/**/.build/
 spikes/**/.build-xc/
+
+# 生成的 Swift 绑定（scripts/build-core.sh 产出）
+app/Packages/AWCore/Sources/AWCore/awcore.swift
