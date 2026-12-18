@@ -12,7 +12,10 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crate::mp4::{MOVIE_TIMESCALE, SAMPLES_PER_AAC_FRAME};
-use crate::{Chapter, ExportError, Layout, M4bMeta, audio_duration_ms, chapter_spans, chapters};
+use crate::{
+    Chapter, ExportError, Gapless, Layout, M4bMeta, audio_duration_ms, chapter_spans, chapters,
+    gapless_duration_ms,
+};
 
 pub(crate) const MDAT_HEADER_LEN: u64 = 8;
 
@@ -33,6 +36,7 @@ pub struct M4bWriter {
     sample_rate: u32,
     asc: [u8; 2],
     kind: FileKind,
+    gapless: Option<Gapless>,
     finished: bool,
 }
 
@@ -69,6 +73,7 @@ impl M4bWriter {
             sample_rate,
             asc,
             kind,
+            gapless: None,
             finished: false,
         })
     }
@@ -86,6 +91,12 @@ impl M4bWriter {
             self.frame_sizes.push(size);
         }
         Ok(())
+    }
+
+    /// 设置前导样本数和有效样本数：`finish` 时写 `elst` 和 `iTunSMPB`，
+    /// 电影、音频轨、章节轨的时长都改按有效样本换算。不调用时输出和以前逐字节相同。
+    pub fn set_gapless(&mut self, gapless: Gapless) {
+        self.gapless = Some(gapless);
     }
 
     pub fn frame_count(&self) -> u64 {
@@ -119,7 +130,10 @@ impl M4bWriter {
         if self.kind == FileKind::M4a && !chapters.is_empty() {
             return Err(ExportError::ChaptersInM4a);
         }
-        let duration_ms = audio_duration_ms(self.frame_count(), self.sample_rate)?;
+        let duration_ms = match self.gapless {
+            Some(g) => gapless_duration_ms(g, self.frame_count(), self.sample_rate)?,
+            None => audio_duration_ms(self.frame_count(), self.sample_rate)?,
+        };
         let spans = chapter_spans(chapters, duration_ms)?;
         let text_samples = chapters::text_samples(&spans);
         let layout = Layout::new(
@@ -128,6 +142,7 @@ impl M4bWriter {
             self.asc,
             self.sample_rate,
             self.kind,
+            self.gapless,
         );
         let head = layout.ftyp_and_moov(&spans, meta, duration_ms)?;
         if let Some(mdat) = self.mdat.take() {

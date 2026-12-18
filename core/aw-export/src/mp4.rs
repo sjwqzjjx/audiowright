@@ -142,6 +142,32 @@ pub(crate) fn stts(durations: &[u32]) -> Vec<u8> {
     full_atom(b"stts", 0, 0, &b)
 }
 
+/// 所有样本时长相同（AAC 每帧 1024）：直接写一条 run，不必为每帧分配一个条目。
+/// 输出和 `stts(&vec![delta; count])` 逐字节相同。
+pub(crate) fn stts_uniform(count: usize, delta: u32) -> Vec<u8> {
+    let runs: &[(u32, u32)] = if count == 0 {
+        &[]
+    } else {
+        &[(u32_len(count), delta)]
+    };
+    let mut b = u32_len(runs.len()).to_be_bytes().to_vec();
+    for (count, delta) in runs {
+        b.extend_from_slice(&count.to_be_bytes());
+        b.extend_from_slice(&delta.to_be_bytes());
+    }
+    full_atom(b"stts", 0, 0, &b)
+}
+
+/// 编辑列表：一条，从媒体时间 `media_time`（音频采样率为单位）开始，
+/// 播放 `duration_ms`（电影时间单位）。用来跳过 AAC 前导、去掉尾部补齐。
+pub(crate) fn edts(duration_ms: u32, media_time: u32) -> Vec<u8> {
+    let mut b = 1u32.to_be_bytes().to_vec();
+    b.extend_from_slice(&duration_ms.to_be_bytes());
+    b.extend_from_slice(&media_time.to_be_bytes());
+    b.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // media_rate 1.0
+    container(b"edts", &[full_atom(b"elst", 0, 0, &b)])
+}
+
 /// 所有样本放在一个 chunk 里。
 pub(crate) fn single_chunk_tables(sizes: &[u32], chunk_offset: u32) -> Vec<Vec<u8>> {
     let count = u32_len(sizes.len());
@@ -176,18 +202,23 @@ pub(crate) struct AudioTrack<'a> {
     pub data_offset: u32,
     pub chapter_track_id: Option<u32>,
     pub avg_bitrate: u32,
+    /// 有前导时写 elst：媒体起点 = 前导样本数。
+    pub priming_samples: Option<u32>,
 }
 
 impl AudioTrack<'_> {
     pub(crate) fn to_trak(&self) -> Vec<u8> {
         let mut children = vec![tkhd(1, self.duration_ms, true, true)];
+        if let Some(priming) = self.priming_samples {
+            children.push(edts(self.duration_ms, priming));
+        }
         if let Some(id) = self.chapter_track_id {
             children.push(container(b"tref", &[atom(b"chap", &id.to_be_bytes())]));
         }
         let samples = self.frame_sizes.len() as u64 * u64::from(SAMPLES_PER_AAC_FRAME);
         let mut stbl = vec![
             self.stsd(),
-            stts(&vec![SAMPLES_PER_AAC_FRAME; self.frame_sizes.len()]),
+            stts_uniform(self.frame_sizes.len(), SAMPLES_PER_AAC_FRAME),
         ];
         stbl.extend(single_chunk_tables(self.frame_sizes, self.data_offset));
         let smhd = full_atom(b"smhd", 0, 0, &[0; 4]);
@@ -249,8 +280,13 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// iTunes 风格的元数据（`udta/meta/ilst`）。
-pub(crate) fn meta(title: &str, author: &str, cover_jpeg: Option<&[u8]>) -> Vec<u8> {
+/// iTunes 风格的元数据（`udta/meta/ilst`）。`itun_smpb` 是 iTunSMPB 的值（无缝播放信息）。
+pub(crate) fn meta(
+    title: &str,
+    author: &str,
+    cover_jpeg: Option<&[u8]>,
+    itun_smpb: Option<&str>,
+) -> Vec<u8> {
     const UTF8: u32 = 1;
     const JPEG: u32 = 13;
     const INTEGER: u32 = 21;
@@ -263,6 +299,9 @@ pub(crate) fn meta(title: &str, author: &str, cover_jpeg: Option<&[u8]>) -> Vec<
     ];
     if let Some(jpeg) = cover_jpeg {
         items.push(item(b"covr", JPEG, jpeg));
+    }
+    if let Some(smpb) = itun_smpb {
+        items.push(freeform("com.apple.iTunes", "iTunSMPB", smpb));
     }
     let mut hdlr_body = vec![0; 4];
     hdlr_body.extend_from_slice(b"mdirappl");
@@ -278,6 +317,29 @@ fn item(kind: &[u8; 4], data_type: u32, payload: &[u8]) -> Vec<u8> {
     data.extend_from_slice(&[0; 4]); // locale
     data.extend_from_slice(payload);
     container(kind, &[atom(b"data", &data)])
+}
+
+/// `----` 自由格式项：mean（命名空间）+ name + data（UTF-8）。
+fn freeform(mean: &str, name: &str, value: &str) -> Vec<u8> {
+    let mut data = 1u32.to_be_bytes().to_vec(); // UTF-8
+    data.extend_from_slice(&[0; 4]); // locale
+    data.extend_from_slice(value.as_bytes());
+    container(
+        b"----",
+        &[
+            full_atom(b"mean", 0, 0, mean.as_bytes()),
+            full_atom(b"name", 0, 0, name.as_bytes()),
+            atom(b"data", &data),
+        ],
+    )
+}
+
+/// iTunSMPB 的值：前导、尾部补齐、有效样本数（十六进制），其余字段为 0。
+pub(crate) fn itun_smpb(priming: u32, padding: u32, valid_samples: u64) -> String {
+    format!(
+        " 00000000 {priming:08X} {padding:08X} {valid_samples:016X}{}",
+        " 00000000".repeat(8)
+    )
 }
 
 #[cfg(test)]
@@ -308,6 +370,13 @@ mod tests {
     }
 
     #[test]
+    fn stts_uniform_matches_per_sample_stts() {
+        for count in [0, 1, 704, 4_194_305] {
+            assert_eq!(stts_uniform(count, 1024), stts(&vec![1024; count]));
+        }
+    }
+
+    #[test]
     fn mdhd_uses_version_0_when_duration_fits_u32() {
         assert_eq!(read_mdhd(&mdhd(44_100, 1_000)), (0, 1_000));
     }
@@ -330,6 +399,7 @@ mod tests {
             data_offset: 0,
             chapter_track_id: None,
             avg_bitrate: 0,
+            priming_samples: None,
         };
         let (_, duration) = read_mdhd(&track.to_trak());
         assert_eq!(duration, 4_194_305 * u64::from(SAMPLES_PER_AAC_FRAME));
