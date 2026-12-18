@@ -4,6 +4,8 @@
 //! ISO BMFF / QuickTime box 的写入工具，以及音频轨、电影头、元数据相关的 box。
 //! 结构参照 ffmpeg `-f ipod` 的输出。
 
+use crate::FileKind;
+
 /// 电影和章节轨统一用毫秒作为时间单位。
 pub(crate) const MOVIE_TIMESCALE: u32 = 1000;
 pub(crate) const SAMPLES_PER_AAC_FRAME: u32 = 1024;
@@ -34,12 +36,16 @@ pub(crate) fn container(kind: &[u8; 4], children: &[Vec<u8>]) -> Vec<u8> {
     atom(kind, &children.concat())
 }
 
-pub(crate) fn ftyp() -> Vec<u8> {
+pub(crate) fn ftyp(kind: FileKind) -> Vec<u8> {
+    let (major, compatible): (&[u8; 4], &[&[u8; 4]]) = match kind {
+        FileKind::M4b => (b"M4B ", &[b"M4B ", b"M4A ", b"mp42", b"isom"]),
+        FileKind::M4a => (b"M4A ", &[b"M4A ", b"mp42", b"isom"]),
+    };
     let mut b = Vec::new();
-    b.extend_from_slice(b"M4B ");
+    b.extend_from_slice(major);
     b.extend_from_slice(&0u32.to_be_bytes());
-    for brand in [b"M4B ", b"M4A ", b"mp42", b"isom"] {
-        b.extend_from_slice(brand);
+    for brand in compatible {
+        b.extend_from_slice(*brand);
     }
     atom(b"ftyp", &b)
 }
@@ -280,15 +286,24 @@ mod tests {
 
     /// 在 box 字节里找到 mdhd，返回（version, duration）。
     fn read_mdhd(bytes: &[u8]) -> (u8, u64) {
-        let pos = bytes.windows(4).position(|w| w == b"mdhd").expect("没有 mdhd");
+        let pos = bytes
+            .windows(4)
+            .position(|w| w == b"mdhd")
+            .expect("没有 mdhd");
         let version = bytes[pos + 4];
         let body = &bytes[pos + 8..];
         if version == 1 {
             // creation(8) modification(8) timescale(4) duration(8)
-            (version, u64::from_be_bytes(body[20..28].try_into().unwrap()))
+            (
+                version,
+                u64::from_be_bytes(body[20..28].try_into().unwrap()),
+            )
         } else {
             // creation(4) modification(4) timescale(4) duration(4)
-            (version, u64::from(u32::from_be_bytes(body[12..16].try_into().unwrap())))
+            (
+                version,
+                u64::from(u32::from_be_bytes(body[12..16].try_into().unwrap())),
+            )
         }
     }
 

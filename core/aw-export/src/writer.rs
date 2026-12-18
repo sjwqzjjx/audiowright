@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 流式 M4B / M4A 写入：边编码边 push 帧，内存里只留每帧大小（4 字节 / 帧）。
+//!
+//! 帧先写到同目录的 `<out>.partial.mdat`；`finish` 时写 `<out>.partial`
+//! （`ftyp` + `moov` + `mdat` 头 + 章节标题样本 + 拷入帧数据），同步后改名为 `<out>`。
+//! 任何一步失败、或者没调 `finish` 就丢弃，都会删掉两个临时文件。
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use crate::mp4::{MOVIE_TIMESCALE, SAMPLES_PER_AAC_FRAME};
+use crate::{Chapter, ExportError, Layout, M4bMeta, audio_duration_ms, chapter_spans, chapters};
+
+pub(crate) const MDAT_HEADER_LEN: u64 = 8;
+
+/// 输出文件类型。M4A 用于每章一个文件：不写章节轨。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    M4b,
+    M4a,
+}
+
+pub struct M4bWriter {
+    out: PathBuf,
+    partial: PathBuf,
+    mdat_path: PathBuf,
+    mdat: Option<BufWriter<File>>,
+    frame_sizes: Vec<u32>,
+    audio_bytes: u64,
+    sample_rate: u32,
+    asc: [u8; 2],
+    kind: FileKind,
+    finished: bool,
+}
+
+fn with_suffix(out: &Path, suffix: &str) -> PathBuf {
+    let mut name = out.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    out.with_file_name(name)
+}
+
+impl M4bWriter {
+    /// 开始写 M4B。
+    pub fn create(out: &Path, sample_rate: u32, asc: [u8; 2]) -> Result<Self, ExportError> {
+        Self::create_with_kind(out, sample_rate, asc, FileKind::M4b)
+    }
+
+    pub fn create_with_kind(
+        out: &Path,
+        sample_rate: u32,
+        asc: [u8; 2],
+        kind: FileKind,
+    ) -> Result<Self, ExportError> {
+        if sample_rate == 0 {
+            return Err(ExportError::EmptyAudio);
+        }
+        let mdat_path = with_suffix(out, ".partial.mdat");
+        let mdat = BufWriter::new(File::create(&mdat_path)?);
+        Ok(Self {
+            out: out.to_path_buf(),
+            partial: with_suffix(out, ".partial"),
+            mdat_path,
+            mdat: Some(mdat),
+            frame_sizes: Vec::new(),
+            audio_bytes: 0,
+            sample_rate,
+            asc,
+            kind,
+            finished: false,
+        })
+    }
+
+    /// 追加原始 AAC 帧（每帧 1024 个采样，不带 ADTS 头）。
+    pub fn push_frames(&mut self, frames: &[Vec<u8>]) -> Result<(), ExportError> {
+        let mdat = self.mdat.as_mut().ok_or(ExportError::EmptyAudio)?;
+        for frame in frames {
+            let size = u32::try_from(frame.len()).map_err(|_| ExportError::TooLarge)?;
+            self.audio_bytes += u64::from(size);
+            if self.audio_bytes > u64::from(u32::MAX) {
+                return Err(ExportError::TooLarge);
+            }
+            mdat.write_all(frame)?;
+            self.frame_sizes.push(size);
+        }
+        Ok(())
+    }
+
+    pub fn frame_count(&self) -> u64 {
+        self.frame_sizes.len() as u64
+    }
+
+    /// 已写入音频的时长（毫秒，向下取整）。
+    pub fn duration_ms(&self) -> u64 {
+        self.frame_count() * u64::from(SAMPLES_PER_AAC_FRAME) * u64::from(MOVIE_TIMESCALE)
+            / u64::from(self.sample_rate)
+    }
+
+    /// 写 `ftyp + moov`，拷入帧数据，改名为最终文件。失败时不留任何文件。
+    pub fn finish(mut self, chapters: &[Chapter], meta: &M4bMeta) -> Result<(), ExportError> {
+        let result = self.write_final(chapters, meta);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&self.partial);
+        }
+        self.cleanup_mdat();
+        self.finished = true;
+        result
+    }
+
+    /// 放弃写入，删掉临时文件（丢弃时也会自动做）。
+    pub fn abort(self) {}
+
+    fn write_final(&mut self, chapters: &[Chapter], meta: &M4bMeta) -> Result<(), ExportError> {
+        if self.frame_sizes.is_empty() {
+            return Err(ExportError::EmptyAudio);
+        }
+        if self.kind == FileKind::M4a && !chapters.is_empty() {
+            return Err(ExportError::ChaptersInM4a);
+        }
+        let duration_ms = audio_duration_ms(self.frame_count(), self.sample_rate)?;
+        let spans = chapter_spans(chapters, duration_ms)?;
+        let text_samples = chapters::text_samples(&spans);
+        let layout = Layout::new(
+            std::mem::take(&mut self.frame_sizes),
+            &text_samples,
+            self.asc,
+            self.sample_rate,
+            self.kind,
+        );
+        let head = layout.ftyp_and_moov(&spans, meta, duration_ms)?;
+        if let Some(mdat) = self.mdat.take() {
+            mdat.into_inner().map_err(|e| e.into_error())?;
+        }
+        let mdat_size = u32::try_from(layout.mdat_payload_len + MDAT_HEADER_LEN)
+            .map_err(|_| ExportError::TooLarge)?;
+        let mut w = BufWriter::new(File::create(&self.partial)?);
+        w.write_all(&head)?;
+        w.write_all(&mdat_size.to_be_bytes())?;
+        w.write_all(b"mdat")?;
+        for sample in &text_samples {
+            w.write_all(sample)?;
+        }
+        std::io::copy(&mut File::open(&self.mdat_path)?, &mut w)?;
+        w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&self.partial, &self.out)?;
+        Ok(())
+    }
+
+    fn cleanup_mdat(&mut self) {
+        self.mdat = None;
+        let _ = std::fs::remove_file(&self.mdat_path);
+    }
+}
+
+impl Drop for M4bWriter {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.cleanup_mdat();
+            let _ = std::fs::remove_file(&self.partial);
+        }
+    }
+}
