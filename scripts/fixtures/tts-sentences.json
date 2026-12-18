@@ -1,0 +1,12 @@
+[
+  { "id": "zh-narr-1", "lang": "Chinese", "text": "夜色渐深，他推开了那扇旧木门，屋里一个人也没有。", "voice": "Vivian, calm narrator" },
+  { "id": "zh-narr-2", "lang": "Chinese", "text": "雨下了整整三天，镇上的人都说，这是二十年来最大的一场雨。", "voice": "Vivian, calm narrator" },
+  { "id": "zh-narr-3", "lang": "Chinese", "text": "她把信折好，放进抽屉最里面，然后关上了灯。", "voice": "Vivian, calm narrator" },
+  { "id": "zh-dlg-1", "lang": "Chinese", "text": "“你来了。”他没有回头，声音很轻。", "voice": "Dylan, low and calm" },
+  { "id": "zh-dlg-2", "lang": "Chinese", "text": "“你怎么知道是我？”她愣了一下，“我明明没有出声。”", "voice": "Vivian, surprised" },
+  { "id": "en-narr-1", "lang": "English", "text": "The rain had not stopped for three days, and the river was rising.", "voice": "Ryan, calm narrator" },
+  { "id": "en-dlg-1", "lang": "English", "text": "\"You came back,\" she said quietly. \"I didn't think you would.\"", "voice": "Serena, gentle" },
+  { "id": "zh-mixed", "lang": "Chinese", "text": "他掏出 iPhone，看了眼 2026 年 3 月 5 日的日程，下午三点要见 Dr. Chen。", "voice": "Vivian, calm narrator" },
+  { "id": "zh-emotion", "lang": "Chinese", "text": "“够了！我不想再听你解释了！”", "voice": "Vivian, very angry and shouting" },
+  { "id": "zh-long", "lang": "Chinese", "text": "那年冬天来得特别早，十月刚过，北风就卷着细碎的雪粒子从山口灌进镇子，家家户户都提前生起了炉子，街上的行人缩着脖子匆匆走过，只有镇口那家开了几十年的面馆还亮着灯，老板一边擦着已经发亮的木桌，一边望着门外越积越厚的雪，心里盘算着这个冬天该怎么熬过去，他想起多年前也是这样一个大雪天，有个年轻人推门进来，要了一碗最便宜的阳春面，吃完以后在桌上留下一张字条，说等他混出个样子，一定回来还这碗面钱，可是这么多年过去了，那个人再也没有出现过，字条却一直被他压在柜台的玻璃底下，一压就是十几年。", "voice": "Vivian, calm narrator" }
+]

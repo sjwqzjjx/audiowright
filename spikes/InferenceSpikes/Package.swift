@@ -1,0 +1,63 @@
+// swift-tools-version: 6.3
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import PackageDescription
+
+// M0 推理验证。含 MLX 的目标必须用 xcodebuild 构建（swift build 不编译 Metal shader）。
+let package = Package(
+    name: "InferenceSpikes",
+    platforms: [.macOS(.v14)],
+    products: [
+        .executable(name: "tts-spike", targets: ["tts-spike"]),
+        .executable(name: "dialogue-spike", targets: ["dialogue-spike"]),
+        .executable(name: "sfx-spike", targets: ["sfx-spike"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/Neywa-Labs/mlx-audio-swift.git", exact: "0.2.2"),
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", .upToNextMajor(from: "0.33.0")),
+        .package(url: "https://github.com/huggingface/swift-huggingface.git", .upToNextMajor(from: "1.0.1")),
+        // MOSS-SoundEffect 的 MLX-Swift 移植（Apache-2.0），固定到验证所用的版本
+        .package(url: "https://github.com/xocialize/moss-soundeffect-mlx-swift.git",
+                 revision: "e5178ffa6dd0ee07417567ad3caf3884aeda2006"),
+    ],
+    targets: [
+        .target(
+            name: "SpikeKit",
+            dependencies: [
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+            ]
+        ),
+        .executableTarget(
+            name: "tts-spike",
+            dependencies: [
+                "SpikeKit",
+                .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
+                .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "HuggingFace", package: "swift-huggingface"),
+            ]
+        ),
+        .executableTarget(
+            name: "dialogue-spike",
+            dependencies: [
+                "SpikeKit",
+                .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "HuggingFace", package: "swift-huggingface"),
+            ]
+        ),
+        .executableTarget(
+            name: "sfx-spike",
+            dependencies: [
+                "SpikeKit",
+                .product(name: "MossSoundEffectMLX", package: "moss-soundeffect-mlx-swift"),
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+            ]
+        ),
+    ]
+)

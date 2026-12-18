@@ -40,12 +40,20 @@ repos_for() {
 
 ALL_NAMES="tts-0.6b-custom tts-1.7b-custom tts-0.6b-base tts-1.7b-base tts-1.7b-design llm-4b llm-1.7b asr-0.6b aligner soulx-mlx soulx vibevoice mosstts moss-sfx-4bit acestep-gguf"
 
+# 某些仓库只下载需要的文件（hf download 的 --exclude 参数）
+exclude_args() {
+  case "$1" in
+    soulx) echo "--exclude assets/* --exclude flow.encoder.* --exclude flow.decoder.estimator.* --exclude flow.cache.pt" ;;
+    *) echo "" ;;
+  esac
+}
+
 usage() {
   echo "用法：$0 <name>...  |  $0 --path <name>" >&2
   echo "可用的名字：$ALL_NAMES" >&2
 }
 
-# 在各个缓存里找某个仓库最新的完整快照（含 config.json 或 *.gguf）
+# 在各个缓存里找某个仓库最新的完整快照（含 config.json、diffusers 的 model_index.json 或 *.gguf）
 find_snapshot() {
   local repo="$1" cache dir snap
   local folder="models--${repo//\//--}"
@@ -54,7 +62,7 @@ find_snapshot() {
     dir="$cache/$folder/snapshots"
     [ -d "$dir" ] || continue
     for snap in $(ls -t "$dir" 2>/dev/null); do
-      if [ -e "$dir/$snap/config.json" ] || ls "$dir/$snap"/*.gguf > /dev/null 2>&1; then
+      if [ -e "$dir/$snap/config.json" ] || [ -e "$dir/$snap/model_index.json" ] || ls "$dir/$snap"/*.gguf > /dev/null 2>&1; then
         echo "$dir/$snap"
         return 0
       fi
@@ -100,6 +108,9 @@ for name in "$@"; do
   fi
   repo="$(repos_for "$name" | awk '{print $1}')"
   echo "==> $name 下载 $repo → $HF_HUB_CACHE"
-  hf download "$repo" > /dev/null
+  # shellcheck disable=SC2046 # 故意按空格拆分成多个参数；set -f 防止 * 被 shell 展开
+  set -f
+  hf download "$repo" $(exclude_args "$name") > /dev/null
+  set +f
   echo "==> $name 完成：$(resolve "$name")"
 done
