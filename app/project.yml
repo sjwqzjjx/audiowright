@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Audiowright Authors
+# 声剧坊 Audiowright 工程。用 `xcodegen generate` 生成 Audiowright.xcodeproj（不进 git）。
+# 含 MLX 的目标只能用 xcodebuild 构建（-skipMacroValidation -configuration Release）。
+name: Audiowright
+options:
+  bundleIdPrefix: org.audiowright
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    ENABLE_HARDENED_RUNTIME: NO
+packages:
+  AWInference:
+    path: Packages/AWInference
+  AWCore:
+    path: Packages/AWCore
+  MLXAudio:
+    # 打过补丁的本地副本：先运行 scripts/setup-mlx-audio-swift.sh
+    path: ${HOME}/aw-thirdparty/patched/mlx-audio-swift
+  # TtsWorker 直接 import MLX；版本要求与 mlx-audio-swift 的 Package.swift 一致（upToNextMajor 0.33.0）
+  MLXSwift:
+    url: https://github.com/ml-explore/mlx-swift.git
+    from: "0.33.0"
+targets:
+  # MLX 工作进程：嵌进 InferenceService.xpc 的 Contents/MacOS
+  TtsWorker:
+    type: tool
+    platform: macOS
+    sources: [TtsWorker]
+    settings:
+      base:
+        PRODUCT_NAME: aw-tts-worker
+    # 列出 TtsWorker/*.swift 直接 import 的全部模块，不靠传递依赖
+    dependencies:
+      - package: AWInference
+        product: AWInference
+      - package: AWInference
+        product: AWInferenceProtocol
+      - package: AWInference
+        product: AWWorkerProtocol
+      - package: MLXAudio
+        product: MLXAudioTTS
+      - package: MLXAudio
+        product: MLXAudioCore
+      - package: MLXSwift
+        product: MLX
+  # 调度者：不链接 MLX
+  InferenceService:
+    type: xpc-service
+    platform: macOS
+    sources: [InferenceService]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.audiowright.InferenceService
+        ENABLE_USER_SCRIPT_SANDBOXING: NO  # 下面的脚本要读 BUILT_PRODUCTS_DIR 里的整个 bundle 目录
+    # 工作进程是 tool，Xcode 不会替它拷 SwiftPM 资源包。MLX 按“可执行文件/../Resources/mlx-swift_Cmlx.bundle”
+    # 找 default.metallib，工作进程的 Bundle.main 也是外层 .xpc，所以放进 XPC 的 Contents/Resources。
+    postCompileScripts:
+      - name: 拷贝 MLX metallib 给 aw-tts-worker
+        script: |
+          set -euo pipefail
+          dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          mkdir -p "$dest"
+          rm -rf "$dest/mlx-swift_Cmlx.bundle"
+          ditto "${BUILT_PRODUCTS_DIR}/mlx-swift_Cmlx.bundle" "$dest/mlx-swift_Cmlx.bundle"
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib
+    info:
+      path: InferenceService/Info.plist
+      properties:
+        CFBundleDisplayName: InferenceService
+        XPCService:
+          ServiceType: Application
+    dependencies:
+      - package: AWInference
+        product: AWInference
+      - target: TtsWorker
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+  Audiowright:
+    type: application
+    platform: macOS
+    sources: [Audiowright]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: org.audiowright.Audiowright
+        INFOPLIST_KEY_CFBundleDisplayName: 声剧坊
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_TESTABILITY: YES  # 测试跑 Release（MLX 在 Debug 下太慢），@testable import 需要它
+    dependencies:
+      - target: InferenceService
+        embed: true
+      - package: AWCore
+        product: AWCore
+      - package: AWInference
+        product: AWInferenceProtocol
+  AudiowrightTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [AudiowrightTests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Audiowright.app/Contents/MacOS/Audiowright
+        BUNDLE_LOADER: $(TEST_HOST)
+    dependencies:
+      - target: Audiowright
+schemes:
+  Audiowright:
+    build:
+      targets:
+        Audiowright: all
+        AudiowrightTests: [test]
+    test:
+      config: Release
+      targets: [AudiowrightTests]

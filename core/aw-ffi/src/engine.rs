@@ -7,6 +7,7 @@
 pub struct TtsRequest {
     pub text: String,
     pub voice_id: String,
+    pub language: String,
     pub seed: u64,
 }
 
@@ -15,16 +16,18 @@ pub struct TtsRequest {
 #[derive(Clone, PartialEq, uniffi::Record)]
 pub struct TtsAudio {
     pub sample_rate: u32,
+    pub model_id: String,
     pub pcm_f32le: Vec<u8>,
 }
 
 const BYTES_PER_SAMPLE: usize = 4;
 
-/// 只输出采样率和字节数，避免日志和断言失败时打印几 MB 的音频。
+/// 只输出采样率、模型 id 和字节数，避免日志和断言失败时打印几 MB 的音频。
 impl std::fmt::Debug for TtsAudio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TtsAudio")
             .field("sample_rate", &self.sample_rate)
+            .field("model_id", &self.model_id)
             .field("pcm_bytes", &self.pcm_f32le.len())
             .finish()
     }
@@ -32,13 +35,14 @@ impl std::fmt::Debug for TtsAudio {
 
 impl TtsAudio {
     /// 从 Float32 采样构造（转成小端字节）。
-    pub fn from_samples(sample_rate: u32, samples: &[f32]) -> Self {
+    pub fn from_samples(sample_rate: u32, model_id: impl Into<String>, samples: &[f32]) -> Self {
         let mut pcm_f32le = Vec::with_capacity(samples.len() * BYTES_PER_SAMPLE);
         samples
             .iter()
             .for_each(|s| pcm_f32le.extend_from_slice(&s.to_le_bytes()));
         Self {
             sample_rate,
+            model_id: model_id.into(),
             pcm_f32le,
         }
     }
