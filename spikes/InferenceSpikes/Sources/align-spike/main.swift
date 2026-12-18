@@ -9,6 +9,7 @@
 // 1. Qwen3-ForcedAligner 对整段做字级（中文）/词级（英文）对齐；
 // 2. 用同样的分词规则数出每句的 token 数，顺序聚合成句级起止；
 // 3. 吸附到静音：每个边界 ±120 ms 内找能量最低的 20 ms 窗口，取窗口中心（--no-snap 关闭）。
+// 4. 第一句起点、最后一句终点延伸到整段的开头和结尾。
 
 import Foundation
 import MLX
@@ -55,6 +56,7 @@ let snapWindowMs = 20
             Boundary(index: $0.index, start_ms: snap($0.start_ms, samples), end_ms: snap($0.end_ms, samples))
         }
     }
+    boundaries = extendToEdges(boundaries, durationMs: samples.count * 1000 / sampleRate)
     let data = try JSONEncoder().encode(boundaries)
     try data.write(to: URL(fileURLWithPath: args.require("out")))
     Metrics.emit([
@@ -63,6 +65,17 @@ let snapWindowMs = 20
         "audio_s": Double(samples.count) / Double(sampleRate),
         "items": Double(result.items.count),
     ])
+}
+
+/// 第一句的起点和最后一句的终点没有相邻句子可以对照，对齐器在这里容易把句尾的弱音（如中文句末字的拖音）切掉。
+/// 直接延伸到整段的开头和结尾：多带一点首尾静音没有坏处。
+func extendToEdges(_ boundaries: [Boundary], durationMs: Int) -> [Boundary] {
+    guard let first = boundaries.first, let last = boundaries.last else { return boundaries }
+    return boundaries.map { b in
+        Boundary(index: b.index,
+                 start_ms: b.index == first.index ? 0 : b.start_ms,
+                 end_ms: b.index == last.index ? durationMs : b.end_ms)
+    }
 }
 
 /// 每句的 token 数与对齐器内部分词一致，按顺序把字级结果分给各句。
