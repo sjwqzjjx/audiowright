@@ -1,0 +1,20 @@
+# macOS
+.DS_Store
+
+# Rust
+/core/target/
+target/
+
+# Xcode / Swift
+xcuserdata/
+DerivedData/
+*.xcuserstate
+.build/
+.swiftpm/
+*.xcframework
+
+# 本地模型、生成的音频、密钥
+*.safetensors
+*.gguf
+.env
+.env.*
