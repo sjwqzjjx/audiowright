@@ -29,6 +29,6 @@ TEST_RUNNER_AW_MODELS_DIR="$MODELS" xcodebuild test \
   -derivedDataPath "$DERIVED" \
   ${1+"$@"} >"$LOG" 2>&1 || status=$?
 
-grep -E "M1-METRIC|M1-INFO" "$LOG" || true
+grep -E "M1-METRIC|M1-INFO|M1-BENCH" "$LOG" || true
 tail -n 40 "$LOG"
 exit "$status"
