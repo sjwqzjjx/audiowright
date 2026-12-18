@@ -102,6 +102,57 @@ final class RendererFlowTests: XCTestCase {
                      wall / max(audioSeconds, 0.001)))
     }
 
+    /// 开始渲染后立即 cancelAll：2 秒内不再出现新的 SegmentReady，服务端没有遗留在跑的请求。
+    func testCancelAllStopsServiceWork() async throws {
+        let config = InferenceConfiguration.current()
+        let client = InferenceClient(config: { config })
+        let status = try await client.status()
+        let model = try XCTUnwrap(status.modelID)
+        let voice = try XCTUnwrap(LiveService.sentences().first { $0.lang == "Chinese" }).voiceName
+
+        let project = try await createProject()
+        let chapter = try XCTUnwrap(project.chapters().first { $0.kind == .body && $0.narrate })
+        let log = RenderEventLog()
+        let renderer = try Renderer.start(
+            project: project,
+            engine: XpcTtsEngine(client: client),
+            listener: log,
+            config: RendererConfig(concurrency: UInt32(max(status.lanes, 1)), voiceIdDefault: "qwen3:\(voice)",
+                                   lookahead: 8, modelProfile: model.rawValue)
+        )
+        _ = try renderer.enqueueChapter(chapterId: chapter.id)
+        try await waitFor("第一句开始合成", timeout: 120) {
+            log.events.contains { if case .segmentStarted = $0 { true } else { false } }
+        }
+        renderer.cancelAll()
+        // 阻塞调用排在取消之后，返回时取消已经处理完
+        _ = try renderer.gcCache()
+        let readyAtCancel = Self.readyCount(log)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(Self.readyCount(log), readyAtCancel, "取消后 2 秒内又出现了 SegmentReady")
+        let after = try await client.status()
+        let busy = after.workers.filter { $0.state == .busy }
+        print("M1-INFO cancelAll 后 2 s：服务排队 \(after.queued)，忙碌 worker \(busy.count)/\(after.workers.count)")
+        XCTAssertEqual(after.queued, 0, "服务端还有排队的请求")
+        XCTAssertTrue(busy.isEmpty, "服务端还有在跑的请求：\(busy)")
+        await renderer.shutdown()
+        let rendering = try project.segments(chapterId: chapter.id, offset: 0, limit: 10_000)
+            .filter { $0.status == .rendering }
+        XCTAssertTrue(rendering.isEmpty, "停止后还有合成中的句子")
+    }
+
+    private static func readyCount(_ log: RenderEventLog) -> Int {
+        log.events.filter { if case .segmentReady = $0 { true } else { false } }.count
+    }
+
+    private func waitFor(_ what: String, timeout: TimeInterval, _ done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !done() {
+            if Date() > deadline { return XCTFail("等待超时：\(what)") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     /// 轮询数据库直到这些句子全部就绪；引擎不可用或某句彻底失败时立即失败。
     private func waitUntilReady(project: Project, segments: [SegmentInfo], log: RenderEventLog) async throws {
         let deadline = Date().addingTimeInterval(Self.timeout)
