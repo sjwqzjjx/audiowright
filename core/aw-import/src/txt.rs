@@ -53,11 +53,18 @@ pub fn read(path: &Path, format: SourceFormat) -> Result<ImportedBook, ImportErr
     }))
 }
 
-/// 逐行扫描。中文每个非空行是一段；英文按空行或缩进分段，硬换行的行拼成一段。
+/// 文件里至少这么大比例的非空行是“段首”（前面是空行或本行有缩进）时，认为它用空行 / 缩进分段，
+/// 其余的行是硬换行的续行；否则每行就是一段。
+const PARAGRAPH_MARKER_RATIO: usize = 5; // 1/5 = 20%
+
+/// 逐行扫描。段落边界是空行或缩进（设计 §5.2）；文件里几乎没有这两种标记时每行一段。
+/// 续行拼回上一行：中文直接相连，英文和数字之间加空格。
 fn scan(text: &str, lang: Lang, format: SourceFormat) -> Vec<Item> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let joins_lines = uses_paragraph_markers(&normalized);
     let mut items = Vec::new();
     let mut current: Option<String> = None;
+    let mut after_blank = true;
     let flush = |items: &mut Vec<Item>, cur: &mut Option<String>| {
         if let Some(p) = cur.take() {
             items.push(Item::Para(p));
@@ -67,20 +74,19 @@ fn scan(text: &str, lang: Lang, format: SourceFormat) -> Vec<Item> {
         let trimmed = line.trim_matches(|c: char| c.is_whitespace());
         if trimmed.is_empty() {
             flush(&mut items, &mut current);
+            after_blank = true;
             continue;
         }
+        let starts_para = after_blank || line.starts_with(|c: char| c.is_whitespace());
+        after_blank = false;
         if let Some((level, title)) = heading(line) {
             flush(&mut items, &mut current);
             items.push(Item::Heading(level, title));
             continue;
         }
         let body = strip_markdown(trimmed, format);
-        let indented = line.starts_with(|c: char| c.is_whitespace());
-        match (&mut current, lang) {
-            (Some(p), Lang::En) if !indented => {
-                p.push(' ');
-                p.push_str(&body);
-            }
+        match &mut current {
+            Some(p) if joins_lines && !starts_para => join_line(p, &body, lang),
             _ => {
                 flush(&mut items, &mut current);
                 current = Some(body);
@@ -89,6 +95,36 @@ fn scan(text: &str, lang: Lang, format: SourceFormat) -> Vec<Item> {
     }
     flush(&mut items, &mut current);
     items
+}
+
+/// 统计正文行（不含标题行）里有多少是段首：前面真有空行，或本行有缩进。
+fn uses_paragraph_markers(text: &str) -> bool {
+    let mut lines = 0usize;
+    let mut markers = 0usize;
+    let mut after_blank = false;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            after_blank = true;
+            continue;
+        }
+        if heading(line).is_none() {
+            lines += 1;
+            if after_blank || line.starts_with(|c: char| c.is_whitespace()) {
+                markers += 1;
+            }
+        }
+        after_blank = false;
+    }
+    lines > 0 && markers * PARAGRAPH_MARKER_RATIO >= lines && markers < lines
+}
+
+fn join_line(p: &mut String, next: &str, lang: Lang) {
+    let ascii_edge = p.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric())
+        && next.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '(');
+    if lang == Lang::En || ascii_edge {
+        p.push(' ');
+    }
+    p.push_str(next);
 }
 
 fn strip_markdown(line: &str, format: SourceFormat) -> String {

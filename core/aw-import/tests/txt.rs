@@ -271,3 +271,30 @@ fn unsupported_and_missing() {
         Err(aw_import::ImportError::Io(_))
     ));
 }
+
+#[test]
+fn hard_wrapped_chinese_joined() {
+    // 空行分段、段内硬换行（古腾堡式排版）：续行拼回同一段
+    let text = "第一回 开始\n\n蓋聞天地之數，有十二萬九千六百歲為一元。將一元分為十二會，乃子、丑、寅\n、卯、辰、巳之十二支也。\n\n　　詩曰：\n　　　　混沌未分天地亂。\n\n第二段開頭\n接着寫。\n";
+    let book = open_txt("wrap.txt", text.as_bytes());
+    let ch = book.preview.chapters().next().expect("章");
+    let paras = book.chapter_paragraphs(ch);
+    assert_eq!(
+        paras,
+        [
+            "蓋聞天地之數，有十二萬九千六百歲為一元。將一元分為十二會，乃子、丑、寅、卯、辰、巳之十二支也。",
+            "詩曰：",
+            "混沌未分天地亂。",
+            "第二段開頭接着寫。",
+        ]
+    );
+}
+
+#[test]
+fn one_line_per_paragraph_without_markers() {
+    // 没有空行也没有缩进：每行就是一段，不能把整章拼成一段
+    let text = "第一章 开始\n第一段。\n第二段。\n第三段\n";
+    let book = open_txt("lines.txt", text.as_bytes());
+    let ch = book.preview.chapters().next().expect("章");
+    assert_eq!(book.chapter_paragraphs(ch).len(), 3);
+}
