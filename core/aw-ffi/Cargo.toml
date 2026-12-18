@@ -11,6 +11,8 @@ name = "aw_ffi"
 
 [dependencies]
 uniffi = { workspace = true, features = ["tokio"] }
+aw-dsp = { path = "../aw-dsp" }
+aw-export = { path = "../aw-export" }
 aw-import = { path = "../aw-import" }
 aw-project = { path = "../aw-project" }
 aw-render = { path = "../aw-render" }
@@ -21,5 +23,6 @@ thiserror.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 
 [dev-dependencies]
+hound = "3.5"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

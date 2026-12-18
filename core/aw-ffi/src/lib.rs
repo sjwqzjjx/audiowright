@@ -3,6 +3,8 @@
 
 //! Rust 核心对外的 UniFFI 导出层：推理回调、渲染器、批量渲染（过时）、导入会话和项目。
 
+mod assemble;
+mod audio_errors;
 mod engine;
 mod errors;
 mod events;
@@ -12,6 +14,8 @@ mod render;
 mod render_query;
 mod renderer;
 
+pub use assemble::{ChapterTimeline, TimelineEntry};
+pub use audio_errors::AudioError;
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};

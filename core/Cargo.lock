@@ -142,11 +142,14 @@ name = "aw-ffi"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aw-dsp",
+ "aw-export",
  "aw-import",
  "aw-project",
  "aw-render",
  "aw-text",
  "futures",
+ "hound",
  "tempfile",
  "thiserror",
  "tokio",
