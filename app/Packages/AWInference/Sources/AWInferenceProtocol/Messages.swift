@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import Foundation
+
+public struct ServiceConfig: Codable, Sendable, Equatable {
+    public var modelsRoot: String
+    public var memoryLimitMB: Int
+
+    public init(modelsRoot: String, memoryLimitMB: Int) {
+        self.modelsRoot = modelsRoot
+        self.memoryLimitMB = memoryLimitMB
+    }
+}
+
+public struct SynthesisRequest: Codable, Sendable, Equatable {
+    public var id: String
+    public var text: String
+    public var voice: String
+    public var language: String
+    public var seed: UInt64
+    /// nil 表示自动选择。
+    public var model: ModelID?
+
+    public static let maxTextLength = 2000
+
+    public init(id: String, text: String, voice: String, language: String, seed: UInt64, model: ModelID? = nil) {
+        self.id = id
+        self.text = text
+        self.voice = voice
+        self.language = language
+        self.seed = seed
+        self.model = model
+    }
+
+    /// 去掉文本首尾空白，voice、language 转小写；不合法则抛 invalidRequest。
+    public func validated() throws(InferenceError) -> SynthesisRequest {
+        guard !id.isEmpty else { throw InferenceError(.invalidRequest, "请求 id 不能为空") }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw InferenceError(.invalidRequest, "文本不能为空") }
+        guard trimmed.count <= Self.maxTextLength else {
+            throw InferenceError(.invalidRequest, "文本超过 \(Self.maxTextLength) 字上限")
+        }
+        var copy = self
+        copy.text = trimmed
+        copy.voice = voice.lowercased()
+        copy.language = language.lowercased()
+        return copy
+    }
+}
+
+public struct SynthesisMetadata: Codable, Sendable, Equatable {
+    public var sampleRate: Int
+    public var modelID: ModelID
+    public var audioSeconds: Double
+    public var generationSeconds: Double
+    public var workerPeakMemoryMB: Int
+
+    public init(sampleRate: Int, modelID: ModelID, audioSeconds: Double, generationSeconds: Double, workerPeakMemoryMB: Int) {
+        self.sampleRate = sampleRate
+        self.modelID = modelID
+        self.audioSeconds = audioSeconds
+        self.generationSeconds = generationSeconds
+        self.workerPeakMemoryMB = workerPeakMemoryMB
+    }
+}
+
+public struct WorkerStatus: Codable, Sendable, Equatable {
+    public enum State: String, Codable, Sendable { case loading, idle, busy, stopping }
+
+    public var pid: Int32
+    public var modelID: ModelID
+    public var state: State
+    public var peakMemoryMB: Int?
+
+    public init(pid: Int32, modelID: ModelID, state: State, peakMemoryMB: Int? = nil) {
+        self.pid = pid
+        self.modelID = modelID
+        self.state = state
+        self.peakMemoryMB = peakMemoryMB
+    }
+}
+
+/// 合成结果：PCM 为小端 Float32 单声道（App 和调度者共用）。
+public struct SynthesisOutput: Sendable {
+    public var pcm: Data
+    public var metadata: SynthesisMetadata
+
+    public init(pcm: Data, metadata: SynthesisMetadata) {
+        self.pcm = pcm
+        self.metadata = metadata
+    }
+}
+
+public struct ServiceStatus: Codable, Sendable, Equatable {
+    public var configured: Bool
+    public var modelID: ModelID?
+    public var lanes: Int
+    public var degradedReason: String?
+    public var queued: Int
+    public var workers: [WorkerStatus]
+
+    public init(configured: Bool, modelID: ModelID? = nil, lanes: Int = 0, degradedReason: String? = nil, queued: Int = 0, workers: [WorkerStatus] = []) {
+        self.configured = configured
+        self.modelID = modelID
+        self.lanes = lanes
+        self.degradedReason = degradedReason
+        self.queued = queued
+        self.workers = workers
+    }
+}
