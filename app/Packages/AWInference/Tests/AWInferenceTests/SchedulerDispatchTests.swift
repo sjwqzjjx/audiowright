@@ -209,6 +209,25 @@ struct SchedulerDispatchTests {
         #expect(result.failure?.kind == .modelNotFound)
     }
 
+    /// 外置盘晚挂载：configure 时找不到模型，之后模型出现，submit 应重新识别并成功。
+    @Test func configureFailureRecoversWhenModelAppears() async throws {
+        let f = try await makeFixture(models: [], limitMB: 4096)
+        defer { f.cleanup() }
+        #expect(await f.scheduler.submit(request("r0")).failure?.kind == .modelNotFound)
+
+        try TestModels.install(Self.small, in: f.root)
+        let task = Task { [scheduler = f.scheduler] in await scheduler.submit(request("r1")) }
+        let worker = try #require(await f.launcher.waitForLaunches(1).first)
+        #expect(worker.messages.first?.loadedModel == Self.small)
+        worker.emitReady()
+        #expect(await worker.waitForSynthesize(count: 1))
+        worker.emitResult(for: "r1")
+        #expect(await task.value.success != nil)
+        let status = await f.scheduler.status()
+        #expect(status.modelID == Self.small)
+        #expect(status.lanes == 1)
+    }
+
     @Test func configureModelChangeIsNotRevertedByQueuedRequests() async throws {
         let f = try await makeFixture(models: [Self.small, Self.large], limitMB: 4096)
         defer { f.cleanup() }

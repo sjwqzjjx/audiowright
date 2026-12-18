@@ -70,6 +70,8 @@ public actor Scheduler {
     var pending: [String: Pending] = [:]
     /// critical 内存压力的恢复时间；非空时有效通道数不超过 1（不改动 configured/current 的通道数）。
     var pressureUntil: ContinuousClock.Instant?
+    /// 先于 submit 到达的取消（XPC 的 synthesize 和 cancel 处理顺序不保证），按记下的先后排列。
+    var earlyCancels: [(id: String, at: ContinuousClock.Instant)] = []
 
     public init(launcher: any WorkerLauncher,
                 catalog: @escaping @Sendable (URL) -> ModelCatalog = { ModelCatalog(root: $0) },
@@ -96,16 +98,7 @@ public actor Scheduler {
     public func configure(_ config: ServiceConfig) -> ServiceStatus {
         self.config = config
         do throws(InferenceError) {
-            let resolved = try catalog(URL(fileURLWithPath: config.modelsRoot))
-                .resolve(limitMB: config.memoryLimitMB, requested: nil)
-            let previous = configured?.info.id
-            configError = nil
-            configured = resolved
-            current = resolved
-            if previous != nil, previous != resolved.info.id { rebindQueued(to: resolved.info) }
-            retireWorkers { $0.model.id != resolved.info.id }
-            enforceLaneLimit()
-            dispatch()
+            apply(try resolve(config))
         } catch {
             schedulerLog.error("configure 失败：\(error.message, privacy: .public)")
             configError = error
@@ -119,6 +112,11 @@ public actor Scheduler {
     }
 
     public func submit(_ request: SynthesisRequest) async -> Result<SynthesisOutput, InferenceError> {
+        if takeEarlyCancel(request.id) {
+            schedulerLog.info("请求在提交前已被取消 id=\(request.id, privacy: .public)")
+            return .failure(Self.cancelledError)
+        }
+        retryFailedConfigure()
         let prepared: (request: SynthesisRequest, model: ModelInfo)
         switch prepare(request) {
         case .failure(let error): return .failure(error)
@@ -129,7 +127,7 @@ public actor Scheduler {
         }
     }
 
-    /// 取消排队中或执行中的请求；已完成、未知或已在等取消确认的 id 忽略。
+    /// 取消排队中或执行中的请求；未知 id 记作“先到的取消”（见 Scheduler+Cancel.swift），已在等取消确认的忽略。
     public func cancel(id: String) { cancelRequest(id) }
 
     public func status() -> ServiceStatus {
@@ -145,6 +143,37 @@ public actor Scheduler {
 
     /// 处理取消超时、压力恢复和空闲回收；生产环境每秒调用一次。
     public func tick() { handleTick() }
+
+    // MARK: - 模型识别
+
+    private func resolve(_ config: ServiceConfig) throws(InferenceError) -> ResolvedModel {
+        try catalog(URL(fileURLWithPath: config.modelsRoot)).resolve(limitMB: config.memoryLimitMB, requested: nil)
+    }
+
+    /// configure 成功：切到识别出的模型，结束不再需要的进程并派发。
+    private func apply(_ resolved: ResolvedModel) {
+        let previous = configured?.info.id
+        configError = nil
+        configured = resolved
+        current = resolved
+        if previous != nil, previous != resolved.info.id { rebindQueued(to: resolved.info) }
+        retireWorkers { $0.model.id != resolved.info.id }
+        enforceLaneLimit()
+        dispatch()
+    }
+
+    /// 上次 configure 失败（例如外置盘还没挂载）：用保存的配置重新识别一次，成功就恢复正常。
+    /// 失败则保留原错误，不重复结束进程或让队列失败（此时队列已空）。
+    private func retryFailedConfigure() {
+        guard configError != nil, let config else { return }
+        do throws(InferenceError) {
+            let resolved = try resolve(config)
+            schedulerLog.notice("重新识别模型成功：\(resolved.info.id.rawValue, privacy: .public)")
+            apply(resolved)
+        } catch {
+            configError = error
+        }
+    }
 
     // MARK: - 校验
 

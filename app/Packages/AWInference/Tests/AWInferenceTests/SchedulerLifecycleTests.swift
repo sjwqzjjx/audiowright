@@ -26,6 +26,41 @@ struct SchedulerLifecycleTests {
         await h.finish()
     }
 
+    /// cancel 先于 synthesize 到达（XPC 两个处理任务乱序）：之后提交同一 id 立即 .cancelled，不派发。
+    @Test func cancelBeforeSubmitIsHonored() async throws {
+        let h = try await makeHarness(models: [Self.small], limitMB: 4096)
+        await h.scheduler.cancel(id: "r1")
+        await h.submit("r1")
+        #expect(await h.result("r1")?.failure?.kind == .cancelled)
+        #expect(h.launcher.launched.isEmpty)
+        #expect(await h.scheduler.status().queued == 0)
+        await h.finish()
+    }
+
+    /// 先到的取消 60 秒后过期（由 tick 清理），过期后同一 id 正常执行。
+    @Test func earlyCancelExpires() async throws {
+        let h = try await makeHarness(models: [Self.small], limitMB: 4096)
+        await h.scheduler.cancel(id: "r1")
+        await h.advance(61)
+        await h.submit("r1")
+        await drain(h, ["r1"])
+        #expect(await h.result("r1")?.success != nil)
+        await h.finish()
+    }
+
+    /// 先到的取消最多记 256 条，超出时丢最早的。
+    @Test func earlyCancelsAreBounded() async throws {
+        let h = try await makeHarness(models: [Self.small], limitMB: 4096)
+        for index in 0...256 { await h.scheduler.cancel(id: "c\(index)") }
+        #expect(await h.scheduler.earlyCancelCount == 256)
+        await h.submit("c256")
+        #expect(await h.result("c256")?.failure?.kind == .cancelled)
+        await h.submit("c0")
+        await drain(h, ["c0"])
+        #expect(await h.result("c0")?.success != nil)
+        await h.finish()
+    }
+
     @Test func cancelRunningRequestAcknowledged() async throws {
         let h = try await makeHarness(models: [Self.small], limitMB: 4096)
         let worker = try #require(try await busyWorkers(h, ["r1"]).first)
@@ -277,8 +312,10 @@ struct SchedulerLifecycleTests {
 
         let missing = h.root.appendingPathComponent("missing").path
         _ = await h.configure(16384, modelsRoot: missing)
+        // 两个进程谁先拿到 r1 取决于就绪顺序，按 workers[0] 实际处理的 id 断言。
+        let crashedID = try #require(workers[0].synthesizedIDs.last)
         workers[0].crash()
-        #expect(await h.result("r1")?.failure?.kind == .modelNotFound)
+        #expect(await h.result(crashedID)?.failure?.kind == .modelNotFound)
         #expect(await eventually { await h.scheduler.status().workers.isEmpty })
         #expect(h.launcher.launched.count == 2)
         await h.finish()

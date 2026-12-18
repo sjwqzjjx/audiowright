@@ -9,12 +9,20 @@ import AWWorkerProtocol
 
 extension Scheduler {
     static let cancelledError = InferenceError(.cancelled, "请求已取消")
+    /// 先到的取消最多记这么多条，超出时丢最早的。
+    static let earlyCancelLimit = 256
+    /// 先到的取消保留这么久，由 tick 清理。
+    static let earlyCancelTTL: Duration = .seconds(60)
 
     /// 排队中：移出队列并回复 .cancelled。
     /// 执行中：给工作进程发 cancel，等它在 cancelGrace 内回复；超时由 tick 结束进程。
-    /// 已完成、未知 id、已在等取消确认：忽略。
+    /// 未知 id（可能是 synthesize 还没进入调度者）：记下来，之后同一 id 的 submit 直接回 .cancelled。
+    /// 已在等取消确认：忽略。
     func cancelRequest(_ id: String) {
-        guard var item = pending[id] else { return }
+        guard var item = pending[id] else {
+            rememberEarlyCancel(id)
+            return
+        }
         guard let workerID = item.workerID else {
             queue.removeAll { $0 == id }
             pending.removeValue(forKey: id)
@@ -43,5 +51,28 @@ extension Scheduler {
             }
             item.reply.resume(returning: .failure(Self.cancelledError))
         }
+    }
+}
+
+// MARK: - 先到的取消
+
+extension Scheduler {
+    func rememberEarlyCancel(_ id: String) {
+        guard !earlyCancels.contains(where: { $0.id == id }) else { return }
+        earlyCancels.append((id: id, at: now()))
+        if earlyCancels.count > Self.earlyCancelLimit {
+            earlyCancels.removeFirst(earlyCancels.count - Self.earlyCancelLimit)
+        }
+    }
+
+    /// 有记着的先到取消就删掉并返回 true。
+    func takeEarlyCancel(_ id: String) -> Bool {
+        guard let index = earlyCancels.firstIndex(where: { $0.id == id }) else { return false }
+        earlyCancels.remove(at: index)
+        return true
+    }
+
+    func expireEarlyCancels(at instant: ContinuousClock.Instant) {
+        earlyCancels.removeAll { $0.at + Self.earlyCancelTTL <= instant }
     }
 }

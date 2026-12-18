@@ -10,6 +10,8 @@ import AWWorkerProtocol
 extension Scheduler {
     /// 测试用：请求还没回复（排队中或执行中）。
     func isPending(_ id: String) -> Bool { pending[id] != nil }
+    /// 测试用：记着的先到取消条数。
+    var earlyCancelCount: Int { earlyCancels.count }
 }
 
 extension SchedulerLifecycleTests {

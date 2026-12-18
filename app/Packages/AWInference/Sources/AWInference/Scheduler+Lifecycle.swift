@@ -101,6 +101,7 @@ extension Scheduler {
     func handleTick() {
         let instant = now()
         expireCancels(at: instant)
+        expireEarlyCancels(at: instant)
         if let until = pressureUntil, instant >= until {
             pressureUntil = nil
             schedulerLog.info("内存压力解除，恢复通道数 \(self.effectiveLanes)")
