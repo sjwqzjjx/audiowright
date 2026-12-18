@@ -203,3 +203,66 @@ fn cache_deleted_between_passes_error_names_segment() {
     let err = measure_chapter(&plan, &segs).unwrap_err();
     assert_segment_error(&err, 2);
 }
+
+// ---------- I3：两遍之间音频变了 ----------
+
+/// 用 `before` 做计划，再用 `after` 渲染；返回渲染结果。
+fn render_after_change(before: Vec<f32>, after: Vec<f32>) -> Result<f64, DspError> {
+    let first = tone(24_000, 1000.0, 0.3, SR);
+    let planned = vec![mem_seg(1, first.clone()), mem_seg(2, before)];
+    let plan = plan_chapter(&planned, &PauseRules::default()).unwrap();
+    let changed = vec![mem_seg(1, first), mem_seg(2, after)];
+    measure_chapter(&plan, &changed)
+}
+
+#[test]
+fn plan_records_source_length_and_fingerprint() {
+    let a = tone(24_000, 1000.0, 0.3, SR);
+    let mut b = a.clone();
+    b[12_000] += 0.01;
+    let plan_a = plan_chapter(&[mem_seg(1, a.clone())], &PauseRules::default()).unwrap();
+    let plan_b = plan_chapter(&[mem_seg(1, b)], &PauseRules::default()).unwrap();
+    assert_eq!(plan_a.items[0].audio.source_len, a.len());
+    assert_ne!(
+        plan_a.items[0].audio.source_fingerprint,
+        plan_b.items[0].audio.source_fingerprint
+    );
+}
+
+#[test]
+fn longer_source_on_second_pass_is_source_changed() {
+    let before = tone(24_000, 1000.0, 0.3, SR);
+    let after = tone(36_000, 1000.0, 0.3, SR);
+    let err = render_after_change(before, after).unwrap_err();
+    assert!(
+        matches!(err, DspError::SourceChanged { segment_id: 2 }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn same_length_different_content_is_source_changed() {
+    let before = tone(24_000, 1000.0, 0.3, SR);
+    let after = tone(24_000, 700.0, 0.3, SR);
+    let err = render_after_change(before, after).unwrap_err();
+    assert!(
+        matches!(err, DspError::SourceChanged { segment_id: 2 }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn unchanged_source_renders_fine() {
+    let same = tone(24_000, 1000.0, 0.3, SR);
+    assert!(render_after_change(same.clone(), same).unwrap().is_finite());
+}
+
+#[test]
+fn changed_silent_segment_is_source_changed() {
+    // 计划时整句静音（empty），之后重渲染出了声音
+    let err = render_after_change(vec![0.0; 24_000], tone(24_000, 1000.0, 0.3, SR)).unwrap_err();
+    assert!(
+        matches!(err, DspError::SourceChanged { segment_id: 2 }),
+        "{err:?}"
+    );
+}

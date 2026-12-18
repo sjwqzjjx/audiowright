@@ -109,21 +109,29 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
         }
     }
 
+    /// 读出一句，按计划裁剪、乘句增益、淡入淡出。
+    /// 先核对长度和指纹：和做计划时读到的不一样就报 `SourceChanged`，不拿旧计划套新音频。
     fn render_item(&self, item: &PlanItem) -> Result<Vec<f32>, DspError> {
-        if item.audio.empty {
-            return Ok(vec![0.0; item.audio_len as usize]);
-        }
         let seg = &self.segments[item.segment_index];
         let src = seg.source.as_ref().ok_or_else(|| DspError::NotReady {
             ids: vec![seg.id],
             total: 1,
         })?;
-        let samples = load_segment(src, self.plan.sample_rate)
-            .map_err(|e| e.in_segment(seg.id))?
-            .samples;
-        let mut audio = samples
+        let (loaded, source_len) =
+            load_segment(src, self.plan.sample_rate).map_err(|e| e.in_segment(seg.id))?;
+        let changed = DspError::SourceChanged { segment_id: seg.id };
+        if source_len != item.audio.source_len
+            || loaded.fingerprint != item.audio.source_fingerprint
+        {
+            return Err(changed);
+        }
+        if item.audio.empty {
+            return Ok(vec![0.0; item.audio_len as usize]);
+        }
+        let mut audio = loaded
+            .samples
             .get(item.audio.trim.clone())
-            .ok_or(DspError::SourceChanged { segment_id: seg.id })?
+            .ok_or(changed)?
             .to_vec();
         let gain = db_to_linear(item.audio.gain_db) as f32;
         audio.iter_mut().for_each(|v| *v *= gain);

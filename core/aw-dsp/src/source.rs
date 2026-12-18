@@ -32,6 +32,17 @@ pub struct SegmentAudio {
     pub samples: Vec<f32>,
     /// 被修正的样本数：NaN / 无穷大改成 0，绝对值超过 [`SAMPLE_CLAMP`] 的夹住。
     pub repaired: usize,
+    /// 清洗后样本内容的指纹（FNV-1a 64，连同采样率），用来发现两遍之间音频变了。
+    pub fingerprint: u64,
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn fnv1a(hash: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(hash, |h, &b| (h ^ u64::from(b)).wrapping_mul(FNV_PRIME))
 }
 
 /// 清洗一块样本，返回修正了几个。
@@ -59,6 +70,7 @@ pub fn read_all(src: &dyn SegmentSource) -> Result<SegmentAudio, DspError> {
     }
     let mut samples = Vec::new();
     let mut repaired = 0;
+    let mut fingerprint = fnv1a(FNV_OFFSET, &sample_rate.to_le_bytes());
     let mut buf = vec![0.0f32; 8192];
     loop {
         let n = reader.read(&mut buf)?;
@@ -67,9 +79,13 @@ pub fn read_all(src: &dyn SegmentSource) -> Result<SegmentAudio, DspError> {
                 sample_rate,
                 samples,
                 repaired,
+                fingerprint,
             });
         }
         repaired += sanitize(&mut buf[..n]);
+        fingerprint = buf[..n]
+            .iter()
+            .fold(fingerprint, |h, v| fnv1a(h, &v.to_bits().to_le_bytes()));
         samples.extend_from_slice(&buf[..n]);
     }
 }

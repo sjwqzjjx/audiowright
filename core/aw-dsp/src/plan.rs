@@ -45,6 +45,10 @@ pub struct AudioPlan {
     /// 整句低于静音阈值：输出 `EMPTY_SEGMENT_MS` 的静音。
     pub empty: bool,
     pub source_rate: u32,
+    /// 计划时读到的样本数（重采样前）。
+    pub source_len: usize,
+    /// 计划时读到的样本指纹，见 [`SegmentAudio::fingerprint`]。
+    pub source_fingerprint: u64,
 }
 
 /// 计划里的一个有声句：先插 `lead_silence` 个样本的停顿，再放 `audio_len` 个样本。
@@ -66,14 +70,16 @@ pub struct ChapterPlan {
     pub warnings: Vec<String>,
 }
 
-/// 读出一句并重采样到章采样率。返回值里的 `sample_rate` 是源采样率。
+/// 读出一句并重采样到章采样率。返回（重采样后的音频，重采样前的样本数）；
+/// 音频里的 `sample_rate` 仍是源采样率。
 pub(crate) fn load_segment<S: SegmentSource>(
     src: &S,
     chapter_rate: u32,
-) -> Result<SegmentAudio, DspError> {
+) -> Result<(SegmentAudio, usize), DspError> {
     let audio = read_all(src)?;
+    let source_len = audio.samples.len();
     let samples = resample_linear(&audio.samples, audio.sample_rate, chapter_rate);
-    Ok(SegmentAudio { samples, ..audio })
+    Ok((SegmentAudio { samples, ..audio }, source_len))
 }
 
 fn check_ready<S>(segments: &[Segment<S>]) -> Result<(), DspError> {
@@ -108,7 +114,9 @@ fn analyze<S: SegmentSource>(
     let min_measure = ms_to_samples(MIN_MEASURE_MS, rate);
     audible(segments)
         .map(|(i, src)| {
-            let loaded = load_segment(src, rate).map_err(|e| e.in_segment(segments[i].id))?;
+            let (loaded, source_len) =
+                load_segment(src, rate).map_err(|e| e.in_segment(segments[i].id))?;
+            let source_fingerprint = loaded.fingerprint;
             let (source_rate, samples) = (loaded.sample_rate, loaded.samples);
             if loaded.repaired > 0 {
                 warnings.push(format!(
@@ -123,6 +131,8 @@ fn analyze<S: SegmentSource>(
                     gain_db: 0.0,
                     empty: true,
                     source_rate,
+                    source_len,
+                    source_fingerprint,
                 };
                 return Ok((i, plan, false));
             };
@@ -139,6 +149,8 @@ fn analyze<S: SegmentSource>(
                     gain_db,
                     empty: false,
                     source_rate,
+                    source_len,
+                    source_fingerprint,
                 },
                 measured,
             ))
