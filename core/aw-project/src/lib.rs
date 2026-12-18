@@ -9,6 +9,8 @@ mod lexicon;
 mod model;
 mod project;
 mod read;
+mod render_query;
+mod render_state;
 mod schema;
 mod segments;
 mod write;
@@ -17,8 +19,11 @@ pub use create::{NARRATOR, create_project};
 pub use error::ProjectError;
 pub use lexicon::LexiconEntry;
 pub use model::{
-    ChapterKind, CreateOptions, Progress, ProjectSummary, SegmentKind, SegmentStatus, Structure,
+    ChapterKind, CreateOptions, JobState, Progress, ProjectSummary, SegmentKind, SegmentStatus,
+    Structure,
 };
 pub use project::Project;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
+pub use render_query::{AUDIO_CACHE_DIR, QueuedChapter, RenderStatus, cache_file};
+pub use render_state::{ReadyInfo, RenderCandidate};
 pub use schema::SCHEMA_VERSION;

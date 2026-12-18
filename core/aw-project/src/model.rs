@@ -41,8 +41,12 @@ str_enum!(
     SegmentKind { Narration, Dialogue, Heading, Pause }
 );
 str_enum!(
-    /// 句子渲染状态。M1 还没有渲染，Pending 与 Stale 等价。
+    /// 句子渲染状态：Pending/Stale → Rendering → Ready | Failed。调度时 Stale 与 Pending 同等对待。
     SegmentStatus { Pending, Rendering, Ready, Failed, Stale }
+);
+str_enum!(
+    /// 渲染任务（以章为单位）的状态。
+    JobState { Queued, Done, Cancelled }
 );
 str_enum!(
     /// 正文 / 前置 / 后置。

@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 渲染进度查询：章 / 卷 / 全书的聚合状态、队列面板、句子的音频文件。
+//! 都是聚合 SQL，不逐句加载。
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::params;
+
+use crate::{JobState, Project, ProjectError};
+
+/// 缓存目录（相对项目包）。
+pub const AUDIO_CACHE_DIR: &str = "cache/audio";
+
+/// 缓存文件路径：`<项目>/cache/audio/<键前 2 位>/<键>.wav`。
+pub fn cache_file(project_dir: &Path, key: &str) -> PathBuf {
+    let prefix = key.get(..2).unwrap_or(key);
+    project_dir
+        .join(AUDIO_CACHE_DIR)
+        .join(prefix)
+        .join(format!("{key}.wav"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderStatus {
+    pub total: u32,
+    pub ready: u32,
+    pub failed: u32,
+    pub rendering: u32,
+    /// 还没就绪部分的预计音频时长：Σ 章预计时长 × 未就绪句 / 总句。
+    pub est_remaining_ms: u64,
+}
+
+/// 队列面板的一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedChapter {
+    pub chapter_id: i64,
+    pub title: String,
+    pub volume_title: Option<String>,
+    pub ready: u32,
+    pub total: u32,
+    pub state: JobState,
+}
+
+const STATUS_BY_CHAPTER: &str = "SELECT COUNT(s.id), \
+     COALESCE(SUM(s.status = 'Ready'), 0), COALESCE(SUM(s.status = 'Failed'), 0), \
+     COALESCE(SUM(s.status = 'Rendering'), 0), c.est_duration_ms \
+     FROM chapter c LEFT JOIN segment s ON s.chapter_id = c.id";
+
+impl Project {
+    fn aggregate_status(&self, cond: &str, param: i64) -> Result<RenderStatus, ProjectError> {
+        let sql = format!("{STATUS_BY_CHAPTER} WHERE {cond} GROUP BY c.id");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([param], |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut out = RenderStatus::default();
+        for row in rows {
+            let (total, ready, failed, rendering, est) = row?;
+            out.total += total;
+            out.ready += ready;
+            out.failed += failed;
+            out.rendering += rendering;
+            if total > 0 {
+                let est = u64::try_from(est).unwrap_or(0);
+                out.est_remaining_ms += est * u64::from(total - ready) / u64::from(total);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 一章全部句子的状态（不论是否朗读）。
+    pub fn chapter_render_status(&self, chapter_id: i64) -> Result<RenderStatus, ProjectError> {
+        self.aggregate_status("c.id = ?1", chapter_id)
+    }
+
+    /// 一卷里朗读的章。
+    pub fn volume_render_status(&self, volume_id: i64) -> Result<RenderStatus, ProjectError> {
+        self.aggregate_status("c.volume_id = ?1 AND c.narrate = 1", volume_id)
+    }
+
+    /// 全书朗读的章。
+    pub fn book_render_status(&self) -> Result<RenderStatus, ProjectError> {
+        self.aggregate_status("c.book_id = ?1 AND c.narrate = 1", self.book_id)
+    }
+
+    /// 队列面板：排队中的在前（按调度顺序），其余按排队时间倒序。
+    pub fn queue(&self) -> Result<Vec<QueuedChapter>, ProjectError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT j.chapter_id, c.title, v.title, j.state, \
+             (SELECT COUNT(*) FROM segment s WHERE s.chapter_id = c.id AND s.status = 'Ready'), \
+             (SELECT COUNT(*) FROM segment s WHERE s.chapter_id = c.id) \
+             FROM render_job j JOIN chapter c ON c.id = j.chapter_id \
+             LEFT JOIN volume v ON v.id = c.volume_id \
+             WHERE c.book_id = ?1 \
+             ORDER BY j.state = 'Queued' DESC, \
+             CASE WHEN j.state = 'Queued' THEN -j.priority ELSE 0 END, \
+             CASE WHEN j.state = 'Queued' THEN j.enqueued_at ELSE -j.enqueued_at END, c.idx",
+        )?;
+        let rows = stmt.query_map([self.book_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u32>(4)?,
+                r.get::<_, u32>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (chapter_id, title, volume_title, state, ready, total) = row?;
+            Ok(QueuedChapter {
+                chapter_id,
+                title,
+                volume_title,
+                ready,
+                total,
+                state: JobState::parse(&state)?,
+            })
+        })
+        .collect()
+    }
+
+    /// 进度事件的口径：排队中的章里 (未就绪且未失败, 就绪, 失败) 句数。
+    pub fn progress_counts(&self) -> Result<(u32, u32, u32), ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(status NOT IN ('Ready', 'Failed')), 0), \
+             COALESCE(SUM(status = 'Ready'), 0), COALESCE(SUM(status = 'Failed'), 0) \
+             FROM segment WHERE chapter_id IN \
+             (SELECT chapter_id FROM render_job WHERE state = 'Queued')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+
+    /// 就绪且缓存文件存在时返回音频文件的绝对路径（播放和拼接用）。
+    pub fn segment_audio_path(&self, segment_id: i64) -> Result<Option<PathBuf>, ProjectError> {
+        let (status, key): (String, Option<String>) = self.conn.query_row(
+            "SELECT status, render_key FROM segment WHERE id = ?1",
+            params![segment_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let path = match key {
+            Some(k) if status == "Ready" => cache_file(&self.path, &k),
+            _ => return Ok(None),
+        };
+        Ok(path.is_file().then_some(path))
+    }
+}
