@@ -37,8 +37,17 @@ pub enum Level {
     Keyword,
 }
 
-/// 判断一行是不是标题；是的话返回层级和标题文字（Markdown 去掉 `#`）。
+/// 判断一行是不是标题；是的话返回层级和标题文字（Markdown 去掉 `#`，连续空白合成一个空格）。
 pub fn heading(line: &str) -> Option<(Level, String)> {
+    raw_heading(line).map(|(level, title)| {
+        (
+            level,
+            title.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    })
+}
+
+fn raw_heading(line: &str) -> Option<(Level, String)> {
     let t = line.trim().trim_start_matches('\u{3000}').trim();
     if t.is_empty() || t.chars().count() > MAX_HEADING_CHARS || ends_like_sentence(t) {
         return None;
@@ -86,5 +95,9 @@ mod tests {
         assert_eq!(heading("他说第一章写得好"), None);
         assert_eq!(heading("Chapterhouse"), None);
         assert_eq!(heading("第一章写完了。"), None);
+        assert_eq!(
+            heading("第一回     靈根\u{3000}心性").map(|h| h.1),
+            Some("第一回 靈根 心性".into())
+        );
     }
 }
