@@ -12,15 +12,20 @@ public struct ProcessWorkerLauncher: WorkerLauncher {
     private let executable: URL
     private let arguments: [String]
     private let environment: [String: String]?
+    private let exitGrace: Duration
 
-    public init(executable: URL, arguments: [String] = [], environment: [String: String]? = nil) {
+    /// exitGrace：进程终止后最多再等多久 stdout EOF，超时就强制发出 exited。
+    public init(executable: URL, arguments: [String] = [], environment: [String: String]? = nil,
+                exitGrace: Duration = .seconds(2)) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
+        self.exitGrace = exitGrace
     }
 
     public func launch() throws -> any WorkerHandle {
-        try ProcessWorkerHandle(executable: executable, arguments: arguments, environment: environment)
+        try ProcessWorkerHandle(executable: executable, arguments: arguments, environment: environment,
+                                exitGrace: exitGrace)
     }
 }
 
@@ -34,7 +39,7 @@ final class ProcessWorkerHandle: WorkerHandle, @unchecked Sendable {
 
     let pid: Int32
 
-    init(executable: URL, arguments: [String], environment: [String: String]?) throws {
+    init(executable: URL, arguments: [String], environment: [String: String]?, exitGrace: Duration) throws {
         _ = Self.ignoreSIGPIPE
         let process = Process()
         process.executableURL = executable
@@ -46,7 +51,8 @@ final class ProcessWorkerHandle: WorkerHandle, @unchecked Sendable {
         process.standardError = stderr
 
         let (stream, continuation) = AsyncStream<WorkerEvent>.makeStream()
-        let state = State(process: process, continuation: continuation)
+        let state = State(process: process, stdout: stdout.fileHandleForReading, continuation: continuation,
+                          exitGrace: exitGrace)
         process.terminationHandler = { [state] finished in
             state.processTerminated(status: finished.terminationStatus)
         }
@@ -107,10 +113,14 @@ final class ProcessWorkerHandle: WorkerHandle, @unchecked Sendable {
 }
 
 /// 事件汇聚：terminationHandler 和 stdout EOF 都到达后才发 exited。
+/// 进程终止后 exitGrace 内 stdout 仍未 EOF（例如孙进程继承了 stdout），强制发出 exited，
+/// 否则调度者会一直把这个进程计入内存预算，新请求永久挂起。
 private final class State: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
+    private let stdout: FileHandle
     private let continuation: AsyncStream<WorkerEvent>.Continuation
+    private let exitGrace: Duration
     private var decoder = FrameDecoder()
     private var status: Int32?
     private var stdoutDone = false
@@ -118,9 +128,12 @@ private final class State: @unchecked Sendable {
     private var finished = false
     private var stderrBuffer = Data()
 
-    init(process: Process, continuation: AsyncStream<WorkerEvent>.Continuation) {
+    init(process: Process, stdout: FileHandle, continuation: AsyncStream<WorkerEvent>.Continuation,
+         exitGrace: Duration) {
         self.process = process
+        self.stdout = stdout
         self.continuation = continuation
+        self.exitGrace = exitGrace
     }
 
     var hasExited: Bool { lock.lock(); defer { lock.unlock() }; return status != nil }
@@ -161,6 +174,24 @@ private final class State: @unchecked Sendable {
 
     func processTerminated(status: Int32) {
         lock.lock(); self.status = status; lock.unlock()
+        finishIfReady()
+        let (seconds, attoseconds) = exitGrace.components
+        let nanoseconds = Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(nanoseconds)) { [self] in
+            forceFinish()
+        }
+    }
+
+    /// 宽限期已过：不再等 stdout EOF，停止读取并发出 exited。
+    private func forceFinish() {
+        lock.lock()
+        let waiting = !finished && !stdoutDone
+        if waiting { stdoutDone = true }
+        lock.unlock()
+        guard waiting else { return }
+        log.error("工作进程已终止但 stdout 未关闭，强制结束（可能有子进程继承了 stdout）")
+        stdout.readabilityHandler = nil
+        try? stdout.close()
         finishIfReady()
     }
 

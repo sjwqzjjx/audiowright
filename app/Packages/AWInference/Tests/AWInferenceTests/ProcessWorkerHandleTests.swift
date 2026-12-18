@@ -179,6 +179,21 @@ struct ProcessWorkerHandleTests {
         #expect(gone)
     }
 
+    /// 进程已退出但 stdout 迟迟不 EOF（孙进程继承了 stdout）：宽限期过后仍要发 exited。
+    @Test func exitedIsForcedWhenStdoutStaysOpen() async throws {
+        let launcher = ProcessWorkerLauncher(executable: URL(fileURLWithPath: "/bin/sh"),
+                                             arguments: ["-c", "sleep 3 & exit 7"],
+                                             exitGrace: .milliseconds(200))
+        let handle = try launcher.launch()
+        let reader = EventReader(handle.events)
+        let started = ContinuousClock.now
+        let exit = await reader.wait(timeout: .seconds(2), where: Self.isExit)
+        #expect(exit == .exited(status: 7))
+        #expect(ContinuousClock.now - started >= .milliseconds(200))
+        #expect(await reader.waitForStreamEnd(timeout: .seconds(1)))
+        #expect(reader.events.filter(Self.isExit).count == 1)
+    }
+
     @Test func sendAfterExitDoesNotCrash() async throws {
         let handle = try Self.launch()
         let reader = EventReader(handle.events)
