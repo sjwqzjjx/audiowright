@@ -6,8 +6,10 @@
 //! 全部流式：任何时刻内存里只有一句的样本和一个输出块，不随章长增长。
 
 mod source;
+mod trim;
 
 pub use source::{MemorySource, SampleReader, SegmentSource, WavSource, read_all};
+pub use trim::{TRIM_MARGIN_MS, TRIM_THRESHOLD_DBFS, TRIM_WINDOW_MS, trim_range};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DspError {
