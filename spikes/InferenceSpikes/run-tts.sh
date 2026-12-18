@@ -16,7 +16,7 @@ mkdir -p "$OUT"
 : > "$OUT/metrics.txt"
 
 echo "==> 构建 tts-spike（Release）"
-(cd "$HERE" && xcodebuild -scheme tts-spike -configuration Release -destination 'platform=macOS' \
+(cd "$HERE" && xcodebuild -scheme tts-spike -skipMacroValidation -configuration Release -destination 'platform=macOS' \
   -derivedDataPath .build-xc build > "$OUT/build.log" 2>&1) || { tail -30 "$OUT/build.log"; exit 1; }
 
 run() {
