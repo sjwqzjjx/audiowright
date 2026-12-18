@@ -108,7 +108,7 @@ fn analyze<S: SegmentSource>(
     let min_measure = ms_to_samples(MIN_MEASURE_MS, rate);
     audible(segments)
         .map(|(i, src)| {
-            let loaded = load_segment(src, rate)?;
+            let loaded = load_segment(src, rate).map_err(|e| e.in_segment(segments[i].id))?;
             let (source_rate, samples) = (loaded.sample_rate, loaded.samples);
             if loaded.repaired > 0 {
                 warnings.push(format!(
@@ -189,7 +189,10 @@ pub fn plan_chapter<S: SegmentSource>(
 ) -> Result<ChapterPlan, DspError> {
     check_ready(segments)?;
     let rate = match audible(segments).next() {
-        Some((_, src)) => src.open()?.sample_rate(),
+        Some((i, src)) => src
+            .open()
+            .map_err(|e| e.in_segment(segments[i].id))?
+            .sample_rate(),
         None => DEFAULT_SAMPLE_RATE,
     };
     if rate == 0 {

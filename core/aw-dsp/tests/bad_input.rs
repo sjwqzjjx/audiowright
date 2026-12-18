@@ -6,8 +6,8 @@
 mod common;
 
 use aw_dsp::{
-    Limiter, MemorySource, PauseRules, SAMPLE_CLAMP, Segment, SegmentKind::*, master_chapter,
-    plan_chapter, read_all,
+    DspError, Limiter, MemorySource, PauseRules, SAMPLE_CLAMP, Segment, SegmentKind::*, WavSource,
+    master_chapter, measure_chapter, plan_chapter, read_all,
 };
 use common::*;
 
@@ -103,4 +103,103 @@ fn limiter_never_outputs_non_finite() {
     out.extend(lim.flush());
     assert_eq!(out.len(), input.len());
     assert!(out.iter().all(|v| v.is_finite()), "限幅器输出里有非有限值");
+}
+
+// ---------- I2：读缓存出错时带上句子 id ----------
+
+fn write_wav(path: &std::path::Path, bits: u16, n: usize) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: bits,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    let amp = (1i32 << (bits - 2)) as f32;
+    for v in tone(n, 1000.0, amp, SR) {
+        w.write_sample(v as i32).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
+fn wav_seg(id: i64, path: &std::path::Path) -> Segment<WavSource> {
+    Segment {
+        id,
+        kind: Narration,
+        para_idx: 0,
+        pause_ms: 0,
+        source: Some(WavSource::new(path)),
+    }
+}
+
+/// 第 1 句好，第 2 句由 `bad` 决定；返回 plan_chapter 的错误。
+fn plan_error(bad: impl FnOnce(&std::path::Path)) -> DspError {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.wav");
+    let broken = dir.path().join("broken.wav");
+    write_wav(&good, 16, 24_000);
+    bad(&broken);
+    let segs = vec![wav_seg(7, &good), wav_seg(42, &broken)];
+    plan_chapter(&segs, &PauseRules::default()).unwrap_err()
+}
+
+fn assert_segment_error(err: &DspError, id: i64) {
+    assert_eq!(err.segment_id(), Some(id), "{err:?}");
+    assert!(
+        matches!(err, DspError::Segment { segment_id, .. } if *segment_id == id),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains(&format!("第 {id} 句")), "{err}");
+}
+
+#[test]
+fn missing_cache_file_error_names_segment() {
+    let err = plan_error(|_| {});
+    assert_segment_error(&err, 42);
+    assert!(
+        matches!(&err, DspError::Segment { source, .. } if matches!(**source, DspError::Io(_)))
+    );
+}
+
+#[test]
+fn truncated_cache_file_error_names_segment() {
+    let err = plan_error(|p| {
+        write_wav(p, 16, 24_000);
+        let len = std::fs::metadata(p).unwrap().len();
+        let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_len(len / 2).unwrap();
+    });
+    assert_segment_error(&err, 42);
+}
+
+#[test]
+fn unsupported_24bit_wav_error_names_segment() {
+    let err = plan_error(|p| write_wav(p, 24, 24_000));
+    assert_segment_error(&err, 42);
+    assert!(matches!(
+        &err,
+        DspError::Segment { source, .. } if matches!(**source, DspError::UnsupportedWav { bits: 24, .. })
+    ));
+}
+
+#[test]
+fn first_segment_unreadable_error_names_segment() {
+    // 第一句还用来取章采样率，这里出错也要带 id
+    let segs = vec![wav_seg(5, std::path::Path::new("/nonexistent/a.wav"))];
+    let err = plan_chapter(&segs, &PauseRules::default()).unwrap_err();
+    assert_segment_error(&err, 5);
+}
+
+#[test]
+fn cache_deleted_between_passes_error_names_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.wav");
+    let b = dir.path().join("b.wav");
+    write_wav(&a, 16, 24_000);
+    write_wav(&b, 16, 24_000);
+    let segs = vec![wav_seg(1, &a), wav_seg(2, &b)];
+    let plan = plan_chapter(&segs, &PauseRules::default()).unwrap();
+    std::fs::remove_file(&b).unwrap();
+    let err = measure_chapter(&plan, &segs).unwrap_err();
+    assert_segment_error(&err, 2);
 }

@@ -51,4 +51,34 @@ pub enum DspError {
     SourceChanged { segment_id: i64 },
     #[error("有 {total} 句还没有就绪（前几句：{ids:?}）")]
     NotReady { ids: Vec<i64>, total: usize },
+    /// 读某一句的缓存音频出错：带上句子 id，调用方可以定位并重渲染那一句。
+    #[error("第 {segment_id} 句：{source}")]
+    Segment {
+        segment_id: i64,
+        #[source]
+        source: Box<DspError>,
+    },
+}
+
+impl DspError {
+    /// 出错的句子 id（错误和某一句相关时）。
+    pub fn segment_id(&self) -> Option<i64> {
+        match self {
+            Self::Segment { segment_id, .. } | Self::SourceChanged { segment_id } => {
+                Some(*segment_id)
+            }
+            _ => None,
+        }
+    }
+
+    /// 给读某句时的错误包上句子 id；已经带 id 或者涉及多句的错误原样返回。
+    pub(crate) fn in_segment(self, segment_id: i64) -> Self {
+        match self {
+            Self::Segment { .. } | Self::SourceChanged { .. } | Self::NotReady { .. } => self,
+            other => Self::Segment {
+                segment_id,
+                source: Box::new(other),
+            },
+        }
+    }
 }
