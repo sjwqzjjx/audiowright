@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["aw-ffi", "uniffi-bindgen"]
+members = ["aw-ffi", "aw-export", "uniffi-bindgen"]
 
 [workspace.package]
 edition = "2024"
