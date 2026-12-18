@@ -9,7 +9,7 @@ use crate::DspError;
 use crate::loudness::{MIN_MEASURE_MS, measure_lufs, median_gain_db, segment_gain_db};
 use crate::pause::{PauseRules, SegmentKind};
 use crate::resample::resample_linear;
-use crate::source::{SegmentSource, read_all};
+use crate::source::{SegmentAudio, SegmentSource, read_all};
 use crate::trim::{ms_to_samples, trim_range};
 
 /// 全是停顿、没有任何有声句时用的采样率（Qwen3-TTS 的输出采样率）。
@@ -66,13 +66,14 @@ pub struct ChapterPlan {
     pub warnings: Vec<String>,
 }
 
-/// 读出一句并重采样到章采样率。
+/// 读出一句并重采样到章采样率。返回值里的 `sample_rate` 是源采样率。
 pub(crate) fn load_segment<S: SegmentSource>(
     src: &S,
     chapter_rate: u32,
-) -> Result<(u32, Vec<f32>), DspError> {
-    let (rate, samples) = read_all(src)?;
-    Ok((rate, resample_linear(&samples, rate, chapter_rate)))
+) -> Result<SegmentAudio, DspError> {
+    let audio = read_all(src)?;
+    let samples = resample_linear(&audio.samples, audio.sample_rate, chapter_rate);
+    Ok(SegmentAudio { samples, ..audio })
 }
 
 fn check_ready<S>(segments: &[Segment<S>]) -> Result<(), DspError> {
@@ -107,7 +108,14 @@ fn analyze<S: SegmentSource>(
     let min_measure = ms_to_samples(MIN_MEASURE_MS, rate);
     audible(segments)
         .map(|(i, src)| {
-            let (source_rate, samples) = load_segment(src, rate)?;
+            let loaded = load_segment(src, rate)?;
+            let (source_rate, samples) = (loaded.sample_rate, loaded.samples);
+            if loaded.repaired > 0 {
+                warnings.push(format!(
+                    "第 {} 句有 {} 个异常样本（NaN、无穷大或超出范围），已修正",
+                    segments[i].id, loaded.repaired
+                ));
+            }
             let Some(trim) = trim_range(&samples, rate) else {
                 warnings.push(format!("第 {} 句没有声音，用静音代替", segments[i].id));
                 let plan = AudioPlan {

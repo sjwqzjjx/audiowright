@@ -30,7 +30,9 @@ pub use plan::{
 };
 pub use render::{FADE_MS, PreMasterStream, measure_chapter};
 pub use resample::resample_linear;
-pub use source::{MemorySource, SampleReader, SegmentSource, WavSource, read_all};
+pub use source::{
+    MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource, read_all,
+};
 pub use trim::{TRIM_MARGIN_MS, TRIM_THRESHOLD_DBFS, TRIM_WINDOW_MS, trim_range};
 
 #[derive(Debug, thiserror::Error)]

@@ -118,7 +118,7 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
             ids: vec![seg.id],
             total: 1,
         })?;
-        let (_, samples) = load_segment(src, self.plan.sample_rate)?;
+        let samples = load_segment(src, self.plan.sample_rate)?.samples;
         let mut audio = samples
             .get(item.audio.trim.clone())
             .ok_or(DspError::SourceChanged { segment_id: seg.id })?

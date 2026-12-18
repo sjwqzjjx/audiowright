@@ -25,7 +25,8 @@ fn wav_roundtrip_16bit() {
         .map(|i| ((i % 200) as i16 - 100) * 300)
         .collect();
     write_wav(&path, 1, &samples);
-    let (rate, got) = read_all(&WavSource::new(&path)).unwrap();
+    let audio = read_all(&WavSource::new(&path)).unwrap();
+    let (rate, got) = (audio.sample_rate, audio.samples);
     assert_eq!(rate, 24_000);
     assert_eq!(got.len(), samples.len());
     for (g, s) in got.iter().zip(&samples) {

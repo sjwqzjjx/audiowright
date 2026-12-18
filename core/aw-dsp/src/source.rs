@@ -22,21 +22,55 @@ pub trait SegmentSource {
     fn open(&self) -> Result<Box<dyn SampleReader + '_>, DspError>;
 }
 
+/// 样本绝对值上限：超过的夹到这里（留余量给后面的句增益、章增益和限幅器）。
+pub const SAMPLE_CLAMP: f32 = 4.0;
+
+/// 读出来的一整句。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SegmentAudio {
+    pub sample_rate: u32,
+    pub samples: Vec<f32>,
+    /// 被修正的样本数：NaN / 无穷大改成 0，绝对值超过 [`SAMPLE_CLAMP`] 的夹住。
+    pub repaired: usize,
+}
+
+/// 清洗一块样本，返回修正了几个。
+fn sanitize(block: &mut [f32]) -> usize {
+    block.iter_mut().fold(0, |count, v| {
+        if !v.is_finite() {
+            *v = 0.0;
+            count + 1
+        } else if v.abs() > SAMPLE_CLAMP {
+            *v = v.clamp(-SAMPLE_CLAMP, SAMPLE_CLAMP);
+            count + 1
+        } else {
+            count
+        }
+    })
+}
+
 /// 读出整句样本（一句最长几十秒，几 MB，可以整句放内存）。
-pub fn read_all(src: &dyn SegmentSource) -> Result<(u32, Vec<f32>), DspError> {
+/// 推理偶尔溢出产生的 NaN / Inf 在这里统一清洗，后面的响度和限幅都只见有限值。
+pub fn read_all(src: &dyn SegmentSource) -> Result<SegmentAudio, DspError> {
     let mut reader = src.open()?;
-    let rate = reader.sample_rate();
-    if rate == 0 {
-        return Err(DspError::InvalidSampleRate(rate));
+    let sample_rate = reader.sample_rate();
+    if sample_rate == 0 {
+        return Err(DspError::InvalidSampleRate(sample_rate));
     }
-    let mut all = Vec::new();
+    let mut samples = Vec::new();
+    let mut repaired = 0;
     let mut buf = vec![0.0f32; 8192];
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
-            return Ok((rate, all));
+            return Ok(SegmentAudio {
+                sample_rate,
+                samples,
+                repaired,
+            });
         }
-        all.extend_from_slice(&buf[..n]);
+        repaired += sanitize(&mut buf[..n]);
+        samples.extend_from_slice(&buf[..n]);
     }
 }
 

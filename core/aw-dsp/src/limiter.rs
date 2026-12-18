@@ -59,6 +59,8 @@ impl Limiter {
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
         let mut out = Vec::with_capacity(input.len());
         for &x in input {
+            // 第二道防线：读样本时已经清洗过，这里再挡一次，保证输出全是有限值
+            let x = if x.is_finite() { x } else { 0.0 };
             let req = self.required_gain(x);
             self.delay.push_back(x);
             self.push_req(req, &mut out);
