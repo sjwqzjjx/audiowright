@@ -127,7 +127,7 @@ final class InferenceLaneBenchmarkTests: XCTestCase {
 
     func testLaneScalingBenchmark() async throws {
         let limit = MemoryLimitBox(LiveService.singleLargeLaneMB)
-        let client = LiveService.makeClient(modelsRoot: modelsRoot, limit: limit)
+        let client = LiveService.makeClient(modelsRoot: modelsRoot, limit: limit, maxLanes: MaxLanesBox(4))
 
         // 1.7B：上限 4600 × lanes 对应 1/2/3/4 通道，每档 3 轮
         var base17: Double?

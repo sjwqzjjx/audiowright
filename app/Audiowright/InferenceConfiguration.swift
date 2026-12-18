@@ -12,11 +12,13 @@ enum InferenceConfiguration {
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> ServiceConfig {
         let userMemory = defaults.object(forKey: InferenceSettings.memoryLimitKey) as? Int
+        let userLanes = defaults.object(forKey: InferenceSettings.maxLanesKey) as? Int
         let userModels = defaults.string(forKey: InferenceSettings.modelsDirectoryKey)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return ServiceConfig(
             modelsRoot: InferenceSettings.modelsRoot(environment: environment, userValue: userModels, applicationSupport: support),
-            memoryLimitMB: InferenceSettings.effectiveMemoryLimitMB(userValue: userMemory, physicalMemoryBytes: physicalMemoryBytes))
+            memoryLimitMB: InferenceSettings.effectiveMemoryLimitMB(userValue: userMemory, physicalMemoryBytes: physicalMemoryBytes),
+            maxLanes: InferenceSettings.effectiveMaxLanes(userValue: userLanes))
     }
 }

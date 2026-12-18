@@ -43,8 +43,8 @@ public struct ModelCatalog: Sendable {
         return ModelInfo(id: id, directory: dir, config: config)
     }
 
-    public func resolve(limitMB: Int, requested: ModelID?) throws(InferenceError) -> ResolvedModel {
-        let plan = MemoryBudget.plan(limitMB: limitMB, requested: requested)
+    public func resolve(limitMB: Int, requested: ModelID?, maxLanes: Int = MemoryBudget.defaultMaxLanes) throws(InferenceError) -> ResolvedModel {
+        let plan = MemoryBudget.plan(limitMB: limitMB, requested: requested, maxLanes: maxLanes)
         if snapshotDirectory(plan.modelID) != nil {
             return ResolvedModel(info: try load(plan.modelID), lanes: plan.lanes)
         }
@@ -55,7 +55,7 @@ public struct ModelCatalog: Sendable {
             throw InferenceError(.modelNotFound, "找不到模型 \(plan.modelID.rawValue)（目录：\(root.path)）")
         }
         return ResolvedModel(info: try load(fallback),
-                             lanes: MemoryBudget.lanes(limitMB: limitMB, for: fallback),
+                             lanes: MemoryBudget.lanes(limitMB: limitMB, for: fallback, maxLanes: maxLanes),
                              degradedReason: "缺少 1.7B 模型，已改用 0.6B")
     }
 

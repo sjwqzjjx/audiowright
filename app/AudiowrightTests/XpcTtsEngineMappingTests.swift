@@ -87,4 +87,21 @@ final class XpcTtsEngineMappingTests: XCTestCase {
             environment: [:], defaults: defaults, physicalMemoryBytes: 16 << 30)
         XCTAssertEqual(config.memoryLimitMB, 4096)
     }
+
+    func testConfigurationMaxLanes() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "aw.test.lanes"))
+        defer { defaults.removePersistentDomain(forName: "aw.test.lanes") }
+        func lanes() -> Int {
+            InferenceConfiguration.current(environment: [:], defaults: defaults, physicalMemoryBytes: 16 << 30).maxLanes
+        }
+        XCTAssertEqual(lanes(), 2)
+        defaults.set(4, forKey: InferenceSettings.maxLanesKey)
+        XCTAssertEqual(lanes(), 4)
+        defaults.set(1, forKey: InferenceSettings.maxLanesKey)
+        XCTAssertEqual(lanes(), 1)
+        defaults.set(99, forKey: InferenceSettings.maxLanesKey)
+        XCTAssertEqual(lanes(), 4)
+        defaults.set(0, forKey: InferenceSettings.maxLanesKey)
+        XCTAssertEqual(lanes(), 1)
+    }
 }

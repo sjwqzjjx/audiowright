@@ -39,6 +39,19 @@ final class MemoryLimitBox: @unchecked Sendable {
     }
 }
 
+/// 可变的最大通道数，供 config 闭包读取（reconfigure 前修改）。
+final class MaxLanesBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int
+
+    init(_ value: Int) { stored = value }
+
+    var value: Int {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 /// 找到、结束本次构建产物里的服务和工作进程；按可执行文件的完整路径精确匹配。
 enum LiveService {
     static let smallTierMB = 4096
@@ -114,8 +127,12 @@ enum LiveService {
         return try JSONDecoder().decode([FixtureSentence].self, from: data)
     }
 
-    static func makeClient(modelsRoot: String, limit: MemoryLimitBox) -> InferenceClient {
-        InferenceClient(config: { ServiceConfig(modelsRoot: modelsRoot, memoryLimitMB: limit.limitMB) })
+    /// maxLanes 为 nil 时不设置，走默认值（2）。
+    static func makeClient(modelsRoot: String, limit: MemoryLimitBox, maxLanes: MaxLanesBox? = nil) -> InferenceClient {
+        InferenceClient(config: {
+            guard let maxLanes else { return ServiceConfig(modelsRoot: modelsRoot, memoryLimitMB: limit.limitMB) }
+            return ServiceConfig(modelsRoot: modelsRoot, memoryLimitMB: limit.limitMB, maxLanes: maxLanes.value)
+        })
     }
 
     static func samples(_ pcm: Data) -> [Float] {
@@ -192,7 +209,9 @@ final class InferenceServiceIntegrationTests: XCTestCase {
         }
     }
 
-    func testLargeTierRunsFourLanesFaster() async throws {
+    /// 默认配置（32768 MB、不设 maxLanes）：1.7B × 2 通道，吞吐明显高于单通道。
+    /// 门槛 1.4 而非实测：实测 2 通道约 1.55×（单通道 4.81 → 2 通道 7.48 音频秒/秒），留出机器波动余量。
+    func testLargeTierDefaultsToTwoLanesAndIsFaster() async throws {
         let limit = MemoryLimitBox(LiveService.singleLargeLaneMB)
         let client = LiveService.makeClient(modelsRoot: modelsRoot, limit: limit)
         let batch = Array(sentences.prefix(9)) + Array(sentences.prefix(9))
@@ -201,40 +220,68 @@ final class InferenceServiceIntegrationTests: XCTestCase {
         let single = try await client.status()
         XCTAssertEqual(single.modelID, .qwen3CustomVoice1_7B)
         XCTAssertEqual(single.lanes, 1)
-        // 预热：计时只算稳态吞吐，不含模型加载
-        _ = try await client.synthesize(try sentence("zh-narr-3").request())
-        let clock = ContinuousClock()
-        var singleOutputs: [SynthesisOutput] = []
-        let t1 = try await clock.measure {
-            singleOutputs = try await synthesizeAll(client, batch.map { $0.request() })
-        }
-        XCTAssertEqual(singleOutputs.count, 18)
+        let (t1, singleOutputs) = try await measureBatch(client, batch, warmCount: 1)
 
         limit.limitMB = LiveService.largeTierMB
+        let two = try await client.reconfigure()
+        XCTAssertEqual(two.modelID, .qwen3CustomVoice1_7B)
+        XCTAssertEqual(two.lanes, 2)
+        let (t2, twoOutputs) = try await measureBatch(client, batch, warmCount: 2)
+
+        let status = try await client.status()
+        XCTAssertEqual(status.modelID, .qwen3CustomVoice1_7B)
+        XCTAssertEqual(status.lanes, 2)
+        XCTAssertEqual(status.workers.count, 2)
+        Self.printPhase("x1", singleOutputs, wall: t1)
+        Self.printPhase("x2", twoOutputs, wall: t2)
+        print(String(format: "M1-METRIC 1.7B x1 18 sentences T1=%.2fs", t1))
+        print(String(format: "M1-METRIC 1.7B x2 18 sentences T2=%.2fs speedup=%.2fx", t2, t1 / t2))
+        XCTAssertLessThanOrEqual(t2 * 1.4, t1)
+    }
+
+    /// 显式 maxLanes=4：32768 MB 下 1.7B × 4 通道。
+    /// 门槛 1.5：实测 4 通道约 1.78×（4.81 → 8.56 音频秒/秒），吞吐封顶在 GPU，所以只比 2 通道略快。
+    func testMaxLanesFourRunsFourLanesFaster() async throws {
+        let limit = MemoryLimitBox(LiveService.singleLargeLaneMB)
+        let maxLanes = MaxLanesBox(1)
+        let client = LiveService.makeClient(modelsRoot: modelsRoot, limit: limit, maxLanes: maxLanes)
+        let batch = Array(sentences.prefix(9)) + Array(sentences.prefix(9))
+        XCTAssertEqual(batch.count, 18)
+
+        let single = try await client.status()
+        XCTAssertEqual(single.modelID, .qwen3CustomVoice1_7B)
+        XCTAssertEqual(single.lanes, 1)
+        let (t1, singleOutputs) = try await measureBatch(client, batch, warmCount: 1)
+
+        limit.limitMB = LiveService.largeTierMB
+        maxLanes.value = 4
         let four = try await client.reconfigure()
         XCTAssertEqual(four.modelID, .qwen3CustomVoice1_7B)
         XCTAssertEqual(four.lanes, 4)
-        // 预热四条通道
-        let warm = try sentence("zh-narr-3")
-        _ = try await synthesizeAll(client, (0..<4).map { _ in warm.request() })
-        var fourOutputs: [SynthesisOutput] = []
-        let t4 = try await clock.measure {
-            fourOutputs = try await synthesizeAll(client, batch.map { $0.request() })
-        }
-        XCTAssertEqual(fourOutputs.count, 18)
+        let (t4, fourOutputs) = try await measureBatch(client, batch, warmCount: 4)
 
         let status = try await client.status()
         XCTAssertEqual(status.modelID, .qwen3CustomVoice1_7B)
         XCTAssertEqual(status.lanes, 4)
         XCTAssertEqual(status.workers.count, 4)
-        let s1 = LiveService.seconds(t1)
-        let s4 = LiveService.seconds(t4)
-        Self.printPhase("x1", singleOutputs, wall: s1)
-        Self.printPhase("x4", fourOutputs, wall: s4)
-        print(String(format: "M1-METRIC 1.7B x1 18 sentences T1=%.2fs", s1))
-        print(String(format: "M1-METRIC 1.7B x4 18 sentences T4=%.2fs speedup=%.2fx", s4, s1 / s4))
-        // 门槛 1.5 而非 spike 的 2.5：4 通道吞吐封顶在 GPU（与 spike 4 进程相同），正式服务单通道更快，实测约 1.7×
-        XCTAssertLessThanOrEqual(s4 * 1.5, s1)
+        Self.printPhase("x1", singleOutputs, wall: t1)
+        Self.printPhase("x4", fourOutputs, wall: t4)
+        print(String(format: "M1-METRIC 1.7B x1 18 sentences T1=%.2fs", t1))
+        print(String(format: "M1-METRIC 1.7B x4 18 sentences T4=%.2fs speedup=%.2fx", t4, t1 / t4))
+        XCTAssertLessThanOrEqual(t4 * 1.5, t1)
+    }
+
+    /// 预热 warmCount 条通道后计时整批合成；只算稳态吞吐，不含模型加载。
+    private func measureBatch(_ client: InferenceClient, _ batch: [FixtureSentence],
+                              warmCount: Int) async throws -> (Double, [SynthesisOutput]) {
+        let warm = try sentence("zh-narr-3")
+        _ = try await synthesizeAll(client, (0..<warmCount).map { _ in warm.request() })
+        var outputs: [SynthesisOutput] = []
+        let elapsed = try await ContinuousClock().measure {
+            outputs = try await synthesizeAll(client, batch.map { $0.request() })
+        }
+        XCTAssertEqual(outputs.count, batch.count)
+        return (LiveService.seconds(elapsed), outputs)
     }
 
     /// 每个阶段的音频总时长、各句生成耗时之和，便于看清是排队空转还是 GPU 争用。

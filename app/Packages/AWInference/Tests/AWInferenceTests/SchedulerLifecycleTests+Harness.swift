@@ -37,7 +37,7 @@ extension SchedulerLifecycleTests {
         func result(_ id: String) async -> SubmitResult? { await recorder.result(id) }
 
         func configure(_ limitMB: Int, modelsRoot: String? = nil) async -> ServiceStatus {
-            await scheduler.configure(ServiceConfig(modelsRoot: modelsRoot ?? root.path, memoryLimitMB: limitMB))
+            await scheduler.configure(ServiceConfig(modelsRoot: modelsRoot ?? root.path, memoryLimitMB: limitMB, maxLanes: 4))
         }
 
         /// 推进假时钟并 tick。

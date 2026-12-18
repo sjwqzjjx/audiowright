@@ -33,13 +33,14 @@ struct SchedulerDispatchTests {
         }
     }
 
-    func makeFixture(models: [ModelID], limitMB: Int, configure: Bool = true) async throws -> Fixture {
+    func makeFixture(models: [ModelID], limitMB: Int, configure: Bool = true,
+                     maxLanes: Int = 4) async throws -> Fixture {
         let root = try TestModels.makeRoot()
         for id in models { try TestModels.install(id, in: root) }
         let launcher = FakeLauncher()
         let scheduler = Scheduler(launcher: launcher)
         if configure {
-            _ = await scheduler.configure(ServiceConfig(modelsRoot: root.path, memoryLimitMB: limitMB))
+            _ = await scheduler.configure(ServiceConfig(modelsRoot: root.path, memoryLimitMB: limitMB, maxLanes: maxLanes))
         }
         return Fixture(scheduler: scheduler, launcher: launcher, root: root)
     }
@@ -190,12 +191,20 @@ struct SchedulerDispatchTests {
     }
 
     @Test func degradedStatusShown() async throws {
-        let f = try await makeFixture(models: [Self.small], limitMB: 32768)
+        let f = try await makeFixture(models: [Self.small], limitMB: 32768, maxLanes: MemoryBudget.defaultMaxLanes)
         defer { f.cleanup() }
         let status = await f.scheduler.status()
         #expect(status.modelID == Self.small)
         #expect(status.degradedReason != nil)
-        #expect(status.lanes == 4)
+        #expect(status.lanes == 2)
+    }
+
+    @Test func configuredMaxLanesLimitsLanes() async throws {
+        for (maxLanes, expected) in [(1, 1), (3, 3), (4, 4)] {
+            let f = try await makeFixture(models: [Self.large], limitMB: 32768, maxLanes: maxLanes)
+            defer { f.cleanup() }
+            #expect(await f.scheduler.status().lanes == expected)
+        }
     }
 
     @Test func configureFailureIsReportedOnSubmit() async throws {

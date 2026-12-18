@@ -48,8 +48,10 @@ struct ModelCatalogTests {
         try install(.qwen3CustomVoice0_6B, in: root)
         let r = try ModelCatalog(root: root).resolve(limitMB: 32768, requested: nil)
         #expect(r.info.id == .qwen3CustomVoice0_6B)
-        #expect(r.lanes == 4)
+        #expect(r.lanes == 2)
         #expect(r.degradedReason == "缺少 1.7B 模型，已改用 0.6B")
+        let four = try ModelCatalog(root: root).resolve(limitMB: 32768, requested: nil, maxLanes: 4)
+        #expect(four.lanes == 4)
     }
 
     @Test func resolvesAuto1_7BWithoutDegradation() throws {
@@ -57,8 +59,10 @@ struct ModelCatalogTests {
         try install(.qwen3CustomVoice1_7B, in: root)
         let r = try ModelCatalog(root: root).resolve(limitMB: 16384, requested: nil)
         #expect(r.info.id == .qwen3CustomVoice1_7B)
-        #expect(r.lanes == 3)
+        #expect(r.lanes == 2)
         #expect(r.degradedReason == nil)
+        let four = try ModelCatalog(root: root).resolve(limitMB: 16384, requested: nil, maxLanes: 4)
+        #expect(four.lanes == 3)
     }
 
     @Test func explicitMissingModelIsNotFound() throws {

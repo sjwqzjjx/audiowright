@@ -147,7 +147,7 @@ public actor Scheduler {
     // MARK: - 模型识别
 
     private func resolve(_ config: ServiceConfig) throws(InferenceError) -> ResolvedModel {
-        try catalog(URL(fileURLWithPath: config.modelsRoot)).resolve(limitMB: config.memoryLimitMB, requested: nil)
+        try catalog(URL(fileURLWithPath: config.modelsRoot)).resolve(limitMB: config.memoryLimitMB, requested: nil, maxLanes: config.maxLanes)
     }
 
     /// configure 成功：切到识别出的模型，结束不再需要的进程并派发。

@@ -6,10 +6,22 @@ import Foundation
 public struct ServiceConfig: Codable, Sendable, Equatable {
     public var modelsRoot: String
     public var memoryLimitMB: Int
+    /// 最大通道数；旧数据缺字段时解码为默认值 2。
+    public var maxLanes: Int
 
-    public init(modelsRoot: String, memoryLimitMB: Int) {
+    public init(modelsRoot: String, memoryLimitMB: Int, maxLanes: Int = InferenceSettings.defaultMaxLanes) {
         self.modelsRoot = modelsRoot
         self.memoryLimitMB = memoryLimitMB
+        self.maxLanes = maxLanes
+    }
+
+    private enum CodingKeys: String, CodingKey { case modelsRoot, memoryLimitMB, maxLanes }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        modelsRoot = try c.decode(String.self, forKey: .modelsRoot)
+        memoryLimitMB = try c.decode(Int.self, forKey: .memoryLimitMB)
+        maxLanes = try c.decodeIfPresent(Int.self, forKey: .maxLanes) ?? InferenceSettings.defaultMaxLanes
     }
 }
 

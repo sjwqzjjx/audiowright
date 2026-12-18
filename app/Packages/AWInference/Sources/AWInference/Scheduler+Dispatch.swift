@@ -61,6 +61,8 @@ extension Scheduler {
     }
 
     /// configure 的内存上限（取下限 4096 后）。
+    var maxLanes: Int { config?.maxLanes ?? MemoryBudget.defaultMaxLanes }
+
     var memoryLimitMB: Int {
         max(config?.memoryLimitMB ?? 0, InferenceSettings.minimumMemoryLimitMB)
     }
@@ -141,7 +143,7 @@ extension Scheduler {
             current = configured
         } else {
             current = ResolvedModel(info: model,
-                                    lanes: MemoryBudget.plan(limitMB: memoryLimitMB, requested: model.id).lanes)
+                                    lanes: MemoryBudget.plan(limitMB: memoryLimitMB, requested: model.id, maxLanes: maxLanes).lanes)
         }
         schedulerLog.info("切换模型到 \(model.id.rawValue, privacy: .public)，通道数 \(self.current?.lanes ?? 0)")
         retireWorkers { $0.model.id != model.id }

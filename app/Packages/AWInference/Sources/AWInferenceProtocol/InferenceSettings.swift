@@ -7,7 +7,11 @@ import Foundation
 public enum InferenceSettings {
     public static let memoryLimitKey = "inferenceMemoryLimitMB"
     public static let modelsDirectoryKey = "modelsDirectory"
+    public static let maxLanesKey = "inferenceMaxLanes"
     public static let minimumMemoryLimitMB = 4096
+    /// 通道数的默认值与硬上限（1.7B 实测：2 通道拿到 4 通道约 87% 吞吐，内存只要一半）。
+    public static let defaultMaxLanes = 2
+    public static let hardMaxLanes = 4
     public static let modelsDirectoryEnvironmentKey = "AW_MODELS_DIR"
 
     private static let smallMachineBytes: UInt64 = 8 * 1024 * 1024 * 1024
@@ -22,6 +26,12 @@ public enum InferenceSettings {
     public static func effectiveMemoryLimitMB(userValue: Int?, physicalMemoryBytes: UInt64) -> Int {
         guard let userValue else { return defaultMemoryLimitMB(physicalMemoryBytes: physicalMemoryBytes) }
         return max(userValue, minimumMemoryLimitMB)
+    }
+
+    /// 用户设置的最大通道数：未设置为默认 2，其余夹在 1...4。
+    public static func effectiveMaxLanes(userValue: Int?) -> Int {
+        guard let userValue else { return defaultMaxLanes }
+        return min(max(userValue, 1), hardMaxLanes)
     }
 
     /// 顺序：环境变量 AW_MODELS_DIR（空串视为没有）→ 用户设置 → Application Support/Audiowright/models。

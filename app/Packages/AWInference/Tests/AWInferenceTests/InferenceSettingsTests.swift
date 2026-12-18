@@ -21,6 +21,26 @@ struct InferenceSettingsTests {
         #expect(InferenceSettings.effectiveMemoryLimitMB(userValue: nil, physicalMemoryBytes: 16 * gib) == 8192)
     }
 
+    @Test func effectiveMaxLanes() {
+        #expect(InferenceSettings.maxLanesKey == "inferenceMaxLanes")
+        #expect(InferenceSettings.effectiveMaxLanes(userValue: nil) == 2)
+        #expect(InferenceSettings.effectiveMaxLanes(userValue: 1) == 1)
+        #expect(InferenceSettings.effectiveMaxLanes(userValue: 4) == 4)
+        #expect(InferenceSettings.effectiveMaxLanes(userValue: 0) == 1)
+        #expect(InferenceSettings.effectiveMaxLanes(userValue: -3) == 1)
+        #expect(InferenceSettings.effectiveMaxLanes(userValue: 9) == 4)
+    }
+
+    @Test func serviceConfigDecodesLegacyJSONWithDefaultLanes() throws {
+        let legacy = Data(#"{"modelsRoot":"/m","memoryLimitMB":8192}"#.utf8)
+        let config = try JSONDecoder().decode(ServiceConfig.self, from: legacy)
+        #expect(config.maxLanes == 2)
+        let full = try JSONDecoder().decode(ServiceConfig.self, from: Data(#"{"modelsRoot":"/m","memoryLimitMB":8192,"maxLanes":4}"#.utf8))
+        #expect(full.maxLanes == 4)
+        let round = try JSONDecoder().decode(ServiceConfig.self, from: JSONEncoder().encode(ServiceConfig(modelsRoot: "/m", memoryLimitMB: 1, maxLanes: 3)))
+        #expect(round.maxLanes == 3)
+    }
+
     @Test func modelsRootPrecedence() {
         let support = URL(fileURLWithPath: "/tmp/appsupport")
         #expect(InferenceSettings.modelsRoot(environment: ["AW_MODELS_DIR": "/env"], userValue: "/user", applicationSupport: support) == "/env")
