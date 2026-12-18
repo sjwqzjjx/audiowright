@@ -22,6 +22,7 @@ let package = Package(
         .executable(name: "llm-json-spike", targets: ["llm-json-spike"]),
         .executable(name: "align-spike", targets: ["align-spike"]),
         .executable(name: "mem-probe", targets: ["mem-probe"]),
+        .executable(name: "concurrency-probe", targets: ["concurrency-probe"]),
     ],
     dependencies: [
         .package(path: patchedMLXAudio),
@@ -37,6 +38,15 @@ let package = Package(
         .target(
             name: "SpikeKit",
             dependencies: [
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+            ]
+        ),
+        .executableTarget(
+            name: "concurrency-probe",
+            dependencies: [
+                "SpikeKit",
+                .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
                 .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
                 .product(name: "MLX", package: "mlx-swift"),
             ]
