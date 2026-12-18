@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 章节拼接 DSP：去首尾静音、句级响度、停顿、淡入淡出、两遍章节母带。
+//!
+//! 全部流式：任何时刻内存里只有一句的样本和一个输出块，不随章长增长。
+
+mod source;
+
+pub use source::{MemorySource, SampleReader, SegmentSource, WavSource, read_all};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DspError {
+    #[error("读音频失败：{0}")]
+    Io(#[from] std::io::Error),
+    #[error("WAV 文件无法解析：{0}")]
+    Wav(String),
+    #[error("不支持的 WAV 格式：{channels} 声道，{bits} 位")]
+    UnsupportedWav { channels: u16, bits: u16 },
+    #[error("采样率无效：{0}")]
+    InvalidSampleRate(u32),
+    #[error("有 {total} 句还没有就绪（前几句：{ids:?}）")]
+    NotReady { ids: Vec<i64>, total: usize },
+}

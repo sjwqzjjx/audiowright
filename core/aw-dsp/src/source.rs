@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 句子的样本来源：渲染缓存里的 WAV，或测试用的内存样本。
+
+use std::fs::File;
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::DspError;
+
+/// 按块读出单声道 f32 样本（-1.0..=1.0）。
+pub trait SampleReader {
+    fn sample_rate(&self) -> u32;
+    /// 读到 `out` 里，返回实际读到的样本数；0 表示读完。
+    fn read(&mut self, out: &mut [f32]) -> Result<usize, DspError>;
+}
+
+/// 一句的样本来源。每次 `open` 都从头读。
+pub trait SegmentSource {
+    fn open(&self) -> Result<Box<dyn SampleReader + '_>, DspError>;
+}
+
+/// 读出整句样本（一句最长几十秒，几 MB，可以整句放内存）。
+pub fn read_all(src: &dyn SegmentSource) -> Result<(u32, Vec<f32>), DspError> {
+    let mut reader = src.open()?;
+    let rate = reader.sample_rate();
+    if rate == 0 {
+        return Err(DspError::InvalidSampleRate(rate));
+    }
+    let mut all = Vec::new();
+    let mut buf = vec![0.0f32; 8192];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok((rate, all));
+        }
+        all.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// 内存里的样本（测试和合成用）。
+#[derive(Debug, Clone)]
+pub struct MemorySource {
+    pub sample_rate: u32,
+    pub samples: Arc<[f32]>,
+}
+
+impl MemorySource {
+    pub fn new(sample_rate: u32, samples: Vec<f32>) -> Self {
+        Self {
+            sample_rate,
+            samples: samples.into(),
+        }
+    }
+}
+
+struct MemoryReader<'a> {
+    rate: u32,
+    rest: &'a [f32],
+}
+
+impl SampleReader for MemoryReader<'_> {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> Result<usize, DspError> {
+        let n = out.len().min(self.rest.len());
+        out[..n].copy_from_slice(&self.rest[..n]);
+        self.rest = &self.rest[n..];
+        Ok(n)
+    }
+}
+
+impl SegmentSource for MemorySource {
+    fn open(&self) -> Result<Box<dyn SampleReader + '_>, DspError> {
+        Ok(Box::new(MemoryReader {
+            rate: self.sample_rate,
+            rest: &self.samples,
+        }))
+    }
+}
+
+/// 渲染缓存里的 WAV：单声道，16 位整数或 32 位浮点。
+#[derive(Debug, Clone)]
+pub struct WavSource {
+    pub path: PathBuf,
+}
+
+impl WavSource {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+enum WavSamples {
+    Int16(hound::WavIntoSamples<BufReader<File>, i16>),
+    Float(hound::WavIntoSamples<BufReader<File>, f32>),
+}
+
+struct WavReader {
+    rate: u32,
+    samples: WavSamples,
+}
+
+fn wav_err(e: hound::Error) -> DspError {
+    match e {
+        hound::Error::IoError(io) => DspError::Io(io),
+        other => DspError::Wav(other.to_string()),
+    }
+}
+
+impl SampleReader for WavReader {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> Result<usize, DspError> {
+        let mut n = 0;
+        while n < out.len() {
+            let next = match &mut self.samples {
+                WavSamples::Int16(it) => it.next().map(|r| r.map(|v| f32::from(v) / 32768.0)),
+                WavSamples::Float(it) => it.next(),
+            };
+            match next {
+                Some(v) => out[n] = v.map_err(wav_err)?,
+                None => break,
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+}
+
+impl SegmentSource for WavSource {
+    fn open(&self) -> Result<Box<dyn SampleReader + '_>, DspError> {
+        let reader = hound::WavReader::open(&self.path).map_err(wav_err)?;
+        let spec = reader.spec();
+        let unsupported = DspError::UnsupportedWav {
+            channels: spec.channels,
+            bits: spec.bits_per_sample,
+        };
+        if spec.channels != 1 {
+            return Err(unsupported);
+        }
+        let samples = match (spec.sample_format, spec.bits_per_sample) {
+            (hound::SampleFormat::Int, 16) => WavSamples::Int16(reader.into_samples()),
+            (hound::SampleFormat::Float, 32) => WavSamples::Float(reader.into_samples()),
+            _ => return Err(unsupported),
+        };
+        Ok(Box::new(WavReader {
+            rate: spec.sample_rate,
+            samples,
+        }))
+    }
+}
