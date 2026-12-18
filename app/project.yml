@@ -21,6 +21,10 @@ packages:
   MLXAudio:
     # 打过补丁的本地副本：先运行 scripts/setup-mlx-audio-swift.sh
     path: ${HOME}/aw-thirdparty/patched/mlx-audio-swift
+  # TtsWorker 直接 import MLX；版本要求与 mlx-audio-swift 的 Package.swift 一致（upToNextMajor 0.33.0）
+  MLXSwift:
+    url: https://github.com/ml-explore/mlx-swift.git
+    from: "0.33.0"
 targets:
   # MLX 工作进程：嵌进 InferenceService.xpc 的 Contents/MacOS
   TtsWorker:
@@ -30,13 +34,20 @@ targets:
     settings:
       base:
         PRODUCT_NAME: aw-tts-worker
+    # 列出 TtsWorker/*.swift 直接 import 的全部模块，不靠传递依赖
     dependencies:
       - package: AWInference
         product: AWInference
+      - package: AWInference
+        product: AWInferenceProtocol
+      - package: AWInference
+        product: AWWorkerProtocol
       - package: MLXAudio
         product: MLXAudioTTS
       - package: MLXAudio
         product: MLXAudioCore
+      - package: MLXSwift
+        product: MLX
   # 调度者：不链接 MLX
   InferenceService:
     type: xpc-service

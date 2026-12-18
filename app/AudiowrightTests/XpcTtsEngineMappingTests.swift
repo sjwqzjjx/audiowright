@@ -28,6 +28,32 @@ final class XpcTtsEngineMappingTests: XCTestCase {
         }
     }
 
+    func testOutputIsMappedToAudio() throws {
+        let pcm = Data([1, 2, 3, 4])
+        let audio = try XpcTtsEngine.audio(from: Self.output(sampleRate: 24000, pcm: pcm))
+        XCTAssertEqual(audio.sampleRate, 24000)
+        XCTAssertEqual(audio.modelId, ModelID.qwen3CustomVoice0_6B.rawValue)
+        XCTAssertEqual(audio.pcmF32le, pcm)
+    }
+
+    /// 采样率为负或超出 UInt32：抛 Failed，不能 trap 把 App 带崩。
+    func testInvalidSampleRateIsFailed() {
+        for rate in [-1, Int(UInt32.max) + 1] {
+            XCTAssertThrowsError(try XpcTtsEngine.audio(from: Self.output(sampleRate: rate, pcm: Data()))) { error in
+                guard case EngineError.Failed(let message) = error else {
+                    return XCTFail("应为 Failed：\(error)")
+                }
+                XCTAssertTrue(message.contains("\(rate)"), message)
+            }
+        }
+    }
+
+    private static func output(sampleRate: Int, pcm: Data) -> SynthesisOutput {
+        SynthesisOutput(pcm: pcm, metadata: SynthesisMetadata(sampleRate: sampleRate, modelID: .qwen3CustomVoice0_6B,
+                                                               audioSeconds: 0, generationSeconds: 0,
+                                                               workerPeakMemoryMB: 0))
+    }
+
     func testErrorMapping() {
         let unavailable: [InferenceError.Kind] = [.serviceUnavailable, .modelNotFound, .modelLoadFailed, .workerCrashed]
         let failed: [InferenceError.Kind] = [.invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed]

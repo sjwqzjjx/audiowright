@@ -18,11 +18,19 @@ final class XpcTtsEngine: TtsEngine {
         let request = try Self.request(from: req, id: UUID().uuidString)
         do {
             let output = try await client.synthesize(request)
-            let meta = output.metadata
-            return TtsAudio(sampleRate: UInt32(meta.sampleRate), modelId: meta.modelID.rawValue, pcmF32le: output.pcm)
+            return try Self.audio(from: output)
         } catch {
             throw Self.engineError(from: error)
         }
+    }
+
+    /// 采样率为负或超出 UInt32 时抛 Failed（直接 UInt32(_:) 会 trap，把 App 带崩）。
+    static func audio(from output: SynthesisOutput) throws(EngineError) -> TtsAudio {
+        let meta = output.metadata
+        guard let sampleRate = UInt32(exactly: meta.sampleRate) else {
+            throw .Failed(message: "推理服务返回的采样率无效：\(meta.sampleRate)")
+        }
+        return TtsAudio(sampleRate: sampleRate, modelId: meta.modelID.rawValue, pcmF32le: output.pcm)
     }
 
     /// voice_id 必须是 `qwen3:<音色>`；model 一律自动选择。
