@@ -31,14 +31,15 @@ repos_for() {
     soulx-mlx)       echo "actnowai/SoulX-Podcast-1.7B-MLX-8bit" ;;
     soulx)           echo "Soul-AILab/SoulX-Podcast-1.7B" ;;
     vibevoice)       echo "microsoft/VibeVoice-1.5B" ;;
-    mosstts)         echo "actnowai/MOSS-TTSD-v1.0-MLX-8bit" ;;
+    mosstts)         echo "OpenMOSS-Team/MOSS-TTSD-v1.0 actnowai/MOSS-TTSD-v1.0-MLX-8bit" ;;
+    moss-audio-tokenizer) echo "OpenMOSS-Team/MOSS-Audio-Tokenizer" ;;
     moss-sfx-4bit)   echo "mlx-community/MOSS-SoundEffect-v2.0-4bit" ;;
     acestep-gguf)    echo "Serveurperso/ACE-Step-1.5-GGUF" ;;
     *) return 1 ;;
   esac
 }
 
-ALL_NAMES="tts-0.6b-custom tts-1.7b-custom tts-0.6b-base tts-1.7b-base tts-1.7b-design llm-4b llm-1.7b asr-0.6b aligner soulx-mlx soulx vibevoice mosstts moss-sfx-4bit acestep-gguf"
+ALL_NAMES="tts-0.6b-custom tts-1.7b-custom tts-0.6b-base tts-1.7b-base tts-1.7b-design llm-4b llm-1.7b asr-0.6b aligner soulx-mlx soulx vibevoice mosstts moss-audio-tokenizer moss-sfx-4bit acestep-gguf"
 
 # 某些仓库只下载需要的文件（hf download 的 --exclude 参数）
 exclude_args() {
@@ -61,6 +62,8 @@ find_snapshot() {
   for cache in "${caches[@]}"; do
     dir="$cache/$folder/snapshots"
     [ -d "$dir" ] || continue
+    # 还有没下完的 blob（*.incomplete）就不算完整，避免只下了 config.json 就被当成可用
+    if ls "$cache/$folder/blobs/"*.incomplete > /dev/null 2>&1; then continue; fi
     for snap in $(ls -t "$dir" 2>/dev/null); do
       if [ -e "$dir/$snap/config.json" ] || [ -e "$dir/$snap/model_index.json" ] || ls "$dir/$snap"/*.gguf > /dev/null 2>&1; then
         echo "$dir/$snap"
