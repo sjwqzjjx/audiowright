@@ -319,7 +319,10 @@ fn create_builds_in_hidden_temp_then_renames() {
     .expect("建项目");
     // 建到一半时（此时进程被杀）目标名还不存在，只有隐藏的临时目录
     assert!(!seen_midway.is_empty());
-    assert!(seen_midway.iter().all(|&(exists, n)| !exists && n == 1), "{seen_midway:?}");
+    assert!(
+        seen_midway.iter().all(|&(exists, n)| !exists && n == 1),
+        "{seen_midway:?}"
+    );
     assert!(dest.is_dir());
     assert!(partials(dir.path()).is_empty());
     aw_project::Project::open(&dest).expect("能打开");

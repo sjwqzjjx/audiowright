@@ -76,8 +76,10 @@ impl Project {
         if new.is_empty() {
             return Err(ProjectError::Invalid("文字里没有可以朗读的内容".into()));
         }
-        // 没有引号时沿用原句的旁白 / 对话类型（对话中间的一句本身不带引号）
-        if !text.contains(QUOTES) {
+        // 没有引号时沿用原句的旁白 / 对话类型（对话中间的一句本身不带引号）。
+        // 原句是停顿时不继承：否则新句子会变成“有朗读文本却没有 pause_ms 的停顿”。
+        let inherit = matches!(old.kind, SegmentKind::Narration | SegmentKind::Dialogue);
+        if inherit && !text.contains(QUOTES) {
             for s in new.iter_mut().filter(|s| s.kind != SegmentKind::Pause) {
                 s.kind = old.kind;
             }

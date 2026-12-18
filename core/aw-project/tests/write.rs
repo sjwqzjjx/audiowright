@@ -152,3 +152,45 @@ fn writes_mark_stale_only_affected() {
     assert_eq!(after[0].status, SegmentStatus::Pending);
     assert_eq!(after[1].status, SegmentStatus::Stale);
 }
+
+#[test]
+fn editing_pause_segment_gets_proper_kind() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let p = open(dir.path());
+    let ch = chapter(&p, 1);
+    let target = p.segments(ch, 1, 1).expect("句子")[0].id;
+    let pause = p
+        .update_segment_text(target, "[pause 400ms]")
+        .expect("改成停顿");
+    assert_eq!(pause.len(), 1);
+    assert_eq!(
+        (pause[0].kind, pause[0].pause_ms),
+        (SegmentKind::Pause, Some(400))
+    );
+
+    // 停顿句改成普通文字：是旁白，没有 pause_ms，有朗读文本
+    let text = p
+        .update_segment_text(pause[0].id, "一句普通的话。")
+        .expect("停顿改文字");
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0].kind, SegmentKind::Narration);
+    assert_eq!(text[0].pause_ms, None);
+    assert!(!text[0].text_spoken.is_empty());
+
+    // 停顿句改成另一个时长的停顿
+    let again = p
+        .update_segment_text(target_id_after(&p, ch), "[pause 600ms]")
+        .expect("再改成停顿");
+    let again = p
+        .update_segment_text(again[0].id, "[pause 800ms]")
+        .expect("停顿改停顿");
+    assert_eq!(
+        (again[0].kind, again[0].pause_ms),
+        (SegmentKind::Pause, Some(800))
+    );
+}
+
+/// 本章第 1 句的 id（改过文字后 id 会变）。
+fn target_id_after(p: &Project, ch: i64) -> i64 {
+    p.segments(ch, 1, 1).expect("句子")[0].id
+}
