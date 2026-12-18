@@ -117,7 +117,9 @@ impl Renderer {
         let _ = self.tx.send(cmd);
     }
 
-    /// 发消息并阻塞等回复（毫秒级）。在渲染线程上调用会死锁，直接拒绝。
+    /// 发消息并阻塞等回复。渲染线程每当场就绪 `FILL_BUDGET`（64）句就回来处理一次命令，
+    /// 通常几十毫秒内回复；另一条连接正持有写锁时最多再等 SQLite 的 busy_timeout（5 s）。
+    /// **请在后台线程调用**，不要在主线程上调。在渲染线程上调用会死锁，直接拒绝。
     fn call<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, RenderError> {
         if std::thread::current().id() == self.thread {
             return Err(RenderError::Reentrant);

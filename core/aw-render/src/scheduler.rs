@@ -38,6 +38,10 @@ pub(crate) struct Hint {
     pub idx: u32,
 }
 
+/// 一次取句最多当场就绪这么多句（缓存命中、停顿句），之后先回到循环处理命令再继续。
+/// 词典改动一次让几千句过时、大多直接命中缓存时，取消 / 暂停 / 阻塞调用不会被拖住。
+pub(crate) const FILL_BUDGET: u32 = 64;
+
 pub(crate) type Outcome = Result<Result<SynthAudio, SynthError>, Aborted>;
 
 pub(crate) struct InFlight {
@@ -117,12 +121,18 @@ impl Scheduler {
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Command>) {
         loop {
-            if let Err(e) = self.fill() {
-                self.halt(&e);
-            }
+            let more = match self.fill() {
+                Ok(more) => more,
+                Err(e) => {
+                    self.halt(&e);
+                    false
+                }
+            };
             self.check_idle();
             let deadline = self.progress_deadline().map(tokio::time::Instant::from_std);
+            // biased：先看命令和结果；取句还没做完（more）时不等待，处理完已到的消息就继续取
             tokio::select! {
+                biased;
                 cmd = rx.recv() => match cmd {
                     None => break self.stop(None),
                     Some(Command::Shutdown(reply)) => break self.stop(reply),
@@ -135,6 +145,7 @@ impl Scheduler {
                 }
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
                     if deadline.is_some() => self.flush_progress(),
+                () = std::future::ready(()), if more => {}
             }
         }
     }
@@ -151,14 +162,21 @@ impl Scheduler {
         !self.paused && !self.engine_down && self.in_flight.len() < self.concurrency
     }
 
-    /// 在并发允许的范围内不断取句。缓存命中、停顿句当场就绪，不占并发。
-    fn fill(&mut self) -> Result<(), ProjectError> {
+    /// 在并发允许的范围内取句。缓存命中、停顿句当场就绪，不占并发，但计入 `FILL_BUDGET`；
+    /// 预算用完返回 true（还有可能要取），让循环先处理命令。
+    fn fill(&mut self) -> Result<bool, ProjectError> {
+        let mut budget = FILL_BUDGET;
         while self.can_take() {
+            if budget == 0 {
+                return Ok(true);
+            }
             let Some(c) = self.pick()? else { break };
             self.idle_sent = false;
-            self.begin(c)?;
+            if !self.begin(c)? {
+                budget -= 1;
+            }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn renderable(&self, c: &RenderCandidate) -> bool {
@@ -222,8 +240,8 @@ impl Scheduler {
         }
     }
 
-    /// 处理选中的一句：停顿 / 空白 / 缓存命中当场就绪，否则提交引擎。
-    fn begin(&mut self, c: RenderCandidate) -> Result<(), ProjectError> {
+    /// 处理选中的一句：停顿 / 空白 / 缓存命中当场就绪，否则提交引擎。提交了返回 true。
+    fn begin(&mut self, c: RenderCandidate) -> Result<bool, ProjectError> {
         if c.kind == SegmentKind::Pause || c.text_spoken.trim().is_empty() {
             let info = ReadyInfo {
                 render_key: None,
@@ -231,12 +249,16 @@ impl Scheduler {
                 model_profile: None,
                 duration_ms: c.pause_ms.unwrap_or(0),
             };
-            return self.ready(c.id, c.chapter_id, c.rev, &info, true);
+            return self
+                .ready(c.id, c.chapter_id, c.rev, &info, true)
+                .map(|()| false);
         }
         let code = c.lang.as_code();
         let Some(language) = engine_language(code) else {
             let message = format!("不支持的语言：{code}");
-            return self.give_up(c.id, c.chapter_id, c.rev, &message);
+            return self
+                .give_up(c.id, c.chapter_id, c.rev, &message)
+                .map(|()| false);
         };
         let voice = resolve_voice(
             None,
@@ -260,11 +282,13 @@ impl Scheduler {
                 render_key: Some(key),
                 duration_ms: ms,
             };
-            return self.ready(c.id, c.chapter_id, c.rev, &info, true);
+            return self
+                .ready(c.id, c.chapter_id, c.rev, &info, true)
+                .map(|()| false);
         }
         if !self.project.mark_rendering(c.id, c.rev)? {
             // 选中之后被另一条连接改过或删掉：下一轮重新选
-            return Ok(());
+            return Ok(false);
         }
         self.emit(RenderEvent::SegmentStarted {
             segment_id: c.id,
@@ -284,7 +308,7 @@ impl Scheduler {
             ticket: 0,
         };
         self.submit(job, req);
-        Ok(())
+        Ok(true)
     }
 
     fn submit(&mut self, job: Job, req: SynthRequest) {

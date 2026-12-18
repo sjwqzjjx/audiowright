@@ -3,6 +3,11 @@
 
 //! 渲染器：把项目里的句子交给 `TtsEngine` 合成，每句完成立即写缓存、更新状态并推送事件。
 //! 所有控制方法同步返回（内部给渲染线程发消息），只有 `shutdown` 是 async。
+//!
+//! **线程**：`enqueue_*`、`regenerate`、`gc_cache` 会阻塞到渲染线程回复。渲染线程每当场
+//! 就绪 64 句（缓存命中）就处理一次命令，通常几十毫秒；界面那条连接正在写库时最多再等
+//! 5 s（SQLite busy_timeout）。请在后台线程（如 `Task.detached`）调用，不要在主线程上调。
+//! 其余控制方法只发消息、立即返回。
 
 use std::sync::Arc;
 
@@ -174,17 +179,17 @@ impl Renderer {
         Ok(Arc::new(Self { inner }))
     }
 
-    /// 把一章加入队列，返回新入队的章数（已在排队时为 0）。阻塞到渲染线程确认（毫秒级）。
+    /// 把一章加入队列，返回新入队的章数（已在排队时为 0）。阻塞到渲染线程确认，请在后台线程调用。
     pub fn enqueue_chapter(&self, chapter_id: i64) -> Result<u32, RendererError> {
         Ok(self.inner.enqueue_chapter(chapter_id)?)
     }
 
-    /// 把一卷里朗读的章按章序加入队列。
+    /// 把一卷里朗读的章按章序加入队列。阻塞，请在后台线程调用。
     pub fn enqueue_volume(&self, volume_id: i64) -> Result<u32, RendererError> {
         Ok(self.inner.enqueue_volume(volume_id)?)
     }
 
-    /// 把全书朗读的章按章序加入队列。
+    /// 把全书朗读的章按章序加入队列。阻塞，请在后台线程调用。
     pub fn enqueue_book(&self) -> Result<u32, RendererError> {
         Ok(self.inner.enqueue_book()?)
     }
@@ -218,12 +223,12 @@ impl Renderer {
         self.inner.resume();
     }
 
-    /// 换一版：nonce + 1，最高优先级重做。
+    /// 换一版：nonce + 1，最高优先级重做。阻塞，请在后台线程调用。
     pub fn regenerate(&self, segment_id: i64) -> Result<(), RendererError> {
         Ok(self.inner.regenerate(segment_id)?)
     }
 
-    /// 删掉不被任何句子引用的缓存文件（手动触发）。
+    /// 删掉不被任何句子引用的缓存文件（手动触发）。阻塞，请在后台线程调用。
     pub fn gc_cache(&self) -> Result<CacheGcStats, RendererError> {
         let s = self.inner.gc_cache()?;
         Ok(CacheGcStats {
