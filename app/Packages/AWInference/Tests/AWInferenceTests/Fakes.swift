@@ -84,3 +84,171 @@ final class OutputCollector: @unchecked Sendable {
         return nil
     }
 }
+
+/// 在临时目录造 HF 缓存结构的模型仓库（ModelCatalogTests、SchedulerDispatchTests 共用）。
+enum TestModels {
+    static let configJSON = #"{"talker_config":{"spk_id":{"vivian":1,"Ryan":2},"codec_language_id":{"chinese":1,"english":2}}}"#
+
+    static func makeRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aw-cat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    /// 造一个 HF 缓存仓库；snapshots 里 (名称, 是否有 config, 修改时间偏移秒)。
+    @discardableResult
+    static func install(_ id: ModelID, in root: URL, snapshots: [(String, Bool, TimeInterval)] = [("a", true, 0)],
+                        incomplete: Bool = false) throws -> URL {
+        let fm = FileManager.default
+        let repo = root.appendingPathComponent("models--" + id.huggingFaceRepo.replacingOccurrences(of: "/", with: "--"))
+        for (name, hasConfig, offset) in snapshots {
+            let dir = repo.appendingPathComponent("snapshots/\(name)")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if hasConfig { try Data(configJSON.utf8).write(to: dir.appendingPathComponent("config.json")) }
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000 + offset)], ofItemAtPath: dir.path)
+        }
+        let blobs = repo.appendingPathComponent("blobs")
+        try fm.createDirectory(at: blobs, withIntermediateDirectories: true)
+        if incomplete { try Data().write(to: blobs.appendingPathComponent("abc.incomplete")) }
+        return repo
+    }
+}
+
+/// 可等待的共享值：每次 update 后唤醒条件已满足的等待者；等待有超时（不轮询）。
+final class Observed<Value: Sendable>: @unchecked Sendable {
+    private struct Waiter {
+        let predicate: @Sendable (Value) -> Bool
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
+    private let lock = NSLock()
+    private var value: Value
+    private var waiters: [UUID: Waiter] = [:]
+    private var expired: Set<UUID> = []
+
+    init(_ value: Value) { self.value = value }
+
+    var current: Value { lock.withLock { value } }
+
+    func update(_ change: (inout Value) -> Void) {
+        let ready: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            change(&value)
+            let done = waiters.filter { $0.value.predicate(value) }
+            for key in done.keys { waiters[key] = nil }
+            return done.values.map(\.continuation)
+        }
+        ready.forEach { $0.resume(returning: true) }
+    }
+
+    /// 条件满足返回 true；超时返回 false。
+    func wait(timeout: Duration = .seconds(2), until predicate: @escaping @Sendable (Value) -> Bool) async -> Bool {
+        let id = UUID()
+        let timer = Task { [self] in
+            try? await Task.sleep(for: timeout)
+            expire(id)
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { continuation in
+            let immediate: Bool? = lock.withLock {
+                if predicate(value) { return true }
+                if expired.contains(id) { return false }
+                waiters[id] = Waiter(predicate: predicate, continuation: continuation)
+                return nil
+            }
+            if let immediate { continuation.resume(returning: immediate) }
+        }
+    }
+
+    private func expire(_ id: UUID) {
+        let waiter: Waiter? = lock.withLock {
+            expired.insert(id)
+            return waiters.removeValue(forKey: id)
+        }
+        waiter?.continuation.resume(returning: false)
+    }
+}
+
+/// 内存里的假工作进程：记录收到的消息和 terminate 次数，测试手动发事件。
+final class FakeWorker: WorkerHandle, @unchecked Sendable {
+    let pid: Int32
+    let events: AsyncStream<WorkerEvent>
+    private let continuation: AsyncStream<WorkerEvent>.Continuation
+    let received = Observed<[SchedulerToWorker]>([])
+    private let terminations = Observed<Int>(0)
+
+    init(pid: Int32) {
+        self.pid = pid
+        (events, continuation) = AsyncStream<WorkerEvent>.makeStream()
+    }
+
+    var messages: [SchedulerToWorker] { received.current }
+    var terminateCount: Int { terminations.current }
+
+    var synthesizedIDs: [String] {
+        messages.compactMap { if case .synthesize(let job) = $0 { job.id } else { nil } }
+    }
+
+    func send(_ message: SchedulerToWorker) {
+        received.update { $0.append(message) }
+    }
+
+    func terminate() {
+        terminations.update { $0 += 1 }
+        continuation.yield(.exited(status: 9))
+        continuation.finish()
+    }
+
+    /// 等到收到第 count 条 synthesize。
+    func waitForSynthesize(count: Int) async -> Bool {
+        await received.wait { messages in
+            messages.filter { if case .synthesize = $0 { true } else { false } }.count >= count
+        }
+    }
+
+    func waitForTermination() async -> Bool {
+        await terminations.wait { $0 >= 1 }
+    }
+
+    func emitReady(voices: [String] = ["ryan", "vivian"], languages: [String] = ["chinese", "english"]) {
+        continuation.yield(.message(.ready(voices: voices, languages: languages, sampleRate: 24000), payload: Data()))
+    }
+
+    func emitLoadFailed(_ message: String = "假加载失败") {
+        continuation.yield(.message(.loadFailed(message: message), payload: Data()))
+    }
+
+    func emitResult(for id: String, pcm: Data = Data([1, 2, 3, 4]), peakMB: Int = 1234,
+                    model: ModelID = .qwen3CustomVoice0_6B) {
+        let metadata = SynthesisMetadata(sampleRate: 24000, modelID: model, audioSeconds: 1,
+                                         generationSeconds: 0.5, workerPeakMemoryMB: peakMB)
+        continuation.yield(.message(.result(id: id, metadata: metadata), payload: pcm))
+    }
+
+    func emitFailed(for id: String, error: InferenceError = InferenceError(.synthesisFailed, "假合成失败")) {
+        continuation.yield(.message(.failed(id: id, error: error), payload: Data()))
+    }
+
+    func crash(status: Int32 = 1) {
+        continuation.yield(.exited(status: status))
+        continuation.finish()
+    }
+}
+
+/// 假启动器：每次 launch 造一个 FakeWorker，记在 launched 里。
+final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
+    private let workers = Observed<[FakeWorker]>([])
+
+    var launched: [FakeWorker] { workers.current }
+
+    func launch() throws -> any WorkerHandle {
+        let worker = FakeWorker(pid: Int32(1000 + workers.current.count))
+        workers.update { $0.append(worker) }
+        return worker
+    }
+
+    /// 等到至少启动了 count 个进程，返回当时的列表。
+    func waitForLaunches(_ count: Int) async -> [FakeWorker] {
+        _ = await workers.wait { $0.count >= count }
+        return workers.current
+    }
+}

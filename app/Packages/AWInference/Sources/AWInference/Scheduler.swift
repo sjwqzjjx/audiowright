@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import Foundation
+import os
+import AWInferenceProtocol
+import AWWorkerProtocol
+
+let schedulerLog = Logger(subsystem: "org.audiowright.inference", category: "Scheduler")
+
+public enum MemoryPressureLevel: Sendable { case warning, critical }
+
+/// 调度者：按内存预算启动 0–4 个工作进程，先进先出派发合成请求。
+/// 派发与事件处理见 Scheduler+Dispatch.swift。
+public actor Scheduler {
+    typealias Reply = CheckedContinuation<Result<SynthesisOutput, InferenceError>, Never>
+
+    /// 一个工作进程的记录。
+    struct Worker {
+        let id: Int
+        let handle: any WorkerHandle
+        let model: ModelInfo
+        var state: WorkerStatus.State
+        /// 正在处理的请求（busy 时非空）。
+        var requestID: String?
+        /// 进入 idle 的时间，用于空闲回收（Task 7）。
+        var idleSince: ContinuousClock.Instant?
+        /// 最近一次 result 报告的峰值内存。
+        var peakMemoryMB: Int?
+        var eventTask: Task<Void, Never>?
+    }
+
+    /// 一个尚未回复的请求：排队中（workerID 为 nil）或正在某个工作进程上执行。
+    struct Pending {
+        let request: SynthesisRequest
+        let model: ModelInfo
+        let reply: Reply
+        /// 崩溃重试次数（Task 7）。
+        var attempts: Int
+        var workerID: Int?
+    }
+
+    let launcher: any WorkerLauncher
+    let catalog: @Sendable (URL) -> ModelCatalog
+    let now: @Sendable () -> ContinuousClock.Instant
+    let idleTimeout: Duration
+    let cancelGrace: Duration
+    let pressureRecovery: Duration
+
+    var config: ServiceConfig?
+    /// configure 成功后的当前模型和通道数；显式指定别的模型时会被切换。
+    var current: ResolvedModel?
+    /// configure 失败的原因；之后的 submit 都返回它。
+    var configError: InferenceError?
+    var workers: [Int: Worker] = [:]
+    var nextWorkerID = 0
+    /// 排队中的请求 id，先进先出。
+    var queue: [String] = []
+    var pending: [String: Pending] = [:]
+
+    public init(launcher: any WorkerLauncher,
+                catalog: @escaping @Sendable (URL) -> ModelCatalog = { ModelCatalog(root: $0) },
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+                idleTimeout: Duration = .seconds(600), cancelGrace: Duration = .seconds(2),
+                pressureRecovery: Duration = .seconds(300)) {
+        self.launcher = launcher
+        self.catalog = catalog
+        self.now = now
+        self.idleTimeout = idleTimeout
+        self.cancelGrace = cancelGrace
+        self.pressureRecovery = pressureRecovery
+    }
+
+    deinit {
+        for worker in workers.values { worker.eventTask?.cancel() }
+        for item in pending.values {
+            item.reply.resume(returning: .failure(InferenceError(.serviceUnavailable, "调度者已释放")))
+        }
+    }
+
+    // MARK: - 公开 API
+
+    public func configure(_ config: ServiceConfig) -> ServiceStatus {
+        self.config = config
+        do throws(InferenceError) {
+            let resolved = try catalog(URL(fileURLWithPath: config.modelsRoot))
+                .resolve(limitMB: config.memoryLimitMB, requested: nil)
+            configError = nil
+            current = resolved
+            stopIdleWorkers(notMatching: resolved.info.id)
+            dispatch()
+        } catch {
+            schedulerLog.error("configure 失败：\(error.message, privacy: .public)")
+            configError = error
+            current = nil
+            failQueued(where: { _ in true }, with: error)
+        }
+        return status()
+    }
+
+    public func submit(_ request: SynthesisRequest) async -> Result<SynthesisOutput, InferenceError> {
+        let prepared: (request: SynthesisRequest, model: ModelInfo)
+        switch prepare(request) {
+        case .failure(let error): return .failure(error)
+        case .success(let value): prepared = value
+        }
+        return await withCheckedContinuation { reply in
+            enqueue(prepared.request, model: prepared.model, reply: reply)
+        }
+    }
+
+    /// Task 7：取消排队中或执行中的请求。
+    public func cancel(id: String) {}
+
+    public func status() -> ServiceStatus {
+        let list = workers.values.sorted { $0.id < $1.id }.map {
+            WorkerStatus(pid: $0.handle.pid, modelID: $0.model.id, state: $0.state, peakMemoryMB: $0.peakMemoryMB)
+        }
+        return ServiceStatus(configured: config != nil, modelID: current?.info.id, lanes: current?.lanes ?? 0,
+                             degradedReason: current?.degradedReason, queued: queue.count, workers: list)
+    }
+
+    /// Task 7：内存压力。
+    public func memoryPressure(_ level: MemoryPressureLevel) {}
+
+    /// Task 7：处理超时；生产环境每秒调用一次。
+    public func tick() {}
+
+    // MARK: - 校验
+
+    /// 校验请求并确定目标模型；不改动状态。
+    func prepare(_ raw: SynthesisRequest) -> Result<(request: SynthesisRequest, model: ModelInfo), InferenceError> {
+        guard let config else { return .failure(InferenceError(.invalidRequest, "尚未 configure")) }
+        if let configError { return .failure(configError) }
+        guard let current else { return .failure(InferenceError(.invalidRequest, "尚未 configure")) }
+        let request: SynthesisRequest
+        do throws(InferenceError) {
+            request = try raw.validated()
+        } catch {
+            return .failure(error)
+        }
+        guard pending[request.id] == nil else {
+            return .failure(InferenceError(.invalidRequest, "请求 id 重复：\(request.id)"))
+        }
+        let model: ModelInfo
+        if let wanted = request.model, wanted != current.info.id {
+            guard let found = catalog(URL(fileURLWithPath: config.modelsRoot)).find(wanted) else {
+                return .failure(InferenceError(.modelNotFound, "找不到模型 \(wanted.rawValue)（目录：\(config.modelsRoot)）"))
+            }
+            model = found
+        } else {
+            model = current.info
+        }
+        if let error = Self.checkVoiceAndLanguage(request, config: model.config) { return .failure(error) }
+        return .success((request, model))
+    }
+
+    /// 按模型的 config.json 校验音色和语言（上游遇到未知音色不会报错，必须在这里拦住）。
+    static func checkVoiceAndLanguage(_ request: SynthesisRequest, config: ModelConfig) -> InferenceError? {
+        if !config.voices.contains(request.voice) {
+            return InferenceError(.unsupportedVoice,
+                                  "不支持的音色 \(request.voice)，可用：\(config.voices.joined(separator: ", "))")
+        }
+        if !config.languages.contains(request.language) {
+            return InferenceError(.unsupportedLanguage,
+                                  "不支持的语言 \(request.language)，可用：\(config.languages.joined(separator: ", "))")
+        }
+        return nil
+    }
+
+    func enqueue(_ request: SynthesisRequest, model: ModelInfo, reply: Reply) {
+        pending[request.id] = Pending(request: request, model: model, reply: reply, attempts: 0, workerID: nil)
+        queue.append(request.id)
+        dispatch()
+    }
+}

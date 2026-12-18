@@ -7,30 +7,12 @@ import AWInferenceProtocol
 @testable import AWInference
 
 struct ModelCatalogTests {
-    static let configJSON = #"{"talker_config":{"spk_id":{"vivian":1,"Ryan":2},"codec_language_id":{"chinese":1,"english":2}}}"#
+    func makeRoot() throws -> URL { try TestModels.makeRoot() }
 
-    func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aw-cat-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
-    }
-
-    /// 造一个 HF 缓存仓库；snapshots 里 (名称, 是否有 config, 修改时间偏移秒)。
     @discardableResult
     func install(_ id: ModelID, in root: URL, snapshots: [(String, Bool, TimeInterval)] = [("a", true, 0)],
                  incomplete: Bool = false) throws -> URL {
-        let fm = FileManager.default
-        let repo = root.appendingPathComponent("models--" + id.huggingFaceRepo.replacingOccurrences(of: "/", with: "--"))
-        for (name, hasConfig, offset) in snapshots {
-            let dir = repo.appendingPathComponent("snapshots/\(name)")
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            if hasConfig { try Data(Self.configJSON.utf8).write(to: dir.appendingPathComponent("config.json")) }
-            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000 + offset)], ofItemAtPath: dir.path)
-        }
-        let blobs = repo.appendingPathComponent("blobs")
-        try fm.createDirectory(at: blobs, withIntermediateDirectories: true)
-        if incomplete { try Data().write(to: blobs.appendingPathComponent("abc.incomplete")) }
-        return repo
+        try TestModels.install(id, in: root, snapshots: snapshots, incomplete: incomplete)
     }
 
     @Test func picksNewestCompleteSnapshot() throws {
