@@ -6,12 +6,13 @@
 use quick_xml::events::{BytesRef, BytesStart};
 use quick_xml::{Reader, XmlVersion};
 
-/// 宽松读取器：不检查结束标签是否匹配（EPUB 里的 XHTML 不总是规范的）。
+/// 宽松读取器：不检查结束标签是否匹配、允许裸 `&`（EPUB 里的 XHTML 不总是规范的）。
 pub fn reader(src: &str) -> Reader<&[u8]> {
     let mut r = Reader::from_str(src);
     let cfg = r.config_mut();
     cfg.check_end_names = false;
     cfg.allow_unmatched_ends = true;
+    cfg.allow_dangling_amp = true;
     r
 }
 

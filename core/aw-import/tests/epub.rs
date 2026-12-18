@@ -393,3 +393,18 @@ fn font_obfuscation_is_not_drm() {
         assert_eq!(chapter_titles(&book), vec!["第一章"]);
     }
 }
+
+#[test]
+fn bare_ampersand_keeps_following_text() {
+    let body = "<p>AT&T 公司。</p><p>第二段。</p><p>R&D 部门&nbsp 好。</p><p>结尾。</p>";
+    let book = open(
+        &EpubBuilder::new("裸 &amp;")
+            .file("c1.xhtml", body)
+            .nav(vec![leaf("第一章", "c1.xhtml")]),
+    );
+    let paras = paras_of(&book, "第一章");
+    assert_eq!(paras[0], "AT&T 公司。");
+    assert_eq!(paras[1], "第二段。");
+    assert!(paras[2].starts_with("R&D 部门"), "{paras:?}");
+    assert_eq!(paras.last().map(String::as_str), Some("结尾。"));
+}
