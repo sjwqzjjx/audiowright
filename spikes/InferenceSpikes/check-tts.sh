@@ -16,7 +16,10 @@ BIN="$HERE/.build-xc/Build/Products/Release/tts-spike"
 [ -d "$OUT" ] || { echo "FAIL: 目录不存在：$OUT" >&2; exit 1; }
 [ -x "$BIN" ] || { echo "FAIL: 先构建 tts-spike" >&2; exit 1; }
 
-"$BIN" --mode asr --model "mlx-community/Qwen3-ASR-0.6B-4bit" --input "$SENTENCES" --out "$OUT" > "$OUT/asr.log"
+# ASR 模型优先用项目 models/hub 里的副本（scripts/localize-models.sh），否则读外置盘的 HF 缓存
+HUB="$ROOT/models/hub"
+[ -d "$HUB/models--mlx-community--Qwen3-ASR-0.6B-4bit" ] || HUB=/Volumes/dataspace/huggingface/hub
+"$BIN" --mode asr --model "mlx-community/Qwen3-ASR-0.6B-4bit" --hub-cache "$HUB" --input "$SENTENCES" --out "$OUT" > "$OUT/asr.log"
 
 python3 -I - "$OUT" "$SENTENCES" <<'PY'
 import json, re, subprocess, sys, unicodedata

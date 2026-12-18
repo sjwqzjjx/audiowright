@@ -14,7 +14,9 @@
 set -euo pipefail
 
 HF_HUB_CACHE="${HF_HUB_CACHE:-/Volumes/dataspace/huggingface/cache}"
-AW_MODEL_CACHES="${AW_MODEL_CACHES:-/Volumes/dataspace/huggingface/hub:$HF_HUB_CACHE}"
+# 项目 models/hub 放开发常用模型的本地副本（scripts/localize-models.sh 复制，不进 git），优先查找
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+AW_MODEL_CACHES="${AW_MODEL_CACHES:-$ROOT/models/hub:/Volumes/dataspace/huggingface/hub:$HF_HUB_CACHE}"
 export HF_HUB_CACHE
 
 repos_for() {
