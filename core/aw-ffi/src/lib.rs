@@ -8,6 +8,7 @@ mod audio_errors;
 mod engine;
 mod errors;
 mod events;
+mod export;
 mod import;
 mod project;
 mod render;
@@ -20,6 +21,7 @@ pub use audio_errors::AudioError;
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};
+pub use export::ExportSplit;
 pub use import::{
     ChapterKind, ImportNodeKind, ImportPreview, ImportProgressListener, ImportSession, PreviewNode,
     SourceFormat,
