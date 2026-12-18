@@ -36,3 +36,7 @@ spikes/XpcSpike/XpcSpike.xcodeproj/
 
 # 文档只放本地，不进仓库
 /docs/
+
+# Audiowright 工程（xcodegen 生成）与 xcodebuild 产物
+app/*.xcodeproj
+app/.build-xc
