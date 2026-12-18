@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Audiowright casting result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["segments", "characters"],
+  "properties": {
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "kind", "speaker", "emotion", "confidence"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "kind": { "enum": ["narration", "dialogue"] },
+          "speaker": { "type": ["string", "null"] },
+          "emotion": { "enum": ["neutral", "happy", "sad", "angry", "fear", "surprise", "tender", "serious"] },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "characters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "aliases", "gender", "age_hint"],
+        "properties": {
+          "name": { "type": "string" },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "gender": { "enum": ["male", "female", "unknown"] },
+          "age_hint": { "enum": ["child", "young", "adult", "elder", "unknown"] }
+        }
+      }
+    }
+  }
+}
