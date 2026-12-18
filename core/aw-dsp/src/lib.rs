@@ -5,7 +5,9 @@
 //!
 //! 全部流式：任何时刻内存里只有一句的样本和一个输出块，不随章长增长。
 
+mod limiter;
 mod loudness;
+mod master;
 mod pause;
 mod plan;
 mod render;
@@ -13,9 +15,13 @@ mod resample;
 mod source;
 mod trim;
 
+pub use limiter::{LIMITER_CEILING_DBFS, LIMITER_LOOKAHEAD_MS, Limiter};
 pub use loudness::{
     MIN_MEASURE_MS, SEGMENT_GAIN_LIMIT_DB, SEGMENT_TARGET_LUFS, measure_lufs, median_gain_db,
     segment_gain_db,
+};
+pub use master::{
+    CHAPTER_GAIN_LIMIT_DB, CHAPTER_TARGET_LUFS, MasteredStream, chapter_gain_db, master_chapter,
 };
 pub use pause::{PauseRules, SegmentKind};
 pub use plan::{
