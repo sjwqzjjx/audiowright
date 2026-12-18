@@ -37,6 +37,7 @@ pub struct EpubBuilder {
     language: String,
     files: Vec<(String, String)>,
     images: Vec<(String, Vec<u8>)>,
+    raw: Vec<(String, Vec<u8>)>,
     cover: Option<String>,
     nav: Option<Vec<Toc>>,
     ncx: Option<Vec<Toc>>,
@@ -70,6 +71,12 @@ impl EpubBuilder {
 
     pub fn image(mut self, name: &str, bytes: &[u8]) -> Self {
         self.images.push((name.to_string(), bytes.to_vec()));
+        self
+    }
+
+    /// 加一个不进 manifest 的原样条目（路径相对 zip 根，比如 `META-INF/encryption.xml`）。
+    pub fn raw(mut self, name: &str, bytes: &[u8]) -> Self {
+        self.raw.push((name.to_string(), bytes.to_vec()));
         self
     }
 
@@ -107,6 +114,9 @@ impl EpubBuilder {
         }
         for (name, bytes) in &self.images {
             put(&format!("OEBPS/{name}"), bytes);
+        }
+        for (name, bytes) in &self.raw {
+            put(name, bytes);
         }
         if let Some(nav) = &self.nav {
             let body = format!(

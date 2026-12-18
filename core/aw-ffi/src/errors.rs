@@ -10,6 +10,9 @@ pub enum ImportError {
     UnsupportedFormat { message: String },
     #[error("{message}")]
     Corrupt { message: String },
+    /// 书有 DRM 版权保护（商店买的加密 EPUB）。
+    #[error("{message}")]
+    Protected { message: String },
     #[error("{message}")]
     Encoding { message: String },
     #[error("{message}")]
@@ -27,6 +30,7 @@ impl From<aw_import::ImportError> for ImportError {
         match e {
             aw_import::ImportError::UnsupportedFormat => Self::UnsupportedFormat { message },
             aw_import::ImportError::Corrupt(_) => Self::Corrupt { message },
+            aw_import::ImportError::Protected => Self::Protected { message },
             aw_import::ImportError::Encoding(_) => Self::Encoding { message },
             aw_import::ImportError::Io(_) => Self::Io { message },
             aw_import::ImportError::Cancelled => Self::Cancelled { message },

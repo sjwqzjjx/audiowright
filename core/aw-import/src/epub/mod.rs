@@ -4,6 +4,7 @@
 //! EPUB 2 / 3 导入：zip + quick-xml 自己读，不用现成的 EPUB crate（设计 §4 方案 C）。
 
 mod assemble;
+mod drm;
 mod opf;
 mod path;
 mod toc;
@@ -41,6 +42,21 @@ impl Epub {
         Some(buf)
     }
 
+    fn has(&self, name: &str) -> bool {
+        self.zip.index_for_name(name).is_some()
+    }
+
+    /// 商店 DRM（Adobe ADEPT、Apple FairPlay 等）加密的书直接拒绝。
+    fn check_drm(&mut self) -> Result<(), ImportError> {
+        if drm::DRM_MARKERS.iter().any(|m| self.has(m)) {
+            return Err(ImportError::Protected);
+        }
+        match self.read_text(drm::ENCRYPTION_XML) {
+            Some(src) if drm::encryption_is_drm(&src) => Err(ImportError::Protected),
+            _ => Ok(()),
+        }
+    }
+
     fn read_text(&mut self, name: &str) -> Option<String> {
         self.read_bytes(name)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -59,6 +75,7 @@ pub fn read(path: &Path) -> Result<ImportedBook, ImportError> {
     let zip = ZipArchive::new(file)
         .map_err(|e| ImportError::Corrupt(format!("不是有效的 EPUB（zip）文件：{e}")))?;
     let mut epub = Epub { zip };
+    epub.check_drm()?;
     let container = epub
         .read_text("META-INF/container.xml")
         .ok_or_else(|| ImportError::Corrupt("缺少 META-INF/container.xml".into()))?;

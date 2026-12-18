@@ -10,6 +10,8 @@ pub enum ImportError {
     UnsupportedFormat,
     #[error("文件已损坏：{0}")]
     Corrupt(String),
+    #[error("这本书有 DRM 版权保护，无法导入（请使用没有加密的 EPUB）")]
+    Protected,
     #[error("无法识别文件编码：{0}")]
     Encoding(String),
     #[error("读取文件失败：{0}")]

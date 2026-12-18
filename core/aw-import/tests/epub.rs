@@ -344,3 +344,52 @@ fn volume_and_first_chapter_share_href() {
         );
     }
 }
+
+fn encryption_xml(algorithm: &str) -> Vec<u8> {
+    format!(
+        r#"<?xml version="1.0"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="{algorithm}"/><enc:CipherData><enc:CipherReference URI="OEBPS/c1.xhtml"/></enc:CipherData></enc:EncryptedData></encryption>"#
+    )
+    .into_bytes()
+}
+
+fn open_result(builder: &EpubBuilder) -> Result<ImportedBook, ImportError> {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let path = dir.path().join("book.epub");
+    builder.write(&path);
+    open_source(&path)
+}
+
+fn drm_book() -> EpubBuilder {
+    EpubBuilder::new("加密")
+        .file("c1.xhtml", "<p>正文。</p>")
+        .nav(vec![leaf("第一章", "c1.xhtml")])
+}
+
+#[test]
+fn drm_encrypted_epub_rejected() {
+    let aes = drm_book().raw(
+        "META-INF/encryption.xml",
+        &encryption_xml("http://www.w3.org/2001/04/xmlenc#aes128-cbc"),
+    );
+    let rights = drm_book().raw("META-INF/rights.xml", b"<rights/>");
+    let sinf = drm_book().raw("META-INF/sinf.xml", b"<fairplay/>");
+    for b in [aes, rights, sinf] {
+        match open_result(&b) {
+            Err(ImportError::Protected) => {}
+            other => panic!("应识别为 DRM：{:?}", other.map(|b| b.preview.title)),
+        }
+    }
+    assert!(ImportError::Protected.to_string().contains("DRM"));
+}
+
+#[test]
+fn font_obfuscation_is_not_drm() {
+    for alg in [
+        "http://www.idpf.org/2008/embedding",
+        "http://ns.adobe.com/pdf/enc#RC",
+    ] {
+        let b = drm_book().raw("META-INF/encryption.xml", &encryption_xml(alg));
+        let book = open_result(&b).expect("字体混淆不算 DRM");
+        assert_eq!(chapter_titles(&book), vec!["第一章"]);
+    }
+}
