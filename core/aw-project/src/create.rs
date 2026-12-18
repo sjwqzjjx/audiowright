@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 建项目：建目录和表、复制源文件、写封面，再逐章分句、规范化、插入。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aw_import::{ImportedBook, NodeKind, PreviewNode};
+use aw_text::{Lang, Lexicon, NORMALIZER_VERSION};
+use rusqlite::{Connection, Transaction, params};
+
+use crate::schema::{DB_FILE, configure, create_schema};
+use crate::segments::{self, NewSegment};
+use crate::{ChapterKind, CreateOptions, Progress, ProjectError, ProjectSummary, SegmentStatus};
+
+const SOURCE_DIR: &str = "source";
+const COVER_FILE: &str = "cover.jpg";
+const VOLUME_COVER_DIR: &str = "volume-covers";
+/// M1 所有句子的说话人。
+pub const NARRATOR: &str = "旁白";
+
+/// 失败或取消时删掉整个半成品目录。
+struct Cleanup {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            // 尽力清理；清理失败不能掩盖原来的错误
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// 由导入结果建 `.awproj` 项目包。目标已存在时报错，不覆盖。
+pub fn create_project(
+    book: &ImportedBook,
+    dest: &Path,
+    options: &CreateOptions,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<ProjectSummary, ProjectError> {
+    if dest.symlink_metadata().is_ok() {
+        return Err(ProjectError::AlreadyExists);
+    }
+    std::fs::create_dir(dest).map_err(create_dir_error)?;
+    let mut guard = Cleanup {
+        path: dest.to_path_buf(),
+        armed: true,
+    };
+    let summary = build(book, dest, options, progress, cancel)?;
+    guard.armed = false;
+    Ok(summary)
+}
+
+fn create_dir_error(e: std::io::Error) -> ProjectError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => ProjectError::Io("目标所在的文件夹不存在".into()),
+        _ => e.into(),
+    }
+}
+
+fn build(
+    book: &ImportedBook,
+    dest: &Path,
+    options: &CreateOptions,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<ProjectSummary, ProjectError> {
+    let p = &book.preview;
+    let language = options.language.unwrap_or(p.language);
+    let source_rel = copy_source(&p.source_path, dest)?;
+    let cover_rel = write_file(dest, COVER_FILE, p.cover.as_deref())?;
+    let mut conn = Connection::open(dest.join(DB_FILE))?;
+    configure(&conn)?;
+    create_schema(&conn)?;
+    let now = now_secs();
+    conn.execute(
+        "INSERT INTO book (title, author, language, structure, cover_path, source_path, \
+         normalizer_version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            p.title,
+            p.author,
+            language.as_code(),
+            options.structure.as_str(),
+            cover_rel,
+            source_rel,
+            NORMALIZER_VERSION,
+            now
+        ],
+    )?;
+    let book_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO character (book_id, name) VALUES (?1, ?2)",
+        params![book_id, NARRATOR],
+    )?;
+    let narrator = conn.last_insert_rowid();
+    let volumes = insert_volumes(&conn, dest, book_id, &p.nodes)?;
+    let ctx = ChapterCtx {
+        book,
+        book_id,
+        narrator,
+        language,
+        lexicon: Lexicon::empty(),
+    };
+    let (segment_count, char_count) = insert_chapters(&mut conn, &ctx, &volumes, progress, cancel)?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(ProjectSummary {
+        path: dest.to_path_buf(),
+        title: p.title.clone(),
+        author: p.author.clone(),
+        language,
+        structure: options.structure,
+        volume_count: u32::try_from(volumes.len()).unwrap_or(u32::MAX),
+        chapter_count: u32::try_from(p.chapters().count()).unwrap_or(u32::MAX),
+        segment_count,
+        char_count,
+    })
+}
+
+fn copy_source(source: &Path, dest: &Path) -> Result<String, ProjectError> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| ProjectError::Invalid("源文件路径没有文件名".into()))?;
+    std::fs::create_dir(dest.join(SOURCE_DIR))?;
+    std::fs::copy(source, dest.join(SOURCE_DIR).join(name))?;
+    Ok(format!("{SOURCE_DIR}/{}", name.to_string_lossy()))
+}
+
+/// 有内容才写文件，返回相对项目包的路径。
+fn write_file(
+    dest: &Path,
+    rel: &str,
+    bytes: Option<&[u8]>,
+) -> Result<Option<String>, ProjectError> {
+    let Some(bytes) = bytes else { return Ok(None) };
+    let path = dest.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, bytes)?;
+    Ok(Some(rel.to_string()))
+}
+
+/// 插入卷，返回“预览节点 id → 卷行 id”。
+fn insert_volumes(
+    conn: &Connection,
+    dest: &Path,
+    book_id: i64,
+    nodes: &[PreviewNode],
+) -> Result<Vec<(u32, i64)>, ProjectError> {
+    let mut out = Vec::new();
+    for (idx, v) in nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Volume)
+        .enumerate()
+    {
+        let rel = format!("{VOLUME_COVER_DIR}/{idx}.jpg");
+        let cover = write_file(dest, &rel, v.cover.as_deref())?;
+        conn.execute(
+            "INSERT INTO volume (book_id, idx, title, cover_path) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                book_id,
+                i64::try_from(idx).unwrap_or(i64::MAX),
+                v.title,
+                cover
+            ],
+        )?;
+        out.push((v.id, conn.last_insert_rowid()));
+    }
+    Ok(out)
+}
+
+struct ChapterCtx<'a> {
+    book: &'a ImportedBook,
+    book_id: i64,
+    narrator: i64,
+    language: Lang,
+    lexicon: Lexicon,
+}
+
+/// 逐章处理：读段落 → 分句 → 规范化 → 一个事务插入。每章之间检查取消并回报进度。
+fn insert_chapters(
+    conn: &mut Connection,
+    ctx: &ChapterCtx<'_>,
+    volumes: &[(u32, i64)],
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<(u32, u64), ProjectError> {
+    let chapters: Vec<&PreviewNode> = ctx.book.preview.chapters().collect();
+    let total = u32::try_from(chapters.len()).unwrap_or(u32::MAX);
+    let (mut segment_count, mut chars) = (0u32, 0u64);
+    for (idx, node) in chapters.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ProjectError::Cancelled);
+        }
+        let volume_id = node
+            .parent
+            .and_then(|p| volumes.iter().find(|v| v.0 == p))
+            .map(|v| v.1);
+        let segs = chapter_segments(ctx, node);
+        let tx = conn.transaction()?;
+        insert_chapter(&tx, ctx, node, idx, volume_id, &segs)?;
+        tx.commit()?;
+        segment_count = segment_count.saturating_add(u32::try_from(segs.len()).unwrap_or(u32::MAX));
+        chars += u64::from(node.char_count);
+        let done = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        progress(Progress {
+            done_chapters: done,
+            total_chapters: total,
+            chars,
+        });
+    }
+    Ok((segment_count, chars))
+}
+
+fn chapter_segments(ctx: &ChapterCtx<'_>, node: &PreviewNode) -> Vec<NewSegment> {
+    let mut segs = vec![segments::heading(&node.title, ctx.language, &ctx.lexicon)];
+    for (i, para) in ctx.book.chapter_paragraphs(node).iter().enumerate() {
+        let para_idx = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        segs.extend(segments::paragraph(
+            para,
+            para_idx,
+            ctx.language,
+            &ctx.lexicon,
+        ));
+    }
+    segs
+}
+
+fn insert_chapter(
+    tx: &Transaction<'_>,
+    ctx: &ChapterCtx<'_>,
+    node: &PreviewNode,
+    idx: usize,
+    volume_id: Option<i64>,
+    segs: &[NewSegment],
+) -> Result<(), ProjectError> {
+    tx.execute(
+        "INSERT INTO chapter (book_id, volume_id, idx, title, kind, narrate, source_ref, \
+         char_count, est_duration_ms, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            ctx.book_id,
+            volume_id,
+            i64::try_from(idx).unwrap_or(i64::MAX),
+            node.title,
+            ChapterKind::from(node.chapter_kind).as_str(),
+            node.narrate,
+            node.source_ref,
+            node.char_count,
+            i64::try_from(node.est_duration_ms).unwrap_or(i64::MAX),
+            SegmentStatus::Pending.as_str()
+        ],
+    )?;
+    let chapter_id = tx.last_insert_rowid();
+    insert_segments(tx, chapter_id, 0, ctx.narrator, segs)
+}
+
+/// 从 `first_idx` 起连续编号插入句子。
+pub fn insert_segments(
+    tx: &Transaction<'_>,
+    chapter_id: i64,
+    first_idx: u32,
+    narrator: i64,
+    segs: &[NewSegment],
+) -> Result<(), ProjectError> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO segment (chapter_id, idx, para_idx, kind, text_raw, text_spoken, lang, \
+         character_id, pause_ms, status, normalizer_version) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    for (i, s) in segs.iter().enumerate() {
+        let idx = first_idx.saturating_add(u32::try_from(i).unwrap_or(u32::MAX));
+        stmt.execute(params![
+            chapter_id,
+            idx,
+            s.para_idx,
+            s.kind.as_str(),
+            s.text_raw,
+            s.text_spoken,
+            s.lang.as_code(),
+            narrator,
+            s.pause_ms,
+            SegmentStatus::Pending.as_str(),
+            NORMALIZER_VERSION
+        ])?;
+    }
+    Ok(())
+}

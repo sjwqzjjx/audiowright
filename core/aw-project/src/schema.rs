@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! project.sqlite 表结构（设计 §5.4，M1 子集；以后加列走迁移）。
+
+use rusqlite::Connection;
+
+use crate::ProjectError;
+
+/// 当前表结构版本。
+pub const SCHEMA_VERSION: u32 = 1;
+
+pub const DB_FILE: &str = "project.sqlite";
+
+const SCHEMA: &str = "
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE book (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT,
+    language TEXT NOT NULL,
+    structure TEXT NOT NULL,
+    cover_path TEXT,
+    source_path TEXT NOT NULL,
+    normalizer_version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    settings_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE volume (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    idx INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    cover_path TEXT
+);
+CREATE TABLE chapter (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    volume_id INTEGER REFERENCES volume(id),
+    idx INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    narrate INTEGER NOT NULL,
+    source_ref TEXT,
+    char_count INTEGER NOT NULL,
+    est_duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL
+);
+CREATE TABLE character (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    name TEXT NOT NULL,
+    voice_id TEXT,
+    line_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE segment (
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL REFERENCES chapter(id),
+    idx INTEGER NOT NULL,
+    para_idx INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text_raw TEXT NOT NULL,
+    text_spoken TEXT NOT NULL,
+    spoken_override INTEGER NOT NULL DEFAULT 0,
+    lang TEXT NOT NULL,
+    character_id INTEGER REFERENCES character(id),
+    pause_ms INTEGER,
+    render_key TEXT,
+    status TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    normalizer_version INTEGER NOT NULL
+);
+CREATE TABLE lexicon (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    term TEXT NOT NULL,
+    reading TEXT NOT NULL,
+    UNIQUE (book_id, term)
+);
+CREATE INDEX segment_chapter_idx ON segment (chapter_id, idx);
+CREATE INDEX chapter_book_idx ON chapter (book_id, idx);
+";
+
+/// 打开连接后的通用设置：WAL、synchronous=NORMAL、外键。
+pub fn configure(conn: &Connection) -> Result<(), ProjectError> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
+pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
+    conn.execute_batch(SCHEMA)?;
+    conn.execute(
+        "INSERT INTO schema_version (version) VALUES (?1)",
+        [SCHEMA_VERSION],
+    )?;
+    Ok(())
+}
