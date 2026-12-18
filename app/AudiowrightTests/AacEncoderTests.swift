@@ -29,7 +29,7 @@ final class AacEncoderTests: XCTestCase {
     }
 
     func testEncodesThreeSecondSineToExpectedFrames() throws {
-        let (_, frames) = try Self.encodeThreeSeconds()
+        let (encoder, frames) = try Self.encodeThreeSeconds()
         // 72000 个样本 = 70.3 帧；AAC 编码器还有 2112 个样本的前导（priming），
         // 所以 ceil((72000 + 2112) / 1024) = 73 帧左右
         XCTAssertTrue((71...74).contains(frames.count), "帧数 \(frames.count)")
@@ -37,7 +37,7 @@ final class AacEncoderTests: XCTestCase {
             XCTAssertFalse(frame.isEmpty)
             XCTAssertLessThan(frame.count, 2048)
         }
-        Self.dumpIfRequested(frames)
+        Self.dumpIfRequested(frames, encoder: encoder)
     }
 
     /// 纯正弦很好压，看不出码率；用伪随机噪声检查 64 kbps 确实生效（3 s ≈ 24 KB）。
@@ -94,13 +94,63 @@ final class AacEncoderTests: XCTestCase {
         XCTAssertGreaterThan(rms, 0.15, "RMS \(rms)")
     }
 
+    /// 前导样本数从 kAudioConverterPrimeInfo 读出（AudioToolbox 的 AAC-LC 是 2112）。
+    func testExposesPrimingSamples() throws {
+        let encoder = try AacEncoder(sampleRate: Self.sampleRate, bitrateKbps: 64)
+        XCTAssertEqual(encoder.primingSamples, 2112)
+    }
+
+    /// 累计喂进去的 PCM 帧数（每声道），就是 M4B 里的有效样本数。
+    func testCountsInputFrames() throws {
+        let (encoder, frames) = try Self.encodeThreeSeconds()
+        XCTAssertEqual(encoder.inputFrameCount, 72_000)
+        // 帧数要装得下 前导 + 有效样本
+        XCTAssertGreaterThanOrEqual(frames.count * AacEncoder.samplesPerFrame,
+                                    encoder.primingSamples + encoder.inputFrameCount)
+    }
+
+    /// 跳过前导后，解码结果和原正弦逐样本对齐（相关系数 > 0.99）：
+    /// 分块喂入丢块、接缝错位或前导数不对都会让相关性掉下去。
+    func testDecodedSignalAlignsAfterSkippingPriming() throws {
+        let (encoder, frames) = try Self.encodeThreeSeconds()
+        let decoded = try AacDecoderForTests.decode(frames: frames, sampleRate: Self.sampleRate,
+                                                    cookieASC: encoder.audioSpecificConfig)
+        let original = Self.sine(seconds: 3)
+        XCTAssertGreaterThanOrEqual(decoded.count, encoder.primingSamples + original.count)
+        let aligned = Array(decoded[encoder.primingSamples..<(encoder.primingSamples + original.count)])
+        // 逐 0.25 s 一段算相关，任何一段错位都能发现
+        let block = Int(Self.sampleRate / 4)
+        for start in stride(from: 0, to: original.count, by: block) {
+            let end = min(start + block, original.count)
+            let r = Self.correlation(Array(original[start..<end]), Array(aligned[start..<end]))
+            XCTAssertGreaterThan(r, 0.99, "第 \(start / block) 段相关系数 \(r)")
+        }
+    }
+
+    private static func correlation(_ a: [Float], _ b: [Float]) -> Double {
+        let n = Double(a.count)
+        let ma = a.reduce(0) { $0 + Double($1) } / n
+        let mb = b.reduce(0) { $0 + Double($1) } / n
+        var sab = 0.0, saa = 0.0, sbb = 0.0
+        for (x, y) in zip(a, b) {
+            let dx = Double(x) - ma, dy = Double(y) - mb
+            sab += dx * dy
+            saa += dx * dx
+            sbb += dy * dy
+        }
+        return sab / max(sqrt(saa * sbb), .leastNonzeroMagnitude)
+    }
+
     /// 设了 AW_AAC_DUMP_DIR 时把帧写出去，供 `m4b_from_frames` + `scripts/check-m4b.sh` 做端到端检查。
-    private static func dumpIfRequested(_ frames: [Data]) {
+    /// 另写 sine.gapless：“前导样本数 有效样本数”，供 M4B 写 elst / iTunSMPB。
+    private static func dumpIfRequested(_ frames: [Data], encoder: AacEncoder) {
         guard let dir = ProcessInfo.processInfo.environment["AW_AAC_DUMP_DIR"] else { return }
         let base = URL(fileURLWithPath: dir)
         try? frames.reduce(Data(), +).write(to: base.appendingPathComponent("sine.aac"))
         try? frames.map { String($0.count) }.joined(separator: "\n")
             .write(to: base.appendingPathComponent("sine.sizes"), atomically: true, encoding: .utf8)
+        try? "\(encoder.primingSamples) \(encoder.inputFrameCount)\n"
+            .write(to: base.appendingPathComponent("sine.gapless"), atomically: true, encoding: .utf8)
     }
 }
 

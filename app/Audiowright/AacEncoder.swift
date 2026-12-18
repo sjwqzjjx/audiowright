@@ -14,7 +14,10 @@ enum AacEncoderError: Error, Equatable {
 /// f32 PCM（交错）→ AAC-LC 原始帧（无 ADTS 头，每帧 1024 个采样），用 AudioToolbox 的 AudioConverter。
 ///
 /// 增量使用：`encode` 可以多次调用，返回已经产出的帧（可能为空）；`finish` 冲出剩余帧。
-/// 编码器自带 2112 个样本的前导（priming），所以帧数比 `ceil(样本数 / 1024)` 多两三帧。
+/// 编码器自带前导（priming，AudioToolbox 的 AAC-LC 是 2112 个样本），所以帧数比
+/// `ceil(样本数 / 1024)` 多两三帧。前导数从 `kAudioConverterPrimeInfo` 读出（`primingSamples`），
+/// 喂进去的 PCM 帧数累计在 `inputFrameCount`；两者交给 M4bWriter 写 `elst` / `iTunSMPB`，
+/// 播放器据此跳过前导、去掉尾部补齐，展示时间轴就是 PCM 时间轴。
 /// 不是线程安全的：一个实例只在一个任务里用。
 final class AacEncoder {
     static let samplesPerFrame = 1024
@@ -31,6 +34,10 @@ final class AacEncoder {
     let channels: Int
     /// 2 字节的 AudioSpecificConfig，交给 M4bWriter 写进 esds。
     let audioSpecificConfig: Data
+    /// 编码器在输出开头插入的前导样本数（每声道）。
+    let primingSamples: Int
+    /// 已经喂进来的 PCM 帧数（每声道），也就是解码后去掉前导和尾部补齐的有效样本数。
+    private(set) var inputFrameCount = 0
 
     private let converter: AudioConverterRef
     private let maxPacketSize: Int
@@ -67,6 +74,7 @@ final class AacEncoder {
             try Self.setBitrate(created, kbps: bitrateKbps)
             maxPacketSize = try Self.maximumPacketSize(created)
             audioSpecificConfig = try Self.readAudioSpecificConfig(created)
+            primingSamples = try Self.leadingFrames(created)
         } catch {
             AudioConverterDispose(created)
             throw error
@@ -83,6 +91,7 @@ final class AacEncoder {
     func encode(_ pcm: [Float]) throws -> [Data] {
         guard !isFinished else { throw AacEncoderError.finished }
         pending.append(contentsOf: pcm)
+        inputFrameCount += pcm.count / channels
         let frames = try drain()
         compactPending()
         return frames
@@ -181,6 +190,14 @@ final class AacEncoder {
             converter, kAudioConverterPropertyMaximumOutputPacketSize, &propertySize, &size)
         guard status == noErr, size > 0 else { throw AacEncoderError.converter(status) }
         return Int(size)
+    }
+
+    private static func leadingFrames(_ converter: AudioConverterRef) throws -> Int {
+        var info = AudioConverterPrimeInfo()
+        var size = UInt32(MemoryLayout<AudioConverterPrimeInfo>.size)
+        let status = AudioConverterGetProperty(converter, kAudioConverterPrimeInfo, &size, &info)
+        guard status == noErr else { throw AacEncoderError.converter(status) }
+        return Int(info.leadingFrames)
     }
 
     private static func readAudioSpecificConfig(_ converter: AudioConverterRef) throws -> Data {
