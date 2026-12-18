@@ -6,6 +6,7 @@
 mod build;
 mod classify;
 mod encoding;
+mod epub;
 mod error;
 mod headings;
 mod model;
@@ -30,6 +31,7 @@ pub fn open_source(path: &Path) -> Result<ImportedBook, ImportError> {
     match ext.as_str() {
         "txt" | "text" => txt::read(path, SourceFormat::Txt),
         "md" | "markdown" => txt::read(path, SourceFormat::Markdown),
+        "epub" => epub::read(path),
         _ => Err(ImportError::UnsupportedFormat),
     }
 }
