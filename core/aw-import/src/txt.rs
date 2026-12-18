@@ -119,8 +119,14 @@ fn uses_paragraph_markers(text: &str) -> bool {
 }
 
 fn join_line(p: &mut String, next: &str, lang: Lang) {
-    let ascii_edge = p.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric())
-        && next.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '(');
+    let ascii_edge = p
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && next
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '(');
     if lang == Lang::En || ascii_edge {
         p.push(' ');
     }
