@@ -103,6 +103,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-text"
+version = "0.1.0"
+
+[[package]]
 name = "basic-toml"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
