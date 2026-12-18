@@ -16,9 +16,11 @@ final class FakeTtsEngine: TtsEngine, @unchecked Sendable {
     private var _peak = 0
     private var _calls = 0
     private var _engineSeconds: Double = 0
+    private var _received: [TtsRequest] = []
 
     var peak: Int { lock.withLock { _peak } }
     var calls: Int { lock.withLock { _calls } }
+    var received: [TtsRequest] { lock.withLock { _received } }
     var engineSeconds: Double { lock.withLock { _engineSeconds } }
 
     let delay: Duration
@@ -46,6 +48,7 @@ final class FakeTtsEngine: TtsEngine, @unchecked Sendable {
         let start = ContinuousClock.now
         let call = lock.withLock {
             _calls += 1
+            _received.append(req)
             inFlight += 1
             _peak = max(_peak, inFlight)
             return _calls
@@ -63,7 +66,7 @@ final class FakeTtsEngine: TtsEngine, @unchecked Sendable {
         let samples = [Float](repeating: 0.25, count: n)
         let elapsed = ContinuousClock.now - start
         lock.withLock { _engineSeconds += Double(elapsed.components.attoseconds) / 1e18 + Double(elapsed.components.seconds) }
-        return TtsAudio(sampleRate: 24_000, floatSamples: samples)
+        return TtsAudio(sampleRate: 24_000, modelId: "fake-model", floatSamples: samples)
     }
 }
 
@@ -80,4 +83,11 @@ final class RecordingListener: CoreEventListener, @unchecked Sendable {
 
 func sentences(_ n: Int) -> [String] {
     (0..<n).map { "第\($0)句话" }
+}
+
+/// 文本转 RenderItem：声音固定 qwen3:vivian、语言 chinese，seed 用序号。
+func items(_ texts: [String]) -> [RenderItem] {
+    texts.enumerated().map {
+        RenderItem(text: $1, voiceId: "qwen3:vivian", language: "chinese", seed: UInt64($0))
+    }
 }

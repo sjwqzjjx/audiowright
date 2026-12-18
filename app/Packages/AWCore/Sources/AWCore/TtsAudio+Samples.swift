@@ -7,9 +7,9 @@ import Foundation
 extension TtsAudio {
     private static let bytesPerSample = MemoryLayout<Float>.size
 
-    public init(sampleRate: UInt32, floatSamples: [Float]) {
+    public init(sampleRate: UInt32, modelId: String, floatSamples: [Float]) {
         let bytes = floatSamples.withUnsafeBufferPointer { Data(buffer: $0) }
-        self.init(sampleRate: sampleRate, pcmF32le: bytes)
+        self.init(sampleRate: sampleRate, modelId: modelId, pcmF32le: bytes)
     }
 
     /// 完整采样的个数；末尾不足 4 字节的部分忽略。

@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aw_ffi::{
-    CancelToken, CoreEvent, CoreEventListener, EngineError, RenderError, RenderResult, TtsAudio,
-    TtsEngine, TtsRequest, render_batch,
+    CancelToken, CoreEvent, CoreEventListener, EngineError, RenderError, RenderItem, RenderResult,
+    TtsAudio, TtsEngine, TtsRequest, render_batch,
 };
 use futures::executor::block_on;
 
@@ -21,12 +21,14 @@ struct FakeEngine {
     peak: AtomicU32,
     calls: AtomicU32,
     finished: Mutex<Vec<String>>,
+    received: Mutex<Vec<TtsRequest>>,
 }
 
 #[async_trait::async_trait]
 impl TtsEngine for FakeEngine {
     async fn synthesize(&self, req: TtsRequest) -> Result<TtsAudio, EngineError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.received.lock().unwrap().push(req.clone());
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(now, Ordering::SeqCst);
         // 让出执行权，给其他任务并发的机会
@@ -44,7 +46,7 @@ impl TtsEngine for FakeEngine {
         }
         let n = req.text.chars().count() * SAMPLES_PER_CHAR;
         let samples: Vec<f32> = (0..n).map(|i| (i as f32 * 0.05).sin()).collect();
-        Ok(TtsAudio::from_samples(24_000, &samples))
+        Ok(TtsAudio::from_samples(24_000, "fake-model", &samples))
     }
 }
 
@@ -85,14 +87,29 @@ impl RecordingListener {
     }
 }
 
-fn texts(n: usize) -> Vec<String> {
-    (0..n).map(|i| format!("第{i}句话")).collect()
+fn items(texts: &[&str]) -> Vec<RenderItem> {
+    texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| RenderItem {
+            text: (*t).to_string(),
+            voice_id: "qwen3:vivian".into(),
+            language: "chinese".into(),
+            seed: i as u64,
+        })
+        .collect()
+}
+
+fn texts(n: usize) -> Vec<RenderItem> {
+    let owned: Vec<String> = (0..n).map(|i| format!("第{i}句话")).collect();
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    items(&refs)
 }
 
 fn run(
     engine: Arc<FakeEngine>,
     listener: Arc<RecordingListener>,
-    texts: Vec<String>,
+    texts: Vec<RenderItem>,
     concurrency: u32,
 ) -> Vec<aw_ffi::RenderResult> {
     block_on(render_batch(
@@ -118,7 +135,7 @@ fn results_keep_input_order() {
 #[test]
 fn results_keep_input_order_when_completion_is_out_of_order() {
     let engine = Arc::new(FakeEngine::default());
-    let t = vec!["SLOW 0".into(), "fast 1".into(), "fast 2".into()];
+    let t = items(&["SLOW 0", "fast 1", "fast 2"]);
     let results = run(engine.clone(), Default::default(), t, 3);
     let finished = engine.finished.lock().unwrap().clone();
     assert_eq!(
@@ -142,7 +159,7 @@ fn concurrency_is_respected() {
 #[test]
 fn one_failure_does_not_stop_batch() {
     let mut t = texts(5);
-    t[2] = "FAIL here".into();
+    t[2].text = "FAIL here".into();
     let results = run(Default::default(), Default::default(), t, 2);
     assert!(results[2].audio.is_none());
     match &results[2].error {
@@ -158,7 +175,7 @@ fn one_failure_does_not_stop_batch() {
 #[test]
 fn engine_cancelled_maps_to_cancelled() {
     let mut t = texts(3);
-    t[1] = "CANCEL me".into();
+    t[1].text = "CANCEL me".into();
     let listener = Arc::new(RecordingListener::default());
     let results = run(Default::default(), listener.clone(), t, 1);
     assert_eq!(results[1].error, Some(RenderError::Cancelled));
@@ -171,7 +188,7 @@ fn engine_cancelled_maps_to_cancelled() {
 #[test]
 fn listener_gets_one_event_per_text() {
     let mut t = texts(5);
-    t[2] = "FAIL here".into();
+    t[2].text = "FAIL here".into();
     let listener = Arc::new(RecordingListener::default());
     run(Default::default(), listener.clone(), t, 2);
     assert_eq!(
@@ -192,7 +209,7 @@ fn segment_done_reports_duration() {
     run(
         Default::default(),
         listener.clone(),
-        vec!["一二三四五六七八九十".into()],
+        items(&["一二三四五六七八九十"]),
         1,
     );
     let events = listener.events.lock().unwrap();
@@ -279,8 +296,43 @@ fn cancel_from_listener_mid_batch() {
 
 #[test]
 fn tts_audio_debug_does_not_dump_samples() {
-    let audio = TtsAudio::from_samples(24_000, &vec![0.5; 10_000]);
+    let audio = TtsAudio::from_samples(24_000, "fake-model", &vec![0.5; 10_000]);
     let text = format!("{audio:?}");
     assert!(text.len() < 120, "Debug 输出太长：{} 字节", text.len());
     assert!(text.contains("40000"), "应该包含字节数：{text}");
+}
+
+#[test]
+fn render_batch_passes_each_item_through() {
+    let engine = Arc::new(FakeEngine::default());
+    let batch = vec![
+        RenderItem {
+            text: "甲".into(),
+            voice_id: "qwen3:vivian".into(),
+            language: "chinese".into(),
+            seed: 11,
+        },
+        RenderItem {
+            text: "乙".into(),
+            voice_id: "qwen3:ryan".into(),
+            language: "english".into(),
+            seed: 22,
+        },
+        RenderItem {
+            text: "丙".into(),
+            voice_id: "qwen3:serena".into(),
+            language: "japanese".into(),
+            seed: 33,
+        },
+    ];
+    // 并发 1，引擎收到的顺序与 index 一致
+    run(engine.clone(), Default::default(), batch.clone(), 1);
+    let received = engine.received.lock().unwrap().clone();
+    assert_eq!(received.len(), 3);
+    for (item, req) in batch.iter().zip(received.iter()) {
+        assert_eq!(req.text, item.text);
+        assert_eq!(req.voice_id, item.voice_id);
+        assert_eq!(req.language, item.language);
+        assert_eq!(req.seed, item.seed);
+    }
 }

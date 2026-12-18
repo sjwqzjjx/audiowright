@@ -9,7 +9,7 @@ final class RenderBatchTests: XCTestCase {
         let engine = FakeTtsEngine()
         let texts = sentences(5)
         let results = await renderBatch(
-            engine: engine, listener: RecordingListener(), texts: texts, concurrency: 3, cancel: CancelToken())
+            engine: engine, listener: RecordingListener(), items: items(texts), concurrency: 3, cancel: CancelToken())
         XCTAssertEqual(results.map(\.index), [0, 1, 2, 3, 4])
         for (i, r) in results.enumerated() {
             XCTAssertEqual(r.audio?.sampleCount, texts[i].count * FakeTtsEngine.samplesPerChar)
@@ -19,7 +19,7 @@ final class RenderBatchTests: XCTestCase {
     func testConcurrencyFromSwiftSide() async {
         let engine = FakeTtsEngine()
         _ = await renderBatch(
-            engine: engine, listener: RecordingListener(), texts: sentences(10), concurrency: 3, cancel: CancelToken())
+            engine: engine, listener: RecordingListener(), items: items(sentences(10)), concurrency: 3, cancel: CancelToken())
         XCTAssertLessThanOrEqual(engine.peak, 3)
         XCTAssertGreaterThanOrEqual(engine.peak, 2, "没有真正并发")
     }
@@ -29,7 +29,7 @@ final class RenderBatchTests: XCTestCase {
         texts[2] = "这一句会失败"
         let engine = FakeTtsEngine(failingTexts: [texts[2]])
         let results = await renderBatch(
-            engine: engine, listener: RecordingListener(), texts: texts, concurrency: 2, cancel: CancelToken())
+            engine: engine, listener: RecordingListener(), items: items(texts), concurrency: 2, cancel: CancelToken())
         XCTAssertNil(results[2].audio)
         XCTAssertEqual(results[2].error, .failed(message: "boom"))
         XCTAssertEqual(results.filter { $0.audio != nil }.count, 4)
@@ -41,7 +41,7 @@ final class RenderBatchTests: XCTestCase {
         texts[1] = "抛出别的错误"
         let engine = FakeTtsEngine(unrelatedErrorTexts: [texts[1]])
         let results = await renderBatch(
-            engine: engine, listener: RecordingListener(), texts: texts, concurrency: 1, cancel: CancelToken())
+            engine: engine, listener: RecordingListener(), items: items(texts), concurrency: 1, cancel: CancelToken())
         guard case .failed = results[1].error else {
             return XCTFail("预期 failed，实际 \(String(describing: results[1].error))")
         }
@@ -49,10 +49,24 @@ final class RenderBatchTests: XCTestCase {
         XCTAssertNotNil(results[2].audio)
     }
 
+    func testItemFieldsReachSwiftEngine() async {
+        let engine = FakeTtsEngine()
+        let batch = [
+            RenderItem(text: "甲", voiceId: "qwen3:vivian", language: "chinese", seed: 11),
+            RenderItem(text: "乙", voiceId: "qwen3:ryan", language: "english", seed: 22),
+        ]
+        _ = await renderBatch(
+            engine: engine, listener: RecordingListener(), items: batch, concurrency: 1, cancel: CancelToken())
+        let got = engine.received
+        XCTAssertEqual(got.map(\.language), ["chinese", "english"])
+        XCTAssertEqual(got.map(\.seed), [11, 22])
+        XCTAssertEqual(got.map(\.voiceId), ["qwen3:vivian", "qwen3:ryan"])
+    }
+
     func testListenerEvents() async {
         let listener = RecordingListener()
         _ = await renderBatch(
-            engine: FakeTtsEngine(), listener: listener, texts: sentences(5), concurrency: 2, cancel: CancelToken())
+            engine: FakeTtsEngine(), listener: listener, items: items(sentences(5)), concurrency: 2, cancel: CancelToken())
         let done = listener.events.filter { if case .segmentDone = $0 { true } else { false } }
         XCTAssertEqual(done.count, 5)
     }
@@ -66,7 +80,7 @@ final class RenderBatchTests: XCTestCase {
             let engine = FakeTtsEngine(delay: .zero, fixedSampleCount: 60 * 24_000)
             let start = ContinuousClock.now
             let results = await renderBatch(
-                engine: engine, listener: RecordingListener(), texts: ["一"], concurrency: 1, cancel: CancelToken())
+                engine: engine, listener: RecordingListener(), items: items(["一"]), concurrency: 1, cancel: CancelToken())
             let total = ContinuousClock.now - start
             XCTAssertEqual(results[0].audio?.sampleCount, 60 * 24_000)
             let totalSeconds = Double(total.components.seconds) + Double(total.components.attoseconds) / 1e18
@@ -88,7 +102,7 @@ final class RenderBatchTests: XCTestCase {
         let listener = RecordingListener()
         let task = Task {
             await withTaskCancellationHandler {
-                await renderBatch(engine: engine, listener: listener, texts: sentences(20), concurrency: 1, cancel: token)
+                await renderBatch(engine: engine, listener: listener, items: items(sentences(20)), concurrency: 1, cancel: token)
             } onCancel: {
                 token.cancel()
             }

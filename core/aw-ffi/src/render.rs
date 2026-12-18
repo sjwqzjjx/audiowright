@@ -61,27 +61,37 @@ impl CancelToken {
     }
 }
 
-/// 按 `concurrency`（0 视为 1）并发合成 `texts`，结果按输入顺序返回。
+/// 一句待合成的文本及其声音、语言、seed。
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RenderItem {
+    pub text: String,
+    pub voice_id: String,
+    pub language: String,
+    pub seed: u64,
+}
+
+/// 按 `concurrency`（0 视为 1）并发合成 `items`，结果按输入顺序返回。
 /// 单句失败不影响其他句；每句结束时向 `listener` 推送一个事件。
 /// 取消后尚未开始的句子不再调用引擎，结果是 `RenderError::Cancelled` 并推送 `SegmentCancelled`；
-/// 已经在合成的句子会跑完并照常推送 `SegmentDone`（引擎级的中断留到 M1 设计）。
+/// 已经在合成的句子会跑完并照常推送 `SegmentDone`。
+/// 并发数由调用方取服务的通道数；取消在句与句之间生效（设计文档 §5.9）。
 #[uniffi::export]
 pub async fn render_batch(
     engine: Arc<dyn TtsEngine>,
     listener: Arc<dyn CoreEventListener>,
-    texts: Vec<String>,
+    items: Vec<RenderItem>,
     concurrency: u32,
     cancel: Arc<CancelToken>,
 ) -> Vec<RenderResult> {
     let limit = usize::try_from(concurrency.max(1)).unwrap_or(1);
-    let mut results: Vec<RenderResult> = futures::stream::iter(texts.into_iter().enumerate())
-        .map(|(i, text)| {
+    let mut results: Vec<RenderResult> = futures::stream::iter(items.into_iter().enumerate())
+        .map(|(i, item)| {
             let engine = Arc::clone(&engine);
             let listener = Arc::clone(&listener);
             let cancel = Arc::clone(&cancel);
             async move {
                 let index = u32::try_from(i).unwrap_or(u32::MAX);
-                render_one(engine.as_ref(), listener.as_ref(), &cancel, index, text).await
+                render_one(engine.as_ref(), listener.as_ref(), &cancel, index, item).await
             }
         })
         .buffer_unordered(limit)
@@ -96,15 +106,16 @@ async fn render_one(
     listener: &dyn CoreEventListener,
     cancel: &CancelToken,
     index: u32,
-    text: String,
+    item: RenderItem,
 ) -> RenderResult {
     if cancel.is_cancelled() {
         return finish(listener, index, Err(RenderError::Cancelled));
     }
     let req = TtsRequest {
-        text,
-        voice_id: String::new(),
-        seed: 0,
+        text: item.text,
+        voice_id: item.voice_id,
+        language: item.language,
+        seed: item.seed,
     };
     let outcome = engine.synthesize(req).await.map_err(RenderError::from);
     finish(listener, index, outcome)
