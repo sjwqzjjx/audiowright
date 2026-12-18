@@ -18,3 +18,9 @@ DerivedData/
 *.gguf
 .env
 .env.*
+
+# M0 spike 产物
+spikes/**/models/
+spikes/**/out/
+spikes/**/.build/
+spikes/**/.build-xc/
