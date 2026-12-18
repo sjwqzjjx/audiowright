@@ -87,3 +87,13 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    /// 规范化对任意输入都不 panic，且结果非空当且仅当输入非空白。
+    #[test]
+    fn normalize_never_panics(text in "[0-9a-zA-Z.,:/%$£€¥#@&~\\-—年月日第个 　你好]{0,80}", en in any::<bool>()) {
+        let lang = if en { Lang::En } else { Lang::Zh };
+        let out = aw_text::normalize(&text, lang, &aw_text::Lexicon::empty());
+        prop_assert_eq!(out.trim().is_empty(), text.trim().is_empty());
+    }
+}

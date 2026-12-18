@@ -41,3 +41,38 @@ fn run(file: &str, lang: Lang, min_cases: usize) {
 fn golden_zh() {
     run("zh.tsv", Lang::Zh, 150);
 }
+
+#[test]
+fn golden_en() {
+    run("en.tsv", Lang::En, 100);
+}
+
+#[test]
+fn inline_lexicon() {
+    assert_eq!(
+        normalize("去[[重庆|chóng qìng]]", Lang::Zh, &Lexicon::empty()),
+        "去chóng qìng"
+    );
+}
+
+#[test]
+fn book_lexicon_longest_first() {
+    let lex = Lexicon::new(vec![
+        ("长".to_string(), "zhǎng".to_string()),
+        ("长安".to_string(), "cháng ān".to_string()),
+    ]);
+    assert_eq!(normalize("长安的长官", Lang::Zh, &lex), "cháng ān的zhǎng官");
+}
+
+#[test]
+fn lexicon_before_numbers() {
+    let lex = Lexicon::new(vec![("3号".to_string(), "三号线".to_string())]);
+    assert_eq!(normalize("坐3号", Lang::Zh, &lex), "坐三号线");
+}
+
+#[test]
+fn lexicon_matches_terms() {
+    let lex = Lexicon::new(vec![("重庆".to_string(), "崇庆".to_string())]);
+    assert!(lex.matches("我在重庆"));
+    assert!(!lex.matches("我在成都"));
+}
