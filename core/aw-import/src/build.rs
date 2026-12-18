@@ -132,9 +132,6 @@ impl BookBuilder {
             }
         }
         self.nodes.retain(|n| !empty.contains(&n.id));
-        if self.nodes.is_empty() {
-            self.warn("没有找到任何正文");
-        }
         let preview = ImportPreview {
             source_path: meta.source_path,
             format: meta.format,

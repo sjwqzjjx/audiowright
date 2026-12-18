@@ -149,7 +149,9 @@ pub fn parse(src: &str, targets: &HashSet<String>) -> Parsed {
     let mut errors = 0;
     while let Some(err_at) = read_from(&mut st, src, offset) {
         errors += 1;
-        let Some(next) = next_tag(src, err_at) else { break };
+        let Some(next) = next_tag(src, err_at) else {
+            break;
+        };
         if errors > MAX_ERRORS {
             break;
         }
@@ -202,7 +204,10 @@ mod tests {
     use super::*;
 
     fn paras(body: &str) -> (Vec<String>, Option<String>) {
-        let p = parse(&format!("<html><body>{body}</body></html>"), &HashSet::new());
+        let p = parse(
+            &format!("<html><body>{body}</body></html>"),
+            &HashSet::new(),
+        );
         let paras = p
             .blocks
             .into_iter()

@@ -225,11 +225,15 @@ fn long_line_is_not_heading() {
 }
 
 #[test]
-fn empty_txt_gives_warning_not_panic() {
+fn empty_txt_is_rejected() {
     for bytes in [&b""[..], b"   \n\n  \n"] {
-        let book = open_txt("empty.txt", bytes);
-        assert!(book.preview.nodes.is_empty());
-        assert!(!book.preview.warnings.is_empty());
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("empty.txt");
+        std::fs::write(&path, bytes).expect("写文件");
+        match aw_import::open_source(&path) {
+            Err(aw_import::ImportError::Corrupt(msg)) => assert!(msg.contains("正文"), "{msg}"),
+            other => panic!("空文件应报错：{:?}", other.map(|b| b.preview.nodes.len())),
+        }
     }
 }
 

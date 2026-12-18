@@ -51,6 +51,7 @@ pub fn create_project(
     progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> Result<ProjectSummary, ProjectError> {
+    check_has_narration(book)?;
     if dest.symlink_metadata().is_ok() {
         return Err(ProjectError::AlreadyExists);
     }
@@ -62,6 +63,20 @@ pub fn create_project(
     let summary = build(book, dest, options, progress, cancel)?;
     guard.armed = false;
     Ok(summary)
+}
+
+/// 没有章，或者没有一章要朗读，建出来也是空项目，直接拒绝。
+fn check_has_narration(book: &ImportedBook) -> Result<(), ProjectError> {
+    let mut chapters = book.preview.chapters().peekable();
+    if chapters.peek().is_none() {
+        return Err(ProjectError::Invalid("书里没有任何章节".into()));
+    }
+    if !chapters.any(|c| c.narrate) {
+        return Err(ProjectError::Invalid(
+            "没有要朗读的章节，请至少勾选一章".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn create_dir_error(e: std::io::Error) -> ProjectError {

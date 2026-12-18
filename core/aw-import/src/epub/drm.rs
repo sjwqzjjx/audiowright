@@ -72,7 +72,9 @@ mod tests {
 
     #[test]
     fn missing_algorithm_is_drm() {
-        assert!(encryption_is_drm(&doc("<enc:EncryptedData></enc:EncryptedData>")));
+        assert!(encryption_is_drm(&doc(
+            "<enc:EncryptedData></enc:EncryptedData>"
+        )));
     }
 
     #[test]

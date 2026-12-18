@@ -263,3 +263,29 @@ fn deterministic_segments() {
     };
     assert_eq!(dump(&a), dump(&b));
 }
+
+fn assert_invalid(book: &aw_import::ImportedBook, dir: &std::path::Path) {
+    let dest = dir.join("空.awproj");
+    let cancel = AtomicBool::new(false);
+    let res = create_project(book, &dest, &options(), &mut |_| {}, &cancel);
+    assert!(matches!(res, Err(ProjectError::Invalid(_))), "{res:?}");
+    assert!(!dest.exists(), "不应留下项目目录");
+}
+
+#[test]
+fn create_without_chapters_is_invalid() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let mut book = import(dir.path(), SAMPLE);
+    book.preview.nodes.clear();
+    assert_invalid(&book, dir.path());
+}
+
+#[test]
+fn create_without_narrated_chapters_is_invalid() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let mut book = import(dir.path(), SAMPLE);
+    for n in &mut book.preview.nodes {
+        n.narrate = false;
+    }
+    assert_invalid(&book, dir.path());
+}

@@ -317,7 +317,11 @@ fn shared_href_toc() -> Vec<common::Toc> {
             Some("c1.xhtml"),
             vec![leaf("第一章 甲", "c1.xhtml"), leaf("第二章 乙", "c2.xhtml")],
         ),
-        toc("第二卷", Some("c3.xhtml"), vec![leaf("第三章 丙", "c3.xhtml")]),
+        toc(
+            "第二卷",
+            Some("c3.xhtml"),
+            vec![leaf("第三章 丙", "c3.xhtml")],
+        ),
     ]
 }
 
@@ -407,4 +411,18 @@ fn bare_ampersand_keeps_following_text() {
     assert_eq!(paras[1], "第二段。");
     assert!(paras[2].starts_with("R&D 部门"), "{paras:?}");
     assert_eq!(paras.last().map(String::as_str), Some("结尾。"));
+}
+
+#[test]
+fn image_only_epub_is_rejected() {
+    let b = EpubBuilder::new("绘本")
+        .file("p1.xhtml", r#"<div><img src="img/1.jpg"/></div>"#)
+        .file("p2.xhtml", r#"<div><img src="img/2.jpg"/></div>"#)
+        .image("img/1.jpg", b"JPEG1")
+        .image("img/2.jpg", b"JPEG2")
+        .nav(vec![leaf("第一页", "p1.xhtml"), leaf("第二页", "p2.xhtml")]);
+    match open_result(&b) {
+        Err(ImportError::Corrupt(msg)) => assert!(msg.contains("图片"), "{msg}"),
+        other => panic!("纯图片书应报错：{:?}", other.map(|b| b.preview.nodes.len())),
+    }
 }

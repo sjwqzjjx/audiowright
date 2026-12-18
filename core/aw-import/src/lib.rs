@@ -24,8 +24,19 @@ pub use model::{
 };
 pub use stats::recompute;
 
-/// 按扩展名打开源文件，生成预览。
+/// 没有任何可朗读正文时的提示。
+const NO_TEXT: &str = "没有找到可以朗读的正文（可能是纯图片的书或空文件）";
+
+/// 按扩展名打开源文件，生成预览。一章正文都没有时报错，不让用户建出空项目。
 pub fn open_source(path: &Path) -> Result<ImportedBook, ImportError> {
+    let book = read_source(path)?;
+    if book.preview.chapters().next().is_none() {
+        return Err(ImportError::Corrupt(NO_TEXT.into()));
+    }
+    Ok(book)
+}
+
+fn read_source(path: &Path) -> Result<ImportedBook, ImportError> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
