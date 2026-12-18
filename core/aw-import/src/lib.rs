@@ -5,6 +5,7 @@
 
 mod build;
 mod classify;
+mod edit;
 mod encoding;
 mod epub;
 mod error;
@@ -16,6 +17,7 @@ mod txt;
 use std::path::Path;
 
 pub use classify::{EN_WORDS_PER_SEC, ZH_CHARS_PER_SEC, classify_title, est_duration_ms};
+pub use edit::{EditError, merge_into_previous, rename, set_kind, set_narrate, split_at};
 pub use error::ImportError;
 pub use model::{
     ChapterKind, ImportPreview, ImportWarning, ImportedBook, NodeKind, PreviewNode, SourceFormat,

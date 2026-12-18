@@ -40,7 +40,7 @@ pub enum Level {
 /// 判断一行是不是标题；是的话返回层级和标题文字（Markdown 去掉 `#`）。
 pub fn heading(line: &str) -> Option<(Level, String)> {
     let t = line.trim().trim_start_matches('\u{3000}').trim();
-    if t.is_empty() || t.chars().count() > MAX_HEADING_CHARS {
+    if t.is_empty() || t.chars().count() > MAX_HEADING_CHARS || ends_like_sentence(t) {
         return None;
     }
     if let Some(rest) = t.strip_prefix("## ") {
@@ -59,6 +59,11 @@ pub fn heading(line: &str) -> Option<(Level, String)> {
     } else {
         None
     }
+}
+
+/// 以句末标点结尾的行是正文，不是标题（“第一章写完了。”）。
+fn ends_like_sentence(t: &str) -> bool {
+    t.ends_with(['。', '！', '？', '…', '”', '」', '；', '，'])
 }
 
 #[cfg(test)]
@@ -80,5 +85,6 @@ mod tests {
         assert_eq!(heading("后记：").map(|h| h.0), Some(Level::Keyword));
         assert_eq!(heading("他说第一章写得好"), None);
         assert_eq!(heading("Chapterhouse"), None);
+        assert_eq!(heading("第一章写完了。"), None);
     }
 }
