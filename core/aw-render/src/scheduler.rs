@@ -29,6 +29,14 @@ pub(crate) struct Job {
     pub ticket: u64,
 }
 
+/// 播放提示：记下所在章和位置，句子被删除重建时按位置找回新句。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Hint {
+    pub segment_id: i64,
+    pub chapter_id: i64,
+    pub idx: u32,
+}
+
 pub(crate) type Outcome = Result<Result<SynthAudio, SynthError>, Aborted>;
 
 pub(crate) struct InFlight {
@@ -54,8 +62,8 @@ pub(crate) struct Scheduler {
     pub attempts: HashMap<i64, u32>,
     /// 换一版的句子 (segment_id, chapter_id)，最高优先级。
     pub regen: VecDeque<(i64, i64)>,
-    /// 播放提示 (segment_id, chapter_id)。
-    pub hint: Option<(i64, i64)>,
+    /// 播放提示。
+    pub hint: Option<Hint>,
     pub focus: Option<i64>,
     pub paused: bool,
     pub engine_down: bool,
@@ -158,16 +166,17 @@ impl Scheduler {
     /// 选下一句：换一版 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
     fn pick(&mut self) -> Result<Option<RenderCandidate>, ProjectError> {
         while let Some((id, _)) = self.regen.pop_front() {
-            let c = self.project.candidate(id)?;
-            if self.renderable(&c) {
+            // 换一版之后句子被删掉了：跳过
+            if let Some(c) = self.project.find_candidate(id)?
+                && self.renderable(&c)
+            {
                 return Ok(Some(c));
             }
         }
-        if let Some((seg, _)) = self.hint {
-            let list = self.project.lookahead_from(seg, self.lookahead)?;
-            if let Some(c) = self.first_renderable(list) {
-                return Ok(Some(c));
-            }
+        if let Some(list) = self.hint_window()?
+            && let Some(c) = self.first_renderable(list)
+        {
+            return Ok(Some(c));
         }
         let window = u32::try_from(self.concurrency + 1).unwrap_or(u32::MAX);
         if let Some(ch) = self.focus {
@@ -186,6 +195,24 @@ impl Scheduler {
             }
         }
         Ok(None)
+    }
+
+    /// 播放提示之后的窗口。提示句被删除时改指同章同位置的新句，那里也没有句子了就清掉提示。
+    fn hint_window(&mut self) -> Result<Option<Vec<RenderCandidate>>, ProjectError> {
+        let Some(h) = self.hint else {
+            return Ok(None);
+        };
+        if let Some(list) = self.project.lookahead_from(h.segment_id, self.lookahead)? {
+            return Ok(Some(list));
+        }
+        self.hint = self
+            .project
+            .segment_id_at(h.chapter_id, h.idx)?
+            .map(|segment_id| Hint { segment_id, ..h });
+        match self.hint {
+            Some(h) => self.project.lookahead_from(h.segment_id, self.lookahead),
+            None => Ok(None),
+        }
     }
 
     /// 处理选中的一句：停顿 / 空白 / 缓存命中当场就绪，否则提交引擎。

@@ -58,6 +58,7 @@ fn lookahead_crosses_chapters_and_skips_non_narrated() {
     let got: Vec<i64> =
         f.p.lookahead_from(last, 3)
             .unwrap()
+            .unwrap()
             .iter()
             .map(|c| c.id)
             .collect();
@@ -67,10 +68,25 @@ fn lookahead_crosses_chapters_and_skips_non_narrated() {
     let got: Vec<i64> =
         f.p.lookahead_from(last, 2)
             .unwrap()
+            .unwrap()
             .iter()
             .map(|c| c.id)
             .collect();
     assert_eq!(got, vec![last, ch3[0]]);
+}
+
+#[test]
+fn deleted_segment_lookups_return_none() {
+    let f = fixture();
+    let chapter = f.chapters[1].id;
+    let id = ids(&f.p, chapter)[1];
+    let idx = f.p.candidate(id).unwrap().idx;
+    f.p.update_segment_text(id, "删掉重建。").unwrap();
+    assert_eq!(f.p.lookahead_from(id, 3).unwrap(), None);
+    assert_eq!(f.p.find_candidate(id).unwrap(), None);
+    let new = f.p.segment_id_at(chapter, idx).unwrap().unwrap();
+    assert_ne!(new, id);
+    assert_eq!(f.p.segment_id_at(chapter, 9999).unwrap(), None);
 }
 
 #[test]

@@ -7,7 +7,7 @@ use aw_project::{JobState, ProjectError};
 
 use crate::cache::GcStats;
 use crate::renderer::{Command, RenderError, Target};
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Hint, Scheduler};
 
 impl Scheduler {
     pub fn handle(&mut self, cmd: Command) {
@@ -18,12 +18,17 @@ impl Scheduler {
                 let _ = reply.send(r);
             }
             Command::Hint(seg) => {
-                // 句子不存在时忽略提示
+                // 句子不存在时清掉提示
                 self.hint = self
                     .project
-                    .candidate(seg)
+                    .find_candidate(seg)
                     .ok()
-                    .map(|c| (seg, c.chapter_id));
+                    .flatten()
+                    .map(|c| Hint {
+                        segment_id: seg,
+                        chapter_id: c.chapter_id,
+                        idx: c.idx,
+                    });
             }
             Command::Focus(ch) => self.focus = ch,
             Command::CancelChapter(ch) => {
@@ -86,7 +91,7 @@ impl Scheduler {
         if self.focus == Some(ch) {
             self.focus = None;
         }
-        if self.hint.is_some_and(|(_, c)| c == ch) {
+        if self.hint.is_some_and(|h| h.chapter_id == ch) {
             self.hint = None;
         }
         self.regen.retain(|&(_, c)| c != ch);

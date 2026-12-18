@@ -38,6 +38,12 @@ impl Project {
         let new = self.resegment(&old, text)?;
         let n = u32::try_from(new.len()).unwrap_or(u32::MAX);
         let tx = self.conn.unchecked_transaction()?;
+        // 新句的 rev 取删除前全表最大值 + 1：SQLite 可能把删掉的最大 id 复用给新句，
+        // rev 不同才能让渲染器认出旧请求的结果已经作废
+        let next_rev: i64 =
+            tx.query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM segment", [], |r| {
+                r.get(0)
+            })?;
         tx.execute("DELETE FROM segment WHERE id = ?1", [id])?;
         if n > 1 {
             tx.execute(
@@ -52,6 +58,10 @@ impl Project {
             character,
             SegmentStatus::Stale,
             &new,
+        )?;
+        tx.execute(
+            "UPDATE segment SET rev = ?1 WHERE chapter_id = ?2 AND idx >= ?3 AND idx < ?4",
+            params![next_rev, old.chapter_id, old.idx, old.idx + n],
         )?;
         if old.kind == SegmentKind::Heading {
             tx.execute(

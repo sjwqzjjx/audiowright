@@ -82,6 +82,15 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// 查不到行时返回 None，其他错误照常返回。
+fn optional<T>(r: rusqlite::Result<T>) -> Result<Option<T>, ProjectError> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn ensure_found(rows: usize) -> Result<(), ProjectError> {
     if rows == 0 {
         Err(ProjectError::Invalid("找不到对应的句子".into()))
@@ -103,42 +112,54 @@ impl Project {
     }
 
     pub fn candidate(&self, segment_id: i64) -> Result<RenderCandidate, ProjectError> {
-        self.query_candidates("WHERE s.id = ?1", [segment_id])?
-            .pop()
+        self.find_candidate(segment_id)?
             .ok_or_else(|| ProjectError::Invalid("找不到对应的句子".into()))
     }
 
+    /// 句子已被删除时返回 None。
+    pub fn find_candidate(&self, segment_id: i64) -> Result<Option<RenderCandidate>, ProjectError> {
+        Ok(self
+            .query_candidates("WHERE s.id = ?1", [segment_id])?
+            .pop())
+    }
+
+    /// 章里第 `idx` 句的 id（句子被删除重建后，按位置找回新句）。
+    pub fn segment_id_at(&self, chapter_id: i64, idx: u32) -> Result<Option<i64>, ProjectError> {
+        optional(self.conn.query_row(
+            "SELECT id FROM segment WHERE chapter_id = ?1 AND idx = ?2",
+            params![chapter_id, idx],
+            |r| r.get(0),
+        ))
+    }
+
     /// 全书顺序从 `segment_id` 起（含）取 `limit` 句，只看朗读的章，不过滤状态。
+    /// 起点句子已被删除时返回 None。
     pub fn lookahead_from(
         &self,
         segment_id: i64,
         limit: u32,
-    ) -> Result<Vec<RenderCandidate>, ProjectError> {
-        let (chapter_id, chapter_idx, seg_idx): (i64, u32, u32) = self.conn.query_row(
+    ) -> Result<Option<Vec<RenderCandidate>>, ProjectError> {
+        let start: Option<(i64, u32, u32)> = optional(self.conn.query_row(
             "SELECT s.chapter_id, c.idx, s.idx FROM segment s JOIN chapter c ON c.id = s.chapter_id \
              WHERE s.id = ?1",
             [segment_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        ))?;
+        let Some((chapter_id, chapter_idx, seg_idx)) = start else {
+            return Ok(None);
+        };
         let mut out = self.query_candidates(
             "WHERE s.chapter_id = ?1 AND c.narrate = 1 AND s.idx >= ?2 ORDER BY s.idx LIMIT ?3",
             params![chapter_id, seg_idx, limit],
         )?;
         let mut after = chapter_idx;
         while out.len() < limit as usize {
-            let next: Option<(i64, u32)> = self
-                .conn
-                .query_row(
-                    "SELECT id, idx FROM chapter WHERE book_id = ?1 AND idx > ?2 AND narrate = 1 \
-                     ORDER BY idx LIMIT 1",
-                    params![self.book_id, after],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map(Some)
-                .or_else(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                    e => Err(e),
-                })?;
+            let next: Option<(i64, u32)> = optional(self.conn.query_row(
+                "SELECT id, idx FROM chapter WHERE book_id = ?1 AND idx > ?2 AND narrate = 1 \
+                 ORDER BY idx LIMIT 1",
+                params![self.book_id, after],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ))?;
             let Some((id, idx)) = next else { break };
             let rest = limit - u32::try_from(out.len()).unwrap_or(limit);
             out.extend(self.query_candidates(
@@ -147,7 +168,7 @@ impl Project {
             )?);
             after = idx;
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// 章里待合成（Pending / Stale）的句子，按句序。不朗读的章返回空。
