@@ -301,3 +301,46 @@ fn deterministic_epub() {
     let b = open(&two_volume_book().nav(two_volume_toc()));
     assert_eq!(a.preview.nodes, b.preview.nodes);
 }
+
+/// 卷没有单独的卷首页，卷的目录项直接指向第一章的文件（网文 EPUB 常见）。
+fn shared_href_book() -> EpubBuilder {
+    EpubBuilder::new("共享链接")
+        .file("c1.xhtml", "<h2>第一章 甲</h2><p>甲正文。</p>")
+        .file("c2.xhtml", "<p>乙正文。</p>")
+        .file("c3.xhtml", "<p>丙正文。</p>")
+}
+
+fn shared_href_toc() -> Vec<common::Toc> {
+    vec![
+        toc(
+            "第一卷",
+            Some("c1.xhtml"),
+            vec![leaf("第一章 甲", "c1.xhtml"), leaf("第二章 乙", "c2.xhtml")],
+        ),
+        toc("第二卷", Some("c3.xhtml"), vec![leaf("第三章 丙", "c3.xhtml")]),
+    ]
+}
+
+#[test]
+fn volume_and_first_chapter_share_href() {
+    for book in [
+        open(&shared_href_book().nav(shared_href_toc())),
+        open(&shared_href_book().ncx(shared_href_toc())),
+    ] {
+        assert_eq!(volume_titles(&book), vec!["第一卷", "第二卷"]);
+        assert_eq!(
+            chapter_titles(&book),
+            vec!["第一章 甲", "第二章 乙", "第三章 丙"]
+        );
+        assert_eq!(paras_of(&book, "第一章 甲"), vec!["甲正文。"]);
+        assert!(
+            !book
+                .preview
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("没有正文")),
+            "不应有空章警告：{:?}",
+            book.preview.warnings
+        );
+    }
+}

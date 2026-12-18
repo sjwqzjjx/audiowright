@@ -84,7 +84,9 @@ pub enum Target {
     Preface,
 }
 
-/// 目录项指向的位置 → 目录节点。同一位置被多次指向时取第一个。
+/// 目录项指向的位置 → 目录节点。同一位置被多次指向时取第一个；
+/// 例外：卷和它自己的子章指向同一位置（卷没有单独的卷首页）时给子章，
+/// 否则第一章的正文会归到卷下、章标题丢失。
 pub struct CutPoints {
     map: HashMap<Location, usize>,
     anchors: HashMap<String, HashSet<String>>,
@@ -106,7 +108,15 @@ impl CutPoints {
                     .or_default()
                     .insert(frag.clone());
             }
-            map.entry(loc).or_insert(i);
+            match map.get(&loc) {
+                Some(&prev) if is_own_child(plan, prev, node) => {
+                    map.insert(loc, i);
+                }
+                Some(_) => {}
+                None => {
+                    map.insert(loc, i);
+                }
+            }
         }
         Self { map, anchors }
     }
@@ -120,6 +130,12 @@ impl CutPoints {
     pub fn anchors_in(&self, file: &str) -> HashSet<String> {
         self.anchors.get(file).cloned().unwrap_or_default()
     }
+}
+
+/// `node` 是否是第 `volume` 个节点（必须是卷）的子章。
+fn is_own_child(plan: &[PlanNode], volume: usize, node: &PlanNode) -> bool {
+    matches!(plan.get(volume), Some(PlanNode::Volume { .. }))
+        && matches!(node, PlanNode::Chapter { volume: Some(v), .. } if *v == volume)
 }
 
 /// 去掉空白后比较：正文首段和章标题相同就去掉。
