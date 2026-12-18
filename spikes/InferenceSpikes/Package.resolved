@@ -1,5 +1,5 @@
 {
-  "originHash" : "3bd611349feea77c76ff29fb1a46b2ad4727e440d58a03266f34ddcf9db1a2db",
+  "originHash" : "70e483f9696f941072a24d26bb41cc6878dc89f714a4bb81445990b47ef8725a",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -8,15 +8,6 @@
       "state" : {
         "revision" : "c3c9534a38895f13a6fd929ea18619c97f889631",
         "version" : "1.6.1"
-      }
-    },
-    {
-      "identity" : "mlx-audio-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Neywa-Labs/mlx-audio-swift.git",
-      "state" : {
-        "revision" : "ea001a1087a813abd1d73d7267fb9f807bddb319",
-        "version" : "0.2.2"
       }
     },
     {

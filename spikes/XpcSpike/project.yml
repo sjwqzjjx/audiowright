@@ -14,8 +14,8 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
 packages:
   MLXAudio:
-    url: https://github.com/Neywa-Labs/mlx-audio-swift.git
-    exactVersion: 0.2.2
+    # 打过补丁的本地副本：先运行 scripts/setup-mlx-audio-swift.sh
+    path: ${HOME}/aw-thirdparty/patched/mlx-audio-swift
 targets:
   HostApp:
     type: application

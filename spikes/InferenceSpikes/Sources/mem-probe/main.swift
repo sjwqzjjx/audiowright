@@ -4,6 +4,7 @@
 // M1 排查：Qwen3-TTS 合成时活跃内存峰值出在哪一段。
 //
 // mem-probe --model <dir> --text <句子> [--voice "Vivian, 语气自然"] [--lang Chinese] [--cache-limit-mb 512]
+// 克隆模式（给了 --ref-wav）见 Clone.swift。
 //
 // 同一句话依次跑三种方式，每次前后重置 MLX 峰值统计，打印活跃内存（不含缓存）：
 //   full     ：generate()，先自回归生成全部 token，再一次性解码（每块最多 300 token）
@@ -96,4 +97,8 @@ func mb(_ bytes: Int) -> Double { Double(bytes) / 1_048_576 }
     Metrics.emit(result)
 }
 
-try await probe()
+if let refWav = args["ref-wav"] {
+    try await probeClone(refWav: refWav)
+} else {
+    try await probe()
+}

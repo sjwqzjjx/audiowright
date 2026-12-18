@@ -1,0 +1,29 @@
+From: Audiowright Authors <sjwqzjjx@gmail.com>
+Subject: [PATCH] Qwen3TTS: prime streaming decoder state in small steps
+
+primeStreamingState fed all 25 reference codec tokens to the speech
+tokenizer decoder in one streamingStep. Decoder activations scale with the
+number of tokens per step, so in voice-clone mode this one step set the
+peak of the whole generation (0.6B: ~4.0 GB active vs ~3.1 GB for the
+regular 10-token streaming steps). Feed the same tokens in steps of at
+most 10. The streaming decoder is causal with carried state, so the
+output is unchanged up to float rounding (max sample diff < 0.004).
+
+diff --git a/Sources/MLXAudioTTS/Models/Qwen3TTS/Qwen3TTSSpeechTokenizer.swift b/Sources/MLXAudioTTS/Models/Qwen3TTS/Qwen3TTSSpeechTokenizer.swift
+index fabd142c..84093ae8 100644
+--- a/Sources/MLXAudioTTS/Models/Qwen3TTS/Qwen3TTSSpeechTokenizer.swift
++++ b/Sources/MLXAudioTTS/Models/Qwen3TTS/Qwen3TTSSpeechTokenizer.swift
+@@ -977,7 +977,12 @@ final class Qwen3TTSSpeechTokenizerDecoder: Module {
+     func primeStreamingState(referenceCodes: MLXArray, contextSize: Int = 25) {
+         let time = referenceCodes.dim(2)
+         guard contextSize > 0, time > 0 else { return }
+-        _ = streamingStep(referenceCodes[0..., 0..., max(0, time - contextSize)...])
++        var start = max(0, time - contextSize)
++        while start < time {
++            let end = min(time, start + 10)
++            _ = streamingStep(referenceCodes[0..., 0..., start ..< end])
++            start = end
++        }
+     }
+ 
+     /// Incrementally decode only new codec tokens.

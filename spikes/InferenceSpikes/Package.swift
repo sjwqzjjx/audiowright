@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
+import Foundation
 import PackageDescription
+
+// mlx-audio-swift 用本地打过补丁的副本（scripts/setup-mlx-audio-swift.sh 准备，补丁在 third_party/patches/）。
+let env = ProcessInfo.processInfo.environment
+let thirdParty = env["AW_THIRDPARTY"] ?? "\(env["HOME"] ?? "")/aw-thirdparty"
+let patchedMLXAudio = "\(thirdParty)/patched/mlx-audio-swift"
 
 // M0 推理验证。含 MLX 的目标必须用 xcodebuild 构建（swift build 不编译 Metal shader）。
 // mlx-swift-lm 带宏，命令行构建要加 -skipMacroValidation。
@@ -18,7 +24,7 @@ let package = Package(
         .executable(name: "mem-probe", targets: ["mem-probe"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/Neywa-Labs/mlx-audio-swift.git", exact: "0.2.2"),
+        .package(path: patchedMLXAudio),
         .package(url: "https://github.com/ml-explore/mlx-swift.git", .upToNextMajor(from: "0.33.0")),
         .package(url: "https://github.com/huggingface/swift-huggingface.git", .upToNextMajor(from: "1.0.1")),
         .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", exact: "3.33.0"),
