@@ -60,6 +60,18 @@ final class InferenceClient: @unchecked Sendable {
 
     /// 服务进程里实际加载模型的次数。
     func modelLoadCount() async throws -> Int {
+        try await query { service, done in service.modelLoadCount(reply: done) }
+    }
+
+    /// 服务进程的物理内存峰值（MB）。
+    func servicePeakMemoryMB() async throws -> Int {
+        try await query { service, done in service.peakMemoryMB(reply: done) }
+    }
+
+    /// 发一个只读查询（不重试）：连接断开时抛 connectionLost。
+    private func query(
+        _ send: @escaping (InferenceServiceProtocol, @escaping (Int) -> Void) -> Void
+    ) async throws -> Int {
         let conn = currentConnection()
         return try await withCheckedThrowingContinuation { continuation in
             let once = ResumeOnce(continuation)
@@ -70,7 +82,7 @@ final class InferenceClient: @unchecked Sendable {
                 once.resume(throwing: InferenceClientError.connectionLost("远端对象类型不对"))
                 return
             }
-            service.modelLoadCount { once.resume(returning: $0) }
+            send(service) { once.resume(returning: $0) }
         }
     }
 

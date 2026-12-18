@@ -14,6 +14,9 @@ import Foundation
 
     /// 当前服务进程里实际加载模型的次数（验证模型在调用之间常驻）。
     func modelLoadCount(reply: @escaping (_ count: Int) -> Void)
+
+    /// 服务进程自启动以来的物理内存峰值（MB，ledger_phys_footprint_peak，与 `/usr/bin/time -l` 同口径）。
+    func peakMemoryMB(reply: @escaping (_ megabytes: Int) -> Void)
 }
 
 enum InferenceServiceInfo {
