@@ -13,9 +13,14 @@ private let log = Logger(subsystem: "org.audiowright.inference", category: "Infe
 /// - synthesize 遇到连接错误重试一次，仍失败则抛 serviceUnavailable；服务端报的错误（含 cancelled）不重试。
 /// - Swift 任务被取消时调用服务的 cancel(requestID:)。
 final class InferenceClient: @unchecked Sendable {
-    private struct ConnectionLost: Error { let detail: String }
+    private struct ConnectionLost: Error, @unchecked Sendable {
+        let detail: String
+        /// 出错的那条连接：重建时只作废它，不碰别的请求已经换上的新连接
+        let connection: NSXPCConnection
+    }
 
     private let config: @Sendable () -> ServiceConfig
+    private let makeConnection: @Sendable () -> NSXPCConnection
     private let lock = NSLock()
     private var connection: NSXPCConnection?
     private var configuredConnection: NSXPCConnection?
@@ -28,8 +33,15 @@ final class InferenceClient: @unchecked Sendable {
         return retries
     }
 
-    init(config: @escaping @Sendable () -> ServiceConfig = { InferenceConfiguration.current() }) {
+    /// makeConnection 默认连真实服务；测试可换成连进程内假服务的连接。
+    init(
+        config: @escaping @Sendable () -> ServiceConfig = { InferenceConfiguration.current() },
+        makeConnection: @escaping @Sendable () -> NSXPCConnection = {
+            NSXPCConnection(serviceName: InferenceServiceInfo.serviceName)
+        }
+    ) {
         self.config = config
+        self.makeConnection = makeConnection
     }
 
     deinit {
@@ -73,7 +85,7 @@ final class InferenceClient: @unchecked Sendable {
             if Task.isCancelled { throw InferenceError(.cancelled, "已取消") }
             log.notice("连接错误，重试一次：\(lost.detail, privacy: .public)")
             lock.withLock { retries += 1 }
-            resetConnection()
+            resetConnection(lost.connection)
             do {
                 return try await callOnce(request)
             } catch let again as ConnectionLost {
@@ -83,8 +95,11 @@ final class InferenceClient: @unchecked Sendable {
     }
 
     private func callOnce(_ request: SynthesisRequest) async throws -> SynthesisOutput {
+        try Self.throwIfCancelled()
         let conn = currentConnection()
         try await ensureConfigured(conn)
+        // 取消可能发生在 configure 期间：此时 cancel 到服务会早于 synthesize，被当作未知 id 忽略，所以发送前必须再查
+        try Self.throwIfCancelled()
         let payload = try JSONEncoder().encode(request)
         return try await withCheckedThrowingContinuation { continuation in
             let once = ResumeOnce(continuation)
@@ -92,7 +107,13 @@ final class InferenceClient: @unchecked Sendable {
             service.synthesize(payload) { pcm, metadata, error in
                 once.resume(with: Self.decodeOutput(pcm: pcm, metadata: metadata, error: error))
             }
+            // 取消处理器可能在 synthesize 送达前就跑过了（那时 cancel 会被服务忽略），发出后再查一次并补发
+            if Task.isCancelled { service.cancel(requestID: request.id) }
         }
+    }
+
+    private static func throwIfCancelled() throws {
+        if Task.isCancelled { throw InferenceError(.cancelled, "已取消") }
     }
 
     private static func decodeOutput(pcm: Data?, metadata: Data?, error: Data?) -> Result<SynthesisOutput, Error> {
@@ -135,7 +156,7 @@ final class InferenceClient: @unchecked Sendable {
             }
             return try JSONDecoder().decode(ServiceStatus.self, from: data)
         } catch let lost as ConnectionLost {
-            resetConnection()
+            resetConnection(lost.connection)
             throw InferenceError(.serviceUnavailable, "推理服务连接失败：\(lost.detail)")
         } catch {
             throw InferenceError(.serviceUnavailable, "推理服务返回无法解析：\(error)")
@@ -166,20 +187,21 @@ final class InferenceClient: @unchecked Sendable {
     /// 取远端代理；连接出错时让 once 以 ConnectionLost 结束。
     private func remote<T>(_ conn: NSXPCConnection, _ once: ResumeOnce<T>) -> InferenceServiceXPC? {
         let proxy = conn.remoteObjectProxyWithErrorHandler { error in
-            once.resume(throwing: ConnectionLost(detail: "\(error)"))
+            once.resume(throwing: ConnectionLost(detail: "\(error)", connection: conn))
         }
         guard let service = proxy as? InferenceServiceXPC else {
-            once.resume(throwing: ConnectionLost(detail: "远端对象类型不对"))
+            once.resume(throwing: ConnectionLost(detail: "远端对象类型不对", connection: conn))
             return nil
         }
         return service
     }
 
-    private func currentConnection() -> NSXPCConnection {
+    /// 取（必要时新建）当前连接。非 private 仅为单元测试。
+    func currentConnection() -> NSXPCConnection {
         lock.lock()
         defer { lock.unlock() }
         if let connection { return connection }
-        let conn = NSXPCConnection(serviceName: InferenceServiceInfo.serviceName)
+        let conn = makeConnection()
         conn.remoteObjectInterface = NSXPCInterface(with: InferenceServiceXPC.self)
         // 中断（服务崩溃）：连接仍可用，launchd 会重新拉起，但新进程要重新 configure
         conn.interruptionHandler = { [weak self, weak conn] in
@@ -201,13 +223,15 @@ final class InferenceClient: @unchecked Sendable {
         return conn
     }
 
-    private func resetConnection() {
+    /// 只作废出错的那条连接：当前连接已被别的请求换成新的时不动它。非 private 仅为单元测试。
+    func resetConnection(_ failed: NSXPCConnection) {
         lock.lock()
-        let old = connection
-        connection = nil
-        configuredConnection = nil
+        if connection === failed {
+            connection = nil
+            configuredConnection = nil
+        }
         lock.unlock()
-        old?.invalidate()
+        failed.invalidate()
     }
 }
 
