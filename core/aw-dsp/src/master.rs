@@ -4,8 +4,10 @@
 //! 章节母带：第一遍测整章积分响度，第二遍乘章增益（拉到 -18 LUFS，夹 ±10 dB）再过限幅器。
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::DspError;
+use crate::held::Held;
 use crate::limiter::Limiter;
 use crate::loudness::db_to_linear;
 use crate::plan::{ChapterPlan, Segment};
@@ -32,6 +34,8 @@ pub struct MasteredStream<'a, S> {
     measured_lufs: f64,
     ready: VecDeque<f32>,
     flushed: bool,
+    /// 已输出 + 已跳过的样本数。
+    position: u64,
 }
 
 /// 先流式测一遍整章响度，再返回第二遍的流。
@@ -43,6 +47,13 @@ pub fn master_chapter<'a, S: SegmentSource>(
     Ok(MasteredStream::with_measured(plan, segments, measured))
 }
 
+impl<S: SegmentSource + 'static> MasteredStream<'static, S> {
+    /// 持有计划和句子的流，可以放进长期存在的对象（播放拉流）。
+    pub fn owned(plan: Arc<ChapterPlan>, segments: Arc<[Segment<S>]>, measured_lufs: f64) -> Self {
+        Self::from_held(Held::Shared(plan), Held::Shared(segments), measured_lufs)
+    }
+}
+
 impl<'a, S: SegmentSource> MasteredStream<'a, S> {
     /// 已经测过响度时直接开第二遍（3b 的播放估计值也走这里）。
     pub fn with_measured(
@@ -50,16 +61,45 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
         segments: &'a [Segment<S>],
         measured_lufs: f64,
     ) -> Self {
+        Self::from_held(
+            Held::Borrowed(plan),
+            Held::Borrowed(segments),
+            measured_lufs,
+        )
+    }
+
+    fn from_held(
+        plan: Held<'a, ChapterPlan>,
+        segments: Held<'a, [Segment<S>]>,
+        measured_lufs: f64,
+    ) -> Self {
         let gain_db = chapter_gain_db(measured_lufs);
+        let sample_rate = plan.sample_rate;
         Self {
-            pre: PreMasterStream::new(plan, segments),
-            limiter: Limiter::new(plan.sample_rate),
+            pre: PreMasterStream::from_held(plan, segments),
+            limiter: Limiter::new(sample_rate),
             gain: db_to_linear(gain_db) as f32,
             gain_db,
             measured_lufs,
             ready: VecDeque::new(),
             flushed: false,
+            position: 0,
         }
+    }
+
+    /// 已输出 + 已跳过的样本数。
+    pub fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// 从 `sample` 开始输出（只能在还没输出任何样本时调用，否则报错）。整句都在前面的句子不读文件；
+    /// 限幅器从初始状态开始，所以在停顿中间起步时与连续输出逐位相同。超过章长时直接到章尾。
+    pub fn skip_to(&mut self, sample: u64) -> Result<(), DspError> {
+        if self.position != 0 || self.flushed || !self.ready.is_empty() {
+            return Err(DspError::Loudness("skip_to 只能在开始输出之前调用".into()));
+        }
+        self.position = self.pre.skip(sample)?;
+        Ok(())
     }
 
     pub fn gain_db(&self) -> f64 {
@@ -86,6 +126,7 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
             }
         }
         let n = self.ready.len().min(max_samples);
+        self.position += n as u64;
         Ok((n > 0).then(|| self.ready.drain(..n).collect()))
     }
 }

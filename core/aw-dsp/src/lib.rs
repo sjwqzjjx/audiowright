@@ -5,6 +5,7 @@
 //!
 //! 全部流式：任何时刻内存里只有一句的样本和一个输出块，不随章长增长。
 
+mod held;
 mod limiter;
 mod loudness;
 mod master;
@@ -28,7 +29,7 @@ pub use plan::{
     AudioPlan, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS, PlanItem, Segment,
     TimelineEntry, plan_chapter,
 };
-pub use render::{FADE_MS, PreMasterStream, measure_chapter};
+pub use render::{FADE_MS, PreMasterStream, measure_chapter, measure_chapter_cancellable};
 pub use resample::resample_linear;
 pub use source::{
     MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource, read_all,
@@ -49,6 +50,8 @@ pub enum DspError {
     Loudness(String),
     #[error("第 {segment_id} 句的音频在两遍之间变了")]
     SourceChanged { segment_id: i64 },
+    #[error("已取消")]
+    Cancelled,
     #[error("有 {total} 句还没有就绪（前几句：{ids:?}）")]
     NotReady { ids: Vec<i64>, total: usize },
     /// 读某一句的缓存音频出错：带上句子 id，调用方可以定位并重渲染那一句。
@@ -74,7 +77,10 @@ impl DspError {
     /// 给读某句时的错误包上句子 id；已经带 id 或者涉及多句的错误原样返回。
     pub(crate) fn in_segment(self, segment_id: i64) -> Self {
         match self {
-            Self::Segment { .. } | Self::SourceChanged { .. } | Self::NotReady { .. } => self,
+            Self::Segment { .. }
+            | Self::SourceChanged { .. }
+            | Self::NotReady { .. }
+            | Self::Cancelled => self,
             other => Self::Segment {
                 segment_id,
                 source: Box::new(other),

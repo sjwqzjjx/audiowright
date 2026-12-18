@@ -5,6 +5,7 @@
 //! 内存里只有当前一句和一个输出块。
 
 use crate::DspError;
+use crate::held::Held;
 use crate::loudness::{db_to_linear, loudness_err, meter};
 use crate::plan::{ChapterPlan, PlanItem, Segment, load_segment};
 use crate::source::SegmentSource;
@@ -34,8 +35,8 @@ enum Piece {
 }
 
 pub struct PreMasterStream<'a, S> {
-    plan: &'a ChapterPlan,
-    segments: &'a [Segment<S>],
+    plan: Held<'a, ChapterPlan>,
+    segments: Held<'a, [Segment<S>]>,
     /// 下一个要展开的计划项；等于 items.len() 时轮到章尾停顿。
     next_item: usize,
     /// 当前项的停顿是否已经输出（接下来该输出音频）。
@@ -46,6 +47,10 @@ pub struct PreMasterStream<'a, S> {
 
 impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
     pub fn new(plan: &'a ChapterPlan, segments: &'a [Segment<S>]) -> Self {
+        Self::from_held(Held::Borrowed(plan), Held::Borrowed(segments))
+    }
+
+    pub(crate) fn from_held(plan: Held<'a, ChapterPlan>, segments: Held<'a, [Segment<S>]>) -> Self {
         Self {
             plan,
             segments,
@@ -59,6 +64,45 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
     /// 已输出的样本数。
     pub fn position(&self) -> u64 {
         self.emitted
+    }
+
+    /// 跳过 `n` 个样本（不输出），返回实际跳过的数目（章尾不足时更少）。
+    /// 整句都落在跳过范围里的句子不读文件。
+    pub fn skip(&mut self, mut n: u64) -> Result<u64, DspError> {
+        let start = self.emitted;
+        while n > 0 {
+            match &mut self.piece {
+                Piece::Done => break,
+                Piece::Silence(left) if *left > 0 => {
+                    let k = (*left).min(n);
+                    *left -= k;
+                    n -= k;
+                    self.emitted += k;
+                }
+                Piece::Audio { samples, pos } if *pos < samples.len() => {
+                    let k = ((samples.len() - *pos) as u64).min(n);
+                    *pos += k as usize;
+                    n -= k;
+                    self.emitted += k;
+                }
+                _ => {
+                    let whole = self
+                        .audio_pending
+                        .then(|| self.plan.items[self.next_item].audio_len)
+                        .filter(|&len| len <= n);
+                    if let Some(len) = whole {
+                        self.audio_pending = false;
+                        self.next_item += 1;
+                        self.piece = Piece::Silence(0);
+                        n -= len;
+                        self.emitted += len;
+                    } else {
+                        self.piece = self.advance()?;
+                    }
+                }
+            }
+        }
+        Ok(self.emitted - start)
     }
 
     /// 拉最多 `max_samples` 个样本；章结束返回 `None`。
@@ -89,10 +133,10 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
     fn advance(&mut self) -> Result<Piece, DspError> {
         if self.audio_pending {
             self.audio_pending = false;
-            let item = &self.plan.items[self.next_item];
+            let index = self.next_item;
             self.next_item += 1;
             return Ok(Piece::Audio {
-                samples: self.render_item(item)?,
+                samples: self.render_item(index)?,
                 pos: 0,
             });
         }
@@ -111,7 +155,8 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
 
     /// 读出一句，按计划裁剪、乘句增益、淡入淡出。
     /// 先核对长度和指纹：和做计划时读到的不一样就报 `SourceChanged`，不拿旧计划套新音频。
-    fn render_item(&self, item: &PlanItem) -> Result<Vec<f32>, DspError> {
+    fn render_item(&self, index: usize) -> Result<Vec<f32>, DspError> {
+        let item: &PlanItem = &self.plan.items[index];
         let seg = &self.segments[item.segment_index];
         let src = seg.source.as_ref().ok_or_else(|| DspError::NotReady {
             ids: vec![seg.id],
@@ -145,9 +190,24 @@ pub fn measure_chapter<S: SegmentSource>(
     plan: &ChapterPlan,
     segments: &[Segment<S>],
 ) -> Result<f64, DspError> {
+    measure_chapter_cancellable(plan, segments, &|| false)
+}
+
+/// 同 [`measure_chapter`]，每块之前问一次 `stop`，返回 true 时报 [`DspError::Cancelled`]。
+pub fn measure_chapter_cancellable<S: SegmentSource>(
+    plan: &ChapterPlan,
+    segments: &[Segment<S>],
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, DspError> {
     let mut m = meter(plan.sample_rate)?;
     let mut stream = PreMasterStream::new(plan, segments);
-    while let Some(block) = stream.next_block(MEASURE_BLOCK)? {
+    loop {
+        if stop() {
+            return Err(DspError::Cancelled);
+        }
+        let Some(block) = stream.next_block(MEASURE_BLOCK)? else {
+            break;
+        };
         m.add_frames_f32(&block).map_err(loudness_err)?;
     }
     m.loudness_global().map_err(loudness_err)
