@@ -112,7 +112,9 @@ fn en_boundary_ok(chars: &[char], end: usize) -> bool {
     }
     match chars.get(j) {
         None => true,
-        Some(n) => n.is_uppercase() || n.is_ascii_digit() || "\"'“‘([".contains(*n) || !n.is_ascii(),
+        Some(n) => {
+            n.is_uppercase() || n.is_ascii_digit() || "\"'“‘([".contains(*n) || !n.is_ascii()
+        }
     }
 }
 
@@ -308,7 +310,10 @@ mod tests {
 
     #[test]
     fn long_en_split() {
-        let text: String = (0..13).map(|i| format!("word{i} alpha beta gamma delta, ")).collect::<String>() + "end.";
+        let text: String = (0..13)
+            .map(|i| format!("word{i} alpha beta gamma delta, "))
+            .collect::<String>()
+            + "end.";
         let parts = limit_length(&text, Lang::En);
         for p in &parts {
             assert!(p.split_whitespace().count() <= MAX_EN_WORDS, "{p}");
