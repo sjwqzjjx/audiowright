@@ -34,6 +34,15 @@ final class Service: NSObject, InferenceServiceProtocol {
             reply(samples.withUnsafeBufferPointer { Data(buffer: $0) }, 24_000, nil)
             return
         }
+        // 测试用：先等指定毫秒再回传 1 秒静音，用来在请求进行中杀掉服务
+        if modelDir.hasPrefix("slow-echo:"), let ms = Int(modelDir.dropFirst("slow-echo:".count)) {
+            Task {
+                try? await Task.sleep(for: .milliseconds(ms))
+                let samples = [Float](repeating: 0, count: 24_000)
+                reply(samples.withUnsafeBufferPointer { Data(buffer: $0) }, 24_000, nil)
+            }
+            return
+        }
         Task {
             do {
                 let model = try await ModelCache.shared.model(at: modelDir)

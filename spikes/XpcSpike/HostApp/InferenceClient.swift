@@ -27,6 +27,14 @@ final class InferenceClient: @unchecked Sendable {
     private let modelDir: String
     private let lock = NSLock()
     private var connection: NSXPCConnection?
+    private var retries = 0
+
+    /// 因连接中断而重试的累计次数（测试和诊断用）。
+    var retryCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return retries
+    }
 
     init(modelDir: String) {
         self.modelDir = modelDir
@@ -43,6 +51,11 @@ final class InferenceClient: @unchecked Sendable {
     /// 测试用：让服务回传指定秒数的静音，只测 XPC 传输耗时。
     func echoSilence(seconds: Int) async throws -> SynthesizedAudio {
         try await callWithRetry(text: "", voice: "", modelDir: "echo-silence:\(seconds)")
+    }
+
+    /// 测试用：服务等待指定毫秒后回传 1 秒静音，用来模拟“请求进行中服务被杀”。
+    func slowEcho(milliseconds: Int) async throws -> SynthesizedAudio {
+        try await callWithRetry(text: "", voice: "", modelDir: "slow-echo:\(milliseconds)")
     }
 
     /// 服务进程里实际加载模型的次数。
@@ -65,6 +78,9 @@ final class InferenceClient: @unchecked Sendable {
         do {
             return try await call(text: text, voice: voice, modelDir: modelDir)
         } catch InferenceClientError.connectionLost {
+            lock.lock()
+            retries += 1
+            lock.unlock()
             resetConnection()
             return try await call(text: text, voice: voice, modelDir: modelDir)
         }

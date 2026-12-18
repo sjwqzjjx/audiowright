@@ -54,6 +54,20 @@ final class XpcTests: XCTestCase {
         XCTAssertNotEqual(newPID, pid, "服务应该被重新拉起")
     }
 
+    /// 请求进行中服务被杀：这次请求应当收到连接中断、自动重试一次并成功（不是空闲时被杀、下一次请求顺带拉起）。
+    func testKillDuringRequestIsRetried() async throws {
+        let client = try makeClient()
+        _ = try await client.echoSilence(seconds: 1) // 先拉起服务，拿到 PID
+        let pid = try XCTUnwrap(servicePID(), "找不到 InferenceService 进程")
+        async let audio = client.slowEcho(milliseconds: 2_000)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        let result = try await audio
+        XCTAssertEqual(result.samples.count, 24_000, "重试后应当拿到完整结果")
+        XCTAssertEqual(client.retryCount, 1, "应当恰好重试一次")
+        XCTAssertNotEqual(servicePID(), pid, "服务应该被重新拉起")
+    }
+
     func testModelStaysLoadedBetweenCalls() async throws {
         let client = try makeClient()
         // 先确保服务是全新的进程
