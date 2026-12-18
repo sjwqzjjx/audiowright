@@ -35,6 +35,13 @@ extension Scheduler {
             item.reply.resume(returning: .failure(Self.cancelledError))
             return
         }
+        // configure 已失败（或尚无可用模型）：没有进程能接手，直接失败，不放回队列。
+        if configError != nil || current == nil {
+            pending.removeValue(forKey: id)
+            item.reply.resume(returning: .failure(configError ?? InferenceError(
+                .workerCrashed, "工作进程异常退出（状态 \(status)），且没有可用模型")))
+            return
+        }
         item.attempts += 1
         if item.attempts >= Self.maxCrashAttempts {
             pending.removeValue(forKey: id)

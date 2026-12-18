@@ -270,6 +270,20 @@ struct SchedulerLifecycleTests {
         await h.finish()
     }
 
+    @Test func crashAfterConfigureFailureFailsRequest() async throws {
+        let h = try await makeHarness(models: [Self.large], limitMB: 16384)
+        let workers = try await busyWorkers(h, ["r1", "r2"])
+        try await complete(h, workers[1])
+
+        let missing = h.root.appendingPathComponent("missing").path
+        _ = await h.configure(16384, modelsRoot: missing)
+        workers[0].crash()
+        #expect(await h.result("r1")?.failure?.kind == .modelNotFound)
+        #expect(await eventually { await h.scheduler.status().workers.isEmpty })
+        #expect(h.launcher.launched.count == 2)
+        await h.finish()
+    }
+
     // MARK: - 内存压力
 
     @Test func warningKillsIdleOnly() async throws {
