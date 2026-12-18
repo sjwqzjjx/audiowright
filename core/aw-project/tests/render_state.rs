@@ -266,4 +266,7 @@ fn progress_counts_cover_queued_chapters() {
     f.p.mark_ready(b[0], &ready("k2")).unwrap();
     let n = a.len() as u32;
     assert_eq!(f.p.progress_counts().unwrap(), (n - 2, 1, 1));
+    // 完成的章仍计入就绪和失败，不再计入待合成
+    f.p.set_job_state(c1, aw_project::JobState::Done).unwrap();
+    assert_eq!(f.p.progress_counts().unwrap(), (0, 1, 1));
 }

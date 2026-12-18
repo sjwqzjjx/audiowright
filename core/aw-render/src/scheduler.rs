@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 调度循环：取下一句 → 缓存命中直接就绪 → 否则提交引擎；同时在飞 ≤ 并发数。
+//! 循环独占项目的写连接，跑在渲染线程的 current_thread 运行时上。
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Instant;
+
+use aw_project::{Project, ProjectError, ReadyInfo, RenderCandidate, SegmentKind, SegmentStatus};
+use futures::future::{AbortHandle, Abortable, Aborted, BoxFuture};
+use futures::stream::{FuturesUnordered, StreamExt};
+use tokio::sync::mpsc;
+
+use crate::cache::AudioCache;
+use crate::engine::{Synth, SynthAudio, SynthError, SynthRequest};
+use crate::events::{RenderEvent, RenderListener};
+use crate::key::{VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed};
+use crate::renderer::{Command, RendererConfig};
+
+/// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃。
+pub(crate) struct Job {
+    pub id: i64,
+    pub chapter_id: i64,
+    pub key: String,
+    pub ticket: u64,
+}
+
+pub(crate) type Outcome = Result<Result<SynthAudio, SynthError>, Aborted>;
+
+pub(crate) struct InFlight {
+    pub chapter_id: i64,
+    pub ticket: u64,
+    pub abort: AbortHandle,
+}
+
+pub(crate) struct Scheduler {
+    pub project: Project,
+    pub cache: AudioCache,
+    pub engine: Arc<dyn Synth>,
+    pub listener: Arc<dyn RenderListener>,
+    pub concurrency: usize,
+    pub lookahead: u32,
+    pub voice_default: String,
+    pub book_seed: u64,
+    pub book_voice: Option<String>,
+    pub futures: FuturesUnordered<BoxFuture<'static, (Job, Outcome)>>,
+    pub in_flight: HashMap<i64, InFlight>,
+    pub next_ticket: u64,
+    pub attempts: HashMap<i64, u32>,
+    /// 换一版的句子 (segment_id, chapter_id)，最高优先级。
+    pub regen: VecDeque<(i64, i64)>,
+    /// 播放提示 (segment_id, chapter_id)。
+    pub hint: Option<(i64, i64)>,
+    pub focus: Option<i64>,
+    pub paused: bool,
+    pub engine_down: bool,
+    pub idle_sent: bool,
+    pub progress_dirty: bool,
+    pub last_progress: Option<Instant>,
+}
+
+impl Scheduler {
+    pub fn new(
+        project: Project,
+        engine: Arc<dyn Synth>,
+        listener: Arc<dyn RenderListener>,
+        config: RendererConfig,
+    ) -> Result<Self, ProjectError> {
+        Ok(Self {
+            cache: AudioCache::new(project.path()),
+            book_seed: project.book_seed()?,
+            book_voice: project.default_voice_id()?,
+            project,
+            engine,
+            listener,
+            concurrency: usize::try_from(config.concurrency.max(1)).unwrap_or(1),
+            lookahead: config.lookahead,
+            voice_default: config.voice_id_default,
+            futures: FuturesUnordered::new(),
+            in_flight: HashMap::new(),
+            next_ticket: 0,
+            attempts: HashMap::new(),
+            regen: VecDeque::new(),
+            hint: None,
+            focus: None,
+            paused: false,
+            engine_down: false,
+            idle_sent: false,
+            progress_dirty: false,
+            last_progress: None,
+        })
+    }
+
+    pub fn emit(&self, event: RenderEvent) {
+        self.listener.on_event(event);
+    }
+
+    pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Command>) {
+        loop {
+            if let Err(e) = self.fill() {
+                self.halt(&e);
+            }
+            self.check_idle();
+            let deadline = self.progress_deadline().map(tokio::time::Instant::from_std);
+            tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    None => break self.stop(None),
+                    Some(Command::Shutdown(reply)) => break self.stop(reply),
+                    Some(cmd) => self.handle(cmd),
+                },
+                Some((job, outcome)) = self.futures.next(), if !self.futures.is_empty() => {
+                    if let Err(e) = self.complete(job, outcome) {
+                        self.halt(&e);
+                    }
+                }
+                () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
+                    if deadline.is_some() => self.flush_progress(),
+            }
+        }
+    }
+
+    /// 数据库读写失败：暂停循环并告诉界面，等 `resume` 再试。
+    pub fn halt(&mut self, e: &ProjectError) {
+        self.paused = true;
+        self.emit(RenderEvent::EngineUnavailable {
+            message: format!("渲染暂停：{e}"),
+        });
+    }
+
+    fn can_take(&self) -> bool {
+        !self.paused && !self.engine_down && self.in_flight.len() < self.concurrency
+    }
+
+    /// 在并发允许的范围内不断取句。缓存命中、停顿句当场就绪，不占并发。
+    fn fill(&mut self) -> Result<(), ProjectError> {
+        while self.can_take() {
+            let Some(c) = self.pick()? else { break };
+            self.idle_sent = false;
+            self.begin(c)?;
+        }
+        Ok(())
+    }
+
+    fn renderable(&self, c: &RenderCandidate) -> bool {
+        matches!(c.status, SegmentStatus::Pending | SegmentStatus::Stale)
+            && !self.in_flight.contains_key(&c.id)
+    }
+
+    fn first_renderable(&self, list: Vec<RenderCandidate>) -> Option<RenderCandidate> {
+        list.into_iter().find(|c| self.renderable(c))
+    }
+
+    /// 选下一句：换一版 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
+    fn pick(&mut self) -> Result<Option<RenderCandidate>, ProjectError> {
+        while let Some((id, _)) = self.regen.pop_front() {
+            let c = self.project.candidate(id)?;
+            if self.renderable(&c) {
+                return Ok(Some(c));
+            }
+        }
+        if let Some((seg, _)) = self.hint {
+            let list = self.project.lookahead_from(seg, self.lookahead)?;
+            if let Some(c) = self.first_renderable(list) {
+                return Ok(Some(c));
+            }
+        }
+        let window = u32::try_from(self.concurrency + 1).unwrap_or(u32::MAX);
+        if let Some(ch) = self.focus {
+            let list = self.project.unready_in_chapter(ch, window)?;
+            if let Some(c) = self.first_renderable(list) {
+                return Ok(Some(c));
+            }
+        }
+        for ch in self.project.queued_job_chapters()? {
+            let list = self.project.unready_in_chapter(ch, window)?;
+            let busy = self.in_flight.values().any(|f| f.chapter_id == ch);
+            match self.first_renderable(list) {
+                Some(c) => return Ok(Some(c)),
+                None if !busy => self.finish_job(ch)?,
+                None => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// 处理选中的一句：停顿 / 空白 / 缓存命中当场就绪，否则提交引擎。
+    fn begin(&mut self, c: RenderCandidate) -> Result<(), ProjectError> {
+        if c.kind == SegmentKind::Pause || c.text_spoken.trim().is_empty() {
+            let info = ReadyInfo {
+                render_key: None,
+                model_id: None,
+                duration_ms: c.pause_ms.unwrap_or(0),
+            };
+            return self.ready(c.id, c.chapter_id, &info, true);
+        }
+        let code = c.lang.as_code();
+        let Some(language) = engine_language(code) else {
+            return self.give_up(c.id, c.chapter_id, &format!("不支持的语言：{code}"));
+        };
+        let voice = resolve_voice(
+            None,
+            c.character_voice.as_deref(),
+            self.book_voice.as_deref(),
+            &self.voice_default,
+        );
+        let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
+        let key = render_key(&c.text_spoken, &voice, VOICE_VERSION, code, seed);
+        if let Some(ms) = self.cache.probe(&key) {
+            let info = ReadyInfo {
+                model_id: self.project.model_for_key(&key)?,
+                render_key: Some(key),
+                duration_ms: ms,
+            };
+            return self.ready(c.id, c.chapter_id, &info, true);
+        }
+        self.project.mark_rendering(c.id)?;
+        self.emit(RenderEvent::SegmentStarted {
+            segment_id: c.id,
+            chapter_id: c.chapter_id,
+        });
+        let req = SynthRequest {
+            text: c.text_spoken,
+            voice_id: voice,
+            language: language.to_string(),
+            seed,
+        };
+        self.submit(c.id, c.chapter_id, key, req);
+        Ok(())
+    }
+
+    fn submit(&mut self, id: i64, chapter_id: i64, key: String, req: SynthRequest) {
+        self.next_ticket += 1;
+        let ticket = self.next_ticket;
+        let (abort, registration) = AbortHandle::new_pair();
+        let engine = Arc::clone(&self.engine);
+        let job = Job {
+            id,
+            chapter_id,
+            key,
+            ticket,
+        };
+        let work = Abortable::new(async move { engine.synthesize(req).await }, registration);
+        self.futures
+            .push(Box::pin(async move { (job, work.await) }));
+        self.in_flight.insert(
+            id,
+            InFlight {
+                chapter_id,
+                ticket,
+                abort,
+            },
+        );
+    }
+
+    /// 没事可做且没有在飞请求时发一次 Idle（进度事件先发完）。
+    fn check_idle(&mut self) {
+        let busy = self.paused || self.engine_down || !self.in_flight.is_empty();
+        if busy || self.idle_sent || self.progress_dirty {
+            return;
+        }
+        self.idle_sent = true;
+        self.emit(RenderEvent::Idle);
+    }
+}

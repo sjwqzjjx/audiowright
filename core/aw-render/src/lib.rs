@@ -10,3 +10,13 @@ pub use cache::{AudioCache, GcStats};
 pub use key::{
     KEY_VERSION, VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed,
 };
+mod control;
+mod engine;
+mod events;
+mod outcome;
+mod renderer;
+mod scheduler;
+
+pub use engine::{Synth, SynthAudio, SynthError, SynthRequest};
+pub use events::{RenderEvent, RenderListener};
+pub use renderer::{RenderError, Renderer, RendererConfig};

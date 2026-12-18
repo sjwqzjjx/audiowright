@@ -128,13 +128,14 @@ impl Project {
         .collect()
     }
 
-    /// 进度事件的口径：排队中的章里 (未就绪且未失败, 就绪, 失败) 句数。
+    /// 进度事件的口径（按渲染队列）：排队中的章里还没就绪且没失败的句数，
+    /// 以及排队中和已完成的章里就绪、失败的句数。返回 (queued, ready, failed)。
     pub fn progress_counts(&self) -> Result<(u32, u32, u32), ProjectError> {
         Ok(self.conn.query_row(
-            "SELECT COALESCE(SUM(status NOT IN ('Ready', 'Failed')), 0), \
-             COALESCE(SUM(status = 'Ready'), 0), COALESCE(SUM(status = 'Failed'), 0) \
-             FROM segment WHERE chapter_id IN \
-             (SELECT chapter_id FROM render_job WHERE state = 'Queued')",
+            "SELECT COALESCE(SUM(j.state = 'Queued' AND s.status NOT IN ('Ready', 'Failed')), 0), \
+             COALESCE(SUM(s.status = 'Ready'), 0), COALESCE(SUM(s.status = 'Failed'), 0) \
+             FROM segment s JOIN render_job j ON j.chapter_id = s.chapter_id \
+             WHERE j.state IN ('Queued', 'Done')",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?)

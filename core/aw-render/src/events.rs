@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 渲染器推送的事件（设计 §3.4）。
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderEvent {
+    SegmentStarted {
+        segment_id: i64,
+        chapter_id: i64,
+    },
+    /// `cached`：没有调用引擎（缓存命中，或停顿句 / 空白句）。
+    SegmentReady {
+        segment_id: i64,
+        chapter_id: i64,
+        duration_ms: u32,
+        cached: bool,
+    },
+    SegmentFailed {
+        segment_id: i64,
+        chapter_id: i64,
+        message: String,
+        will_retry: bool,
+    },
+    ChapterReady {
+        chapter_id: i64,
+    },
+    /// 至多每 250 ms 一次。
+    Progress {
+        queued_segments: u32,
+        ready_segments: u32,
+        failed_segments: u32,
+    },
+    /// 循环已暂停，等 `resume()`。
+    EngineUnavailable {
+        message: String,
+    },
+    /// 没有可做的事了。
+    Idle,
+}
+
+/// **线程约束**：`on_event` 在渲染器自己的线程上同步调用，必须立即返回；
+/// 不要在里面调用渲染器的阻塞方法（会返回 `RenderError::Reentrant`）。
+pub trait RenderListener: Send + Sync {
+    fn on_event(&self, event: RenderEvent);
+}

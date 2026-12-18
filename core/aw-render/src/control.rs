@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 处理渲染器发来的命令：排队、提示、取消、暂停、换一版、清理缓存、停止。
+
+use aw_project::{JobState, ProjectError};
+
+use crate::cache::GcStats;
+use crate::renderer::{Command, RenderError, Target};
+use crate::scheduler::Scheduler;
+
+impl Scheduler {
+    pub fn handle(&mut self, cmd: Command) {
+        match cmd {
+            Command::Enqueue(target, reply) => {
+                let r = self.enqueue(target).map_err(RenderError::from);
+                self.idle_sent = false;
+                let _ = reply.send(r);
+            }
+            Command::Hint(seg) => {
+                // 句子不存在时忽略提示
+                self.hint = self
+                    .project
+                    .candidate(seg)
+                    .ok()
+                    .map(|c| (seg, c.chapter_id));
+            }
+            Command::Focus(ch) => self.focus = ch,
+            Command::CancelChapter(ch) => {
+                if let Err(e) = self.cancel_chapter(ch) {
+                    self.halt(&e);
+                }
+            }
+            Command::CancelAll => {
+                if let Err(e) = self.cancel_all() {
+                    self.halt(&e);
+                }
+            }
+            Command::Pause => self.paused = true,
+            Command::Resume => {
+                self.paused = false;
+                self.engine_down = false;
+                self.idle_sent = false;
+            }
+            Command::Regenerate(seg, reply) => {
+                let r = self.regenerate(seg).map_err(RenderError::from);
+                let _ = reply.send(r);
+            }
+            Command::Gc(reply) => {
+                let _ = reply.send(self.gc());
+            }
+            // run 循环自己处理 Shutdown
+            Command::Shutdown(_) => {}
+        }
+    }
+
+    fn enqueue(&mut self, target: Target) -> Result<u32, ProjectError> {
+        let chapters = match target {
+            Target::Chapter(id) => vec![id],
+            Target::Volume(id) => self.project.volume_chapter_ids(id)?,
+            Target::Book => self.project.book_chapter_ids()?,
+        };
+        self.project.enqueue_chapters(&chapters, 0)
+    }
+
+    /// 中止在飞请求（丢弃 future 即通知引擎取消），句子改回待合成。
+    fn abort_where(&mut self, pred: impl Fn(i64, i64) -> bool) -> Result<(), ProjectError> {
+        let ids: Vec<i64> = self
+            .in_flight
+            .iter()
+            .filter(|(id, f)| pred(**id, f.chapter_id))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(f) = self.in_flight.remove(&id) {
+                f.abort.abort();
+                self.project.mark_pending(id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel_chapter(&mut self, ch: i64) -> Result<(), ProjectError> {
+        self.project.set_job_state(ch, JobState::Cancelled)?;
+        if self.focus == Some(ch) {
+            self.focus = None;
+        }
+        if self.hint.is_some_and(|(_, c)| c == ch) {
+            self.hint = None;
+        }
+        self.regen.retain(|&(_, c)| c != ch);
+        self.abort_where(|_, c| c == ch)
+    }
+
+    fn cancel_all(&mut self) -> Result<(), ProjectError> {
+        self.project.cancel_all_jobs()?;
+        self.focus = None;
+        self.hint = None;
+        self.regen.clear();
+        self.abort_where(|_, _| true)
+    }
+
+    fn regenerate(&mut self, seg: i64) -> Result<(), ProjectError> {
+        let c = self.project.candidate(seg)?;
+        self.abort_where(|id, _| id == seg)?;
+        self.attempts.remove(&seg);
+        self.project.bump_nonce(seg)?;
+        self.regen.push_front((seg, c.chapter_id));
+        self.idle_sent = false;
+        Ok(())
+    }
+
+    fn gc(&self) -> Result<GcStats, RenderError> {
+        let keys = self.project.referenced_render_keys()?;
+        self.cache
+            .gc(&keys)
+            .map_err(|e| RenderError::Io(e.to_string()))
+    }
+
+    /// 停止：中止全部在飞请求并改回待合成，然后回复等待方。
+    pub fn stop(&mut self, reply: Option<futures::channel::oneshot::Sender<()>>) {
+        // 停止时写库失败也要继续退出；遗留的 Rendering 下次打开项目时复位
+        let _ = self.abort_where(|_, _| true);
+        if let Some(r) = reply {
+            let _ = r.send(());
+        }
+    }
+}
