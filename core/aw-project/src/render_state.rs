@@ -37,7 +37,10 @@ pub struct RenderCandidate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadyInfo {
     pub render_key: Option<String>,
+    /// 推理服务实际用的模型（内存不够时可能回退，与档位不同）。
     pub model_id: Option<String>,
+    /// 合成时的首选模型档位（进了缓存键）。
+    pub model_profile: Option<String>,
     pub duration_ms: u32,
 }
 
@@ -291,8 +294,16 @@ impl Project {
     pub fn mark_ready(&self, id: i64, rev: i64, info: &ReadyInfo) -> Result<bool, ProjectError> {
         let n = self.conn.execute(
             "UPDATE segment SET render_key = ?1, model_id = ?2, duration_ms = ?3, status = 'Ready', \
-             rendered_at = ?4, error = NULL WHERE id = ?5 AND rev = ?6",
-            params![info.render_key, info.model_id, info.duration_ms, now_secs(), id, rev],
+             rendered_at = ?4, error = NULL, model_profile = ?7 WHERE id = ?5 AND rev = ?6",
+            params![
+                info.render_key,
+                info.model_id,
+                info.duration_ms,
+                now_secs(),
+                id,
+                rev,
+                info.model_profile
+            ],
         )?;
         Ok(n > 0)
     }
@@ -327,12 +338,15 @@ impl Project {
         })
     }
 
-    /// 用户换了模型档位：用别的模型合成的就绪句置 Stale（不知道模型的不动）。返回句数。
-    pub fn mark_stale_unless_model(&self, model_id: &str) -> Result<u32, ProjectError> {
+    /// 用户换了模型档位：不是用这个档位合成的就绪句置 Stale（rev + 1）。返回句数。
+    /// 按档位而不是实际模型比较：服务因内存回退到小模型时，档位不变就不重做，避免反复命中同一键。
+    /// 停顿句、空白句没有缓存键，不受影响；v4 之前合成的句子没有档位，一律置过时。
+    pub fn mark_stale_unless_profile(&self, model_profile: &str) -> Result<u32, ProjectError> {
         let n = self.conn.execute(
             "UPDATE segment SET status = 'Stale', rev = rev + 1 \
-             WHERE status = 'Ready' AND model_id IS NOT NULL AND model_id != ?1",
-            [model_id],
+             WHERE status = 'Ready' AND render_key IS NOT NULL \
+             AND (model_profile IS NULL OR model_profile != ?1)",
+            [model_profile],
         )?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }

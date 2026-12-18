@@ -75,6 +75,7 @@ fn config() -> RendererConfig {
         concurrency: 2,
         voice_id_default: "qwen3:Vivian".into(),
         lookahead: 8,
+        model_profile: "fake-small".into(),
     }
 }
 
@@ -140,13 +141,13 @@ fn renders_chapter_through_ffi() {
     assert_eq!((queue[0].ready, queue[0].total), (3, 3));
     assert_eq!(
         project
-            .mark_stale_unless_model("fake-small".into())
+            .mark_stale_unless_profile("fake-small".into())
             .unwrap(),
         0
     );
     assert_eq!(
         project
-            .mark_stale_unless_model("fake-large".into())
+            .mark_stale_unless_profile("fake-large".into())
             .unwrap(),
         3
     );

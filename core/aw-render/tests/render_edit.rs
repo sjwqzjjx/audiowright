@@ -18,7 +18,14 @@ fn expected_key(path: &Path, id: i64) -> String {
     let p = Project::open(path).unwrap();
     let spoken = p.segment(id).unwrap().text_spoken;
     let seed = segment_seed(p.book_seed().unwrap(), &spoken, 0);
-    render_key(&spoken, common::VOICE, VOICE_VERSION, "zh", seed)
+    render_key(
+        &spoken,
+        common::VOICE,
+        VOICE_VERSION,
+        "zh",
+        seed,
+        common::PROFILE,
+    )
 }
 
 fn stored_key(path: &Path, id: i64) -> Option<String> {

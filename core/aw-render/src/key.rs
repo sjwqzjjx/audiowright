@@ -4,7 +4,7 @@
 //! 缓存键、每句种子、声音选择、引擎语言名。
 
 /// 缓存键算法版本。改了键的组成就加 1，旧缓存自然失效。
-pub const KEY_VERSION: u32 = 1;
+pub const KEY_VERSION: u32 = 2;
 /// M1 的声音没有版本概念，固定为 1。
 pub const VOICE_VERSION: u32 = 1;
 
@@ -14,14 +14,17 @@ fn field(h: &mut blake3::Hasher, bytes: &[u8]) {
     h.update(bytes);
 }
 
-/// `blake3(KEY_VERSION ‖ text_spoken ‖ voice_id ‖ voice_version ‖ language ‖ seed)` 的十六进制。
-/// 模型不进键（推理服务自动选模型，调用前不知道）。
+/// `blake3(KEY_VERSION ‖ text_spoken ‖ voice_id ‖ voice_version ‖ language ‖ seed ‖ model_profile)`
+/// 的十六进制。`model_profile` 是 App 按推理设置算出的首选模型档位（不是服务实际用的模型：
+/// 服务因内存回退时实际模型调用前不知道，存在句子的 model_id 上）。档位变了键就变，
+/// 换档后过时的句子不会命中旧档位的缓存。
 pub fn render_key(
     text_spoken: &str,
     voice_id: &str,
     voice_version: u32,
     language: &str,
     seed: u64,
+    model_profile: &str,
 ) -> String {
     let mut h = blake3::Hasher::new();
     field(&mut h, &KEY_VERSION.to_le_bytes());
@@ -30,6 +33,7 @@ pub fn render_key(
     field(&mut h, &voice_version.to_le_bytes());
     field(&mut h, language.as_bytes());
     field(&mut h, &seed.to_le_bytes());
+    field(&mut h, model_profile.as_bytes());
     h.finalize().to_hex().to_string()
 }
 

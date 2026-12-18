@@ -17,6 +17,7 @@ use aw_render::{
 };
 
 pub const VOICE: &str = "qwen3:Vivian";
+pub const PROFILE: &str = "fake-small";
 pub const WAIT: Duration = Duration::from_secs(20);
 
 /// `chapters` 章，每章 `per` 个单句段落。
@@ -233,6 +234,7 @@ pub fn config(concurrency: u32) -> RendererConfig {
         concurrency,
         voice_id_default: VOICE.into(),
         lookahead: 8,
+        model_profile: PROFILE.into(),
     }
 }
 

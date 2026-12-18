@@ -75,7 +75,7 @@ final class RendererFlowTests: XCTestCase {
             engine: XpcTtsEngine(client: client),
             listener: log,
             config: RendererConfig(concurrency: UInt32(max(status.lanes, 1)), voiceIdDefault: "qwen3:\(voice)",
-                                   lookahead: UInt32(Self.segmentCount))
+                                   lookahead: UInt32(Self.segmentCount), modelProfile: model.rawValue)
         )
         let started = Date()
         renderer.hintPlayback(segmentId: segments[0].id)

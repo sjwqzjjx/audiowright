@@ -43,6 +43,7 @@ impl Scheduler {
                         let info = ReadyInfo {
                             render_key: Some(job.key),
                             model_id: Some(model_id),
+                            model_profile: Some(self.model_profile.clone()),
                             duration_ms: ms,
                         };
                         self.ready(job.id, job.chapter_id, job.rev, &info, false)

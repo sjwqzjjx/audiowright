@@ -16,26 +16,27 @@ fn pcm(samples: &[f32]) -> Vec<u8> {
 
 #[test]
 fn key_is_stable_hex_and_sensitive_to_every_field() {
-    assert_eq!((KEY_VERSION, VOICE_VERSION), (1, 1));
-    let base = render_key("你好。", "qwen3:Vivian", 1, "zh", 7);
-    assert_eq!(base, render_key("你好。", "qwen3:Vivian", 1, "zh", 7));
+    assert_eq!((KEY_VERSION, VOICE_VERSION), (2, 1));
+    let base = render_key("你好。", "qwen3:Vivian", 1, "zh", 7, "p");
+    assert_eq!(base, render_key("你好。", "qwen3:Vivian", 1, "zh", 7, "p"));
     assert_eq!(base.len(), 64);
     assert!(
         base.chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
     let variants = [
-        render_key("你好！", "qwen3:Vivian", 1, "zh", 7),
-        render_key("你好。", "qwen3:Ryan", 1, "zh", 7),
-        render_key("你好。", "qwen3:Vivian", 2, "zh", 7),
-        render_key("你好。", "qwen3:Vivian", 1, "en", 7),
-        render_key("你好。", "qwen3:Vivian", 1, "zh", 8),
+        render_key("你好！", "qwen3:Vivian", 1, "zh", 7, "p"),
+        render_key("你好。", "qwen3:Ryan", 1, "zh", 7, "p"),
+        render_key("你好。", "qwen3:Vivian", 2, "zh", 7, "p"),
+        render_key("你好。", "qwen3:Vivian", 1, "en", 7, "p"),
+        render_key("你好。", "qwen3:Vivian", 1, "zh", 8, "p"),
+        render_key("你好。", "qwen3:Vivian", 1, "zh", 7, "q"),
     ];
     assert!(variants.iter().all(|k| *k != base));
     // 字段边界不歧义
     assert_ne!(
-        render_key("ab", "c", 1, "zh", 0),
-        render_key("a", "bc", 1, "zh", 0)
+        render_key("ab", "c", 1, "zh", 0, "p"),
+        render_key("a", "bc", 1, "zh", 0, "p")
     );
 }
 

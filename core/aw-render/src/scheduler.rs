@@ -54,6 +54,7 @@ pub(crate) struct Scheduler {
     pub concurrency: usize,
     pub lookahead: u32,
     pub voice_default: String,
+    pub model_profile: String,
     pub book_seed: u64,
     pub book_voice: Option<String>,
     pub futures: FuturesUnordered<BoxFuture<'static, (Job, Outcome)>>,
@@ -89,6 +90,7 @@ impl Scheduler {
             concurrency: usize::try_from(config.concurrency.max(1)).unwrap_or(1),
             lookahead: config.lookahead,
             voice_default: config.voice_id_default,
+            model_profile: config.model_profile,
             futures: FuturesUnordered::new(),
             in_flight: HashMap::new(),
             next_ticket: 0,
@@ -221,6 +223,7 @@ impl Scheduler {
             let info = ReadyInfo {
                 render_key: None,
                 model_id: None,
+                model_profile: None,
                 duration_ms: c.pause_ms.unwrap_or(0),
             };
             return self.ready(c.id, c.chapter_id, c.rev, &info, true);
@@ -237,10 +240,18 @@ impl Scheduler {
             &self.voice_default,
         );
         let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
-        let key = render_key(&c.text_spoken, &voice, VOICE_VERSION, code, seed);
+        let key = render_key(
+            &c.text_spoken,
+            &voice,
+            VOICE_VERSION,
+            code,
+            seed,
+            &self.model_profile,
+        );
         if let Some(ms) = self.cache.probe(&key) {
             let info = ReadyInfo {
                 model_id: self.project.model_for_key(&key)?,
+                model_profile: Some(self.model_profile.clone()),
                 render_key: Some(key),
                 duration_ms: ms,
             };

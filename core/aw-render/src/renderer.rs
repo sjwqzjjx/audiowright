@@ -24,6 +24,9 @@ pub struct RendererConfig {
     pub voice_id_default: String,
     /// 播放位置之后优先渲染的句数。
     pub lookahead: u32,
+    /// 首选模型档位（App 按推理设置算出的模型 id，如 "qwen3-tts-1.7b-customvoice-8bit"），进缓存键。
+    /// 换档位时先 `Project::mark_stale_unless_profile`，再用新档位启动渲染器。
+    pub model_profile: String,
 }
 
 impl Default for RendererConfig {
@@ -32,6 +35,7 @@ impl Default for RendererConfig {
             concurrency: 2,
             voice_id_default: String::new(),
             lookahead: 8,
+            model_profile: String::new(),
         }
     }
 }

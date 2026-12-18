@@ -44,6 +44,7 @@ fn ready(key: &str) -> ReadyInfo {
     ReadyInfo {
         render_key: Some(key.into()),
         model_id: Some("m-small".into()),
+        model_profile: Some("p-small".into()),
         duration_ms: 1200,
     }
 }
@@ -212,34 +213,37 @@ fn volume_and_book_status_ignore_non_narrated() {
 }
 
 #[test]
-fn mark_stale_unless_model_skips_null_and_same() {
+fn mark_stale_unless_profile_compares_profile_not_model() {
     let f = fixture();
     let all = ids(&f.p, f.chapters[1].id);
     f.p.mark_ready(all[0], 0, &ready("a")).unwrap();
-    f.p.mark_ready(
-        all[1],
-        0,
-        &ReadyInfo {
-            render_key: Some("b".into()),
-            model_id: Some("m-large".into()),
-            duration_ms: 10,
-        },
-    )
-    .unwrap();
-    f.p.mark_ready(
-        all[2],
-        0,
-        &ReadyInfo {
-            render_key: Some("c".into()),
-            model_id: None,
-            duration_ms: 10,
-        },
-    )
-    .unwrap();
-    assert_eq!(f.p.mark_stale_unless_model("m-small").unwrap(), 1);
+    // 档位 p-small，但服务回退到别的模型：按档位比，不置过时
+    let fallback = ReadyInfo {
+        model_id: Some("m-other".into()),
+        ..ready("b")
+    };
+    f.p.mark_ready(all[1], 0, &fallback).unwrap();
+    // v4 之前合成、没有档位的句子
+    let legacy = ReadyInfo {
+        model_profile: None,
+        ..ready("c")
+    };
+    f.p.mark_ready(all[2], 0, &legacy).unwrap();
+    // 停顿句 / 空白句没有键
+    let blank = ReadyInfo {
+        render_key: None,
+        model_profile: None,
+        ..ready("x")
+    };
+    f.p.mark_ready(all[3], 0, &blank).unwrap();
+    assert_eq!(f.p.mark_stale_unless_profile("p-small").unwrap(), 1);
     assert_eq!(f.p.segment(all[0]).unwrap().status, SegmentStatus::Ready);
-    assert_eq!(f.p.segment(all[1]).unwrap().status, SegmentStatus::Stale);
-    assert_eq!(f.p.segment(all[2]).unwrap().status, SegmentStatus::Ready);
+    assert_eq!(f.p.segment(all[1]).unwrap().status, SegmentStatus::Ready);
+    assert_eq!(f.p.segment(all[2]).unwrap().status, SegmentStatus::Stale);
+    assert_eq!(f.p.segment(all[3]).unwrap().status, SegmentStatus::Ready);
+    // 置过时同时 rev + 1：在飞的旧档位结果回来会被丢弃
+    assert!(!f.p.mark_ready(all[2], 0, &legacy).unwrap());
+    assert_eq!(f.p.mark_stale_unless_profile("p-large").unwrap(), 2);
 }
 
 #[test]

@@ -19,6 +19,10 @@ pub struct RendererConfig {
     pub voice_id_default: String,
     /// 播放位置之后优先渲染的句数（建议 8）。
     pub lookahead: u32,
+    /// 首选模型档位：App 按推理设置算出的模型 id（`ModelID` 的原始值，例如
+    /// "qwen3-tts-1.7b-customvoice-8bit"）。进缓存键；换档位时先调
+    /// `Project.mark_stale_unless_profile`，再用新档位重新 `start`。
+    pub model_profile: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -159,6 +163,7 @@ impl Renderer {
             concurrency: config.concurrency,
             voice_id_default: config.voice_id_default,
             lookahead: config.lookahead,
+            model_profile: config.model_profile,
         };
         let inner = aw_render::Renderer::start(
             &path,

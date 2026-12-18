@@ -92,8 +92,9 @@ impl Project {
             .map(|p| p.to_string_lossy().into_owned()))
     }
 
-    /// 用户换了模型档位：用别的模型合成的就绪句标为 Stale，返回句数。
-    pub fn mark_stale_unless_model(&self, model_id: String) -> Result<u32, ProjectError> {
-        Ok(self.lock()?.mark_stale_unless_model(&model_id)?)
+    /// 用户换了模型档位：不是用这个档位合成的就绪句标为 Stale，返回句数。之后用新档位
+    /// （`RendererConfig.model_profile`）启动渲染器并重新排队，这些句子会真正重新合成。
+    pub fn mark_stale_unless_profile(&self, model_profile: String) -> Result<u32, ProjectError> {
+        Ok(self.lock()?.mark_stale_unless_profile(&model_profile)?)
     }
 }
