@@ -65,6 +65,9 @@ pub enum ProjectError {
     Cancelled { message: String },
     #[error("{message}")]
     Invalid { message: String },
+    /// 项目已经有一个渲染器在运行（先 `shutdown` 旧的再 `start`）。
+    #[error("{message}")]
+    Busy { message: String },
 }
 
 impl From<aw_project::ProjectError> for ProjectError {
@@ -80,6 +83,7 @@ impl From<aw_project::ProjectError> for ProjectError {
             E::Io(_) => Self::Io { message },
             E::Cancelled => Self::Cancelled { message },
             E::Invalid(_) => Self::Invalid { message },
+            E::Busy(_) => Self::Busy { message },
         }
     }
 }

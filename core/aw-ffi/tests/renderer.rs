@@ -173,7 +173,24 @@ fn unavailable_and_gc_and_errors() {
     ));
     let stats = r.gc_cache().unwrap();
     assert_eq!(stats.removed_files, 0);
+    // 同一项目第二个渲染器被拒绝
+    let second = Renderer::start(
+        project.clone(),
+        Arc::new(FakeTts::default()),
+        events.clone(),
+        config(),
+    );
+    assert!(matches!(second, Err(aw_ffi::ProjectError::Busy { .. })));
     futures::executor::block_on(r.shutdown());
+    // shutdown 返回后锁已释放
+    let again = Renderer::start(
+        project.clone(),
+        Arc::new(FakeTts::default()),
+        events,
+        config(),
+    )
+    .unwrap();
+    futures::executor::block_on(again.shutdown());
     // 停止后调用返回 Stopped
     assert!(matches!(
         r.enqueue_chapter(ch),

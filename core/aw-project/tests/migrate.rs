@@ -83,8 +83,8 @@ fn v1_project_migrates_on_open() {
     let segs = p.segments(1, 0, 10).unwrap();
     assert_eq!(segs.len(), 2);
     assert_eq!(segs[1].text_raw, "正文。");
-    // 遗留的 Rendering 复位为 Pending
-    assert_eq!(segs[1].status, SegmentStatus::Pending);
+    // 打开项目不复位遗留的 Rendering（由拿到渲染锁的渲染器复位）
+    assert_eq!(segs[1].status, SegmentStatus::Rendering);
     drop(p);
     // 再次打开不重复迁移、种子不变
     let p = Project::open(&path).unwrap();
@@ -92,7 +92,7 @@ fn v1_project_migrates_on_open() {
 }
 
 #[test]
-fn rendering_reset_on_open() {
+fn reset_rendering_returns_to_pending() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = common::create(dir.path(), common::SAMPLE);
     let conn = Connection::open(path.join("project.sqlite")).unwrap();
@@ -101,6 +101,7 @@ fn rendering_reset_on_open() {
     drop(conn);
     let p = Project::open(&path).unwrap();
     let ch = p.chapters().unwrap()[1].id;
+    assert!(p.reset_rendering().unwrap() > 0);
     assert!(
         p.segments(ch, 0, 100)
             .unwrap()

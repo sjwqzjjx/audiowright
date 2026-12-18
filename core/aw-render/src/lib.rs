@@ -13,6 +13,7 @@ pub use key::{
 mod control;
 mod engine;
 mod events;
+mod lock;
 mod outcome;
 mod progress;
 mod renderer;
@@ -20,4 +21,5 @@ mod scheduler;
 
 pub use engine::{Synth, SynthAudio, SynthError, SynthRequest};
 pub use events::{RenderEvent, RenderListener};
+pub use lock::LOCK_FILE;
 pub use renderer::{RenderError, Renderer, RendererConfig};

@@ -17,6 +17,7 @@ use crate::cache::AudioCache;
 use crate::engine::{Synth, SynthAudio, SynthError, SynthRequest};
 use crate::events::{RenderEvent, RenderListener};
 use crate::key::{VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed};
+use crate::lock::RenderLock;
 use crate::progress::ProgressTracker;
 use crate::renderer::{Command, RendererConfig};
 
@@ -53,6 +54,8 @@ pub(crate) struct InFlight {
 
 pub(crate) struct Scheduler {
     pub project: Project,
+    /// 项目级渲染锁，停止时先释放再回复 shutdown 的等待方。
+    pub lock: Option<RenderLock>,
     pub cache: AudioCache,
     pub engine: Arc<dyn Synth>,
     pub listener: Arc<dyn RenderListener>,
@@ -82,6 +85,7 @@ pub(crate) struct Scheduler {
 impl Scheduler {
     pub fn new(
         project: Project,
+        lock: RenderLock,
         engine: Arc<dyn Synth>,
         listener: Arc<dyn RenderListener>,
         config: RendererConfig,
@@ -89,6 +93,7 @@ impl Scheduler {
         let mut progress = ProgressTracker::default();
         progress.reload(&project.progress_by_chapter()?);
         Ok(Self {
+            lock: Some(lock),
             progress,
             cache: AudioCache::new(project.path()),
             book_seed: project.book_seed()?,

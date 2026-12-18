@@ -134,10 +134,13 @@ impl Scheduler {
             .map_err(|e| RenderError::Io(e.to_string()))
     }
 
-    /// 停止：中止全部在飞请求并改回待合成，然后回复等待方。
+    /// 停止：中止全部在飞请求并改回待合成，丢弃请求 future（引擎随之取消）、释放项目锁，
+    /// 然后回复等待方——`shutdown` 返回后可以立即重新启动渲染器。
     pub fn stop(&mut self, reply: Option<futures::channel::oneshot::Sender<()>>) {
-        // 停止时写库失败也要继续退出；遗留的 Rendering 下次打开项目时复位
+        // 停止时写库失败也要继续退出；遗留的 Rendering 下次渲染器启动时复位
         let _ = self.abort_where(|_, _| true);
+        self.futures.clear();
+        self.lock = None;
         if let Some(r) = reply {
             let _ = r.send(());
         }

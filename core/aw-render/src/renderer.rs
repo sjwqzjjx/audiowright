@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use crate::cache::GcStats;
 use crate::engine::Synth;
 use crate::events::{RenderEvent, RenderListener};
+use crate::lock::RenderLock;
 use crate::scheduler::Scheduler;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,22 +76,26 @@ pub(crate) enum Command {
     Shutdown(Option<futures::channel::oneshot::Sender<()>>),
 }
 
-/// 一个项目的渲染器。drop 时停止（在飞请求取消、句子改回待合成），不等待线程结束。
+/// 一个项目的渲染器。drop 时停止（在飞请求取消、句子改回待合成），不等待线程结束，
+/// 锁在线程退出时才释放；要马上用新配置重启，请先 `shutdown().await`。
 pub struct Renderer {
     tx: mpsc::UnboundedSender<Command>,
     thread: ThreadId,
 }
 
 impl Renderer {
-    /// 打开项目自己的写连接，在新线程上启动调度循环。
+    /// 拿项目级渲染锁、打开项目自己的写连接、把上次遗留的“合成中”复位，在新线程上启动调度循环。
+    /// 同一项目已有渲染器在运行时返回 `ProjectError::Busy`（换配置请先 `shutdown` 旧的）。
     pub fn start(
         project_dir: &Path,
         engine: Arc<dyn Synth>,
         listener: Arc<dyn RenderListener>,
         config: RendererConfig,
     ) -> Result<Self, ProjectError> {
+        let lock = RenderLock::acquire(project_dir)?;
         let project = Project::open(project_dir)?;
-        let scheduler = Scheduler::new(project, engine, Arc::clone(&listener), config)?;
+        project.reset_rendering()?;
+        let scheduler = Scheduler::new(project, lock, engine, Arc::clone(&listener), config)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = std::thread::Builder::new()
             .name("aw-render".into())
@@ -184,7 +189,7 @@ impl Renderer {
         self.call(Command::Gc)
     }
 
-    /// 取消在飞请求、把它们改回待合成，等循环退出后返回。
+    /// 取消在飞请求、把它们改回待合成、释放项目锁后返回；之后可以立即重新 `start`。
     pub async fn shutdown(&self) {
         let (tx, rx) = futures::channel::oneshot::channel();
         if self.tx.send(Command::Shutdown(Some(tx))).is_ok() {

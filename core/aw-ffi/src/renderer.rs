@@ -154,8 +154,13 @@ pub struct Renderer {
 
 #[uniffi::export]
 impl Renderer {
-    /// 打开项目自己的写连接并在后台线程启动调度循环。`project` 只用来取路径，
-    /// 之后照常用它查询和改文字。
+    /// 拿项目级渲染锁（项目包里的 render.lock）、打开项目自己的写连接，把上次遗留的
+    /// “合成中”复位为待合成，在后台线程启动调度循环。`project` 只用来取路径，之后照常用它
+    /// 查询和改文字。同一项目已有渲染器在运行时抛 `ProjectError.Busy`：换配置请先
+    /// `await shutdown()` 再 `start`。
+    ///
+    /// 监听器在渲染线程上被持有到线程退出：监听器若强引用 Renderer 会形成循环，
+    /// 请弱引用，或显式调用 `shutdown()` 停止。
     #[uniffi::constructor]
     pub fn start(
         project: Arc<Project>,

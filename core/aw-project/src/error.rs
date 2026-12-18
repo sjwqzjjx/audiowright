@@ -24,6 +24,9 @@ pub enum ProjectError {
     Cancelled,
     #[error("{0}")]
     Invalid(String),
+    /// 项目正被另一个渲染器使用（同一项目同一时间只能有一个渲染器）。
+    #[error("{0}")]
+    Busy(String),
 }
 
 impl From<io::Error> for ProjectError {

@@ -12,7 +12,7 @@ use crate::schema::{DB_FILE, SCHEMA_VERSION, configure, migrate, seed_from_sql};
 use crate::segments::spoken_for;
 use crate::{ProjectError, SegmentKind, SegmentStatus};
 
-/// 一个打开的 `.awproj` 项目。同一时间只应由一个对象写入。
+/// 一个打开的 `.awproj` 项目。可以同时打开多个（WAL，写时互相等锁）；渲染器另有项目级锁。
 pub struct Project {
     pub(crate) path: PathBuf,
     pub(crate) conn: Connection,
@@ -45,14 +45,6 @@ impl Project {
         configure(&conn)?;
         check_version(&conn)?;
         migrate(&conn)?;
-        // 上次崩溃或退出时正在合成的句子，回到待合成
-        conn.execute(
-            "UPDATE segment SET status = ?1 WHERE status = ?2",
-            params![
-                SegmentStatus::Pending.as_str(),
-                SegmentStatus::Rendering.as_str()
-            ],
-        )?;
         let (book_id, complete): (i64, bool) = conn
             .query_row(
                 "SELECT id, import_complete FROM book ORDER BY id LIMIT 1",
@@ -72,6 +64,19 @@ impl Project {
         };
         project.renormalize_if_outdated()?;
         Ok(project)
+    }
+
+    /// 上次崩溃或退出时正在合成的句子回到待合成。只能由拿到渲染锁的渲染器调用：
+    /// 打开项目时不做，否则界面另开一个连接会把正在运行的渲染器的句子复位。
+    pub fn reset_rendering(&self) -> Result<u32, ProjectError> {
+        let n = self.conn.execute(
+            "UPDATE segment SET status = ?1 WHERE status = ?2",
+            params![
+                SegmentStatus::Pending.as_str(),
+                SegmentStatus::Rendering.as_str()
+            ],
+        )?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     pub fn path(&self) -> &Path {
