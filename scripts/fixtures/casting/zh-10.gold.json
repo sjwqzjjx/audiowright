@@ -1,0 +1,138 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "阿蛮"
+    },
+    {
+      "index": 3,
+      "kind": "dialogue",
+      "speaker": "玄清"
+    },
+    {
+      "index": 4,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "阿蛮"
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "玄清"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "阿蛮"
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "白九"
+    },
+    {
+      "index": 9,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 10,
+      "kind": "dialogue",
+      "speaker": "白九"
+    },
+    {
+      "index": 11,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "阿蛮"
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "白九"
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "玄清"
+    },
+    {
+      "index": 15,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "玄清"
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "白九"
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "玄清"
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "白九"
+    },
+    {
+      "index": 20,
+      "kind": "dialogue",
+      "speaker": "玄清"
+    },
+    {
+      "index": 21,
+      "kind": "narration",
+      "speaker": null
+    }
+  ],
+  "characters": [
+    {
+      "name": "阿蛮",
+      "aliases": [
+        "小道士",
+        "徒弟"
+      ]
+    },
+    {
+      "name": "玄清",
+      "aliases": [
+        "师父",
+        "玄清真人",
+        "老道士"
+      ]
+    },
+    {
+      "name": "白九",
+      "aliases": [
+        "九姐姐",
+        "狐妖"
+      ]
+    }
+  ]
+}

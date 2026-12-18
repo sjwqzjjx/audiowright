@@ -1,0 +1,20 @@
+{
+  "id": "scene-zh",
+  "lang": "Chinese",
+  "speakers": [
+    { "id": "S1", "ref_wav": "spikes/InferenceSpikes/out/ref/ref-zh.wav", "ref_text": "今天的风有点大，我们还是早点回家吧，路上小心。" },
+    { "id": "S2", "ref_wav": "spikes/InferenceSpikes/out/ref/ref-zh-m.wav", "ref_text": "今天的风有点大，我们还是早点回家吧，路上小心。" }
+  ],
+  "lines": [
+    { "speaker": "S1", "text": "你又在阳台上站了一整晚？" },
+    { "speaker": "S2", "text": "睡不着。楼下那家面馆，今天关门了。" },
+    { "speaker": "S1", "text": "就是你常去的那家？开了快二十年了吧。" },
+    { "speaker": "S2", "text": "二十二年。老板说，他儿子不愿意接手，他自己也干不动了。" },
+    { "speaker": "S1", "text": "那你以后吃什么？天天叫外卖？" },
+    { "speaker": "S2", "text": "哈，你还真关心这个。我是在想，好多东西，说没就没了。" },
+    { "speaker": "S1", "text": "嗯……可我们还在啊。明天早上我给你煮面，加两个荷包蛋。" },
+    { "speaker": "S2", "text": "两个？上回你煮的那个，蛋都散成汤了。" },
+    { "speaker": "S1", "text": "那你就别吃！" },
+    { "speaker": "S2", "text": "吃，吃。散了也吃。快进屋吧，外面风大。" }
+  ]
+}

@@ -1,0 +1,136 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Oliver"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Oliver"
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "陈嘉"
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Oliver"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "陈嘉"
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "Oliver"
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "陈嘉"
+    },
+    {
+      "index": 10,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 11,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "Mrs. Brown"
+    },
+    {
+      "index": 13,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Mrs. Brown"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "陈嘉"
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Mrs. Brown"
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "Oliver"
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "陈嘉"
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "Mrs. Brown"
+    },
+    {
+      "index": 20,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "Mrs. Brown"
+    }
+  ],
+  "characters": [
+    {
+      "name": "陈嘉",
+      "aliases": [
+        "Jia",
+        "陈小姐"
+      ]
+    },
+    {
+      "name": "Oliver",
+      "aliases": [
+        "Ollie"
+      ]
+    },
+    {
+      "name": "Mrs. Brown",
+      "aliases": [
+        "布朗太太",
+        "房东太太"
+      ]
+    }
+  ]
+}

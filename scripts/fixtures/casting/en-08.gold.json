@@ -1,0 +1,151 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Pip"
+    },
+    {
+      "index": 5,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Pip"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 8,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 10,
+      "kind": "dialogue",
+      "speaker": "Pip"
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 12,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Pip"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 16,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 18,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 19,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 20,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 22,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 23,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    },
+    {
+      "index": 24,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 25,
+      "kind": "dialogue",
+      "speaker": "Magwitch"
+    }
+  ],
+  "characters": [
+    {
+      "name": "Pip",
+      "aliases": [
+        "I",
+        "you little devil",
+        "You young dog"
+      ]
+    },
+    {
+      "name": "Magwitch",
+      "aliases": [
+        "the man",
+        "a terrible voice"
+      ]
+    }
+  ]
+}

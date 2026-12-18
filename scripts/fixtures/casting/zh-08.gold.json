@@ -1,0 +1,139 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 1,
+      "kind": "dialogue",
+      "speaker": "周北"
+    },
+    {
+      "index": 2,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 3,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "周北"
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 6,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "方敏"
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "方敏"
+    },
+    {
+      "index": 10,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "方敏"
+    },
+    {
+      "index": 12,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "周北"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 16,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "方敏"
+    },
+    {
+      "index": 19,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 20,
+      "kind": "dialogue",
+      "speaker": "周北"
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "宋知意"
+    },
+    {
+      "index": 22,
+      "kind": "narration",
+      "speaker": null
+    }
+  ],
+  "characters": [
+    {
+      "name": "宋知意",
+      "aliases": [
+        "宋老师",
+        "宋医生"
+      ]
+    },
+    {
+      "name": "周北",
+      "aliases": []
+    },
+    {
+      "name": "方敏",
+      "aliases": [
+        "方女士",
+        "敏敏"
+      ]
+    }
+  ]
+}

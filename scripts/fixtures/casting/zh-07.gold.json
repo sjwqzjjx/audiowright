@@ -1,0 +1,136 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 1,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "白露"
+    },
+    {
+      "index": 3,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "顾长风"
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "白露"
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "顾长风"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "白露"
+    },
+    {
+      "index": 8,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "白露"
+    },
+    {
+      "index": 10,
+      "kind": "dialogue",
+      "speaker": "顾长风"
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "白露"
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "顾长风"
+    },
+    {
+      "index": 13,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Smith"
+    },
+    {
+      "index": 15,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Smith"
+    },
+    {
+      "index": 17,
+      "kind": "dialogue",
+      "speaker": "白露"
+    },
+    {
+      "index": 18,
+      "kind": "dialogue",
+      "speaker": "Smith"
+    },
+    {
+      "index": 19,
+      "kind": "narration",
+      "speaker": null
+    },
+    {
+      "index": 20,
+      "kind": "dialogue",
+      "speaker": "顾长风"
+    },
+    {
+      "index": 21,
+      "kind": "dialogue",
+      "speaker": "Smith"
+    }
+  ],
+  "characters": [
+    {
+      "name": "顾长风",
+      "aliases": [
+        "顾老板",
+        "顾先生",
+        "Mr. Gu"
+      ]
+    },
+    {
+      "name": "白露",
+      "aliases": [
+        "白小姐"
+      ]
+    },
+    {
+      "name": "Smith",
+      "aliases": [
+        "史密斯先生"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+[
+ {
+  "id": "align-zh-00",
+  "lang": "Chinese",
+  "text": "你又在阳台上站了一整晚？",
+  "voice": "Vivian, 语气自然"
+ },
+ {
+  "id": "align-zh-01",
+  "lang": "Chinese",
+  "text": "睡不着。楼下那家面馆，今天关门了。",
+  "voice": "Uncle_Fu, 语气平和"
+ },
+ {
+  "id": "align-zh-02",
+  "lang": "Chinese",
+  "text": "就是你常去的那家？开了快二十年了吧。",
+  "voice": "Vivian, 语气自然"
+ },
+ {
+  "id": "align-zh-03",
+  "lang": "Chinese",
+  "text": "二十二年。老板说，他儿子不愿意接手，他自己也干不动了。",
+  "voice": "Uncle_Fu, 语气平和"
+ },
+ {
+  "id": "align-zh-04",
+  "lang": "Chinese",
+  "text": "那你以后吃什么？天天叫外卖？",
+  "voice": "Vivian, 语气自然"
+ },
+ {
+  "id": "align-zh-05",
+  "lang": "Chinese",
+  "text": "哈，你还真关心这个。我是在想，好多东西，说没就没了。",
+  "voice": "Uncle_Fu, 语气平和"
+ },
+ {
+  "id": "align-zh-06",
+  "lang": "Chinese",
+  "text": "嗯……可我们还在啊。明天早上我给你煮面，加两个荷包蛋。",
+  "voice": "Vivian, 语气自然"
+ },
+ {
+  "id": "align-zh-07",
+  "lang": "Chinese",
+  "text": "两个？上回你煮的那个，蛋都散成汤了。",
+  "voice": "Uncle_Fu, 语气平和"
+ },
+ {
+  "id": "align-zh-08",
+  "lang": "Chinese",
+  "text": "那你就别吃！",
+  "voice": "Vivian, 语气自然"
+ },
+ {
+  "id": "align-zh-09",
+  "lang": "Chinese",
+  "text": "吃，吃。散了也吃。快进屋吧，外面风大。",
+  "voice": "Uncle_Fu, 语气平和"
+ }
+]

@@ -1,0 +1,107 @@
+{
+  "segments": [
+    {
+      "index": 0,
+      "kind": "dialogue",
+      "speaker": "Sherlock Holmes"
+    },
+    {
+      "index": 1,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 2,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 3,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 4,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 5,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 6,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 7,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 8,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 9,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 10,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 11,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 12,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 13,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 14,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 15,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    },
+    {
+      "index": 16,
+      "kind": "dialogue",
+      "speaker": "Jabez Wilson"
+    }
+  ],
+  "characters": [
+    {
+      "name": "Sherlock Holmes",
+      "aliases": [
+        "Mr. Holmes"
+      ]
+    },
+    {
+      "name": "Jabez Wilson",
+      "aliases": [
+        "Mr. Wilson"
+      ]
+    },
+    {
+      "name": "Spaulding",
+      "aliases": []
+    }
+  ]
+}

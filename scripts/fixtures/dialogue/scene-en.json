@@ -1,0 +1,66 @@
+{
+  "id": "scene-en",
+  "lang": "English",
+  "speakers": [
+    {
+      "id": "S1",
+      "ref_wav": "spikes/InferenceSpikes/out/ref/ref-en.wav",
+      "ref_text": "The wind is picking up, so let's head home early and be careful on the way."
+    },
+    {
+      "id": "S2",
+      "ref_wav": "spikes/InferenceSpikes/out/ref/ref-en-m.wav",
+      "ref_text": "The wind is picking up, so let's head home early and be careful on the way."
+    }
+  ],
+  "lines": [
+    {
+      "speaker": "S1",
+      "text": "You're late. The train left ten minutes ago."
+    },
+    {
+      "speaker": "S2",
+      "text": "I know, I know. The bridge was closed, I had to walk all the way around."
+    },
+    {
+      "speaker": "S1",
+      "text": "In this rain? You're soaked."
+    },
+    {
+      "speaker": "S2",
+      "text": "It's fine. When's the next one?"
+    },
+    {
+      "speaker": "S1",
+      "text": "Not until midnight. We could get coffee while we wait."
+    },
+    {
+      "speaker": "S2",
+      "text": "Coffee sounds perfect. Wait, did you bring the tickets?"
+    },
+    {
+      "speaker": "S1",
+      "text": "Of course I brought the tickets. Did you bring the map?"
+    },
+    {
+      "speaker": "S2",
+      "text": "Ah. About the map."
+    },
+    {
+      "speaker": "S1",
+      "text": "You didn't."
+    },
+    {
+      "speaker": "S2",
+      "text": "I'll buy the coffee. Both cups. Deal?"
+    },
+    {
+      "speaker": "S1",
+      "text": "Deal. But you're also carrying my bag when we get there, all three flights of stairs."
+    },
+    {
+      "speaker": "S2",
+      "text": "Three flights? You said the hotel had an elevator. You definitely said there was an elevator."
+    }
+  ]
+}

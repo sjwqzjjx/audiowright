@@ -1,0 +1,62 @@
+[
+ {
+  "id": "align-en-00",
+  "lang": "English",
+  "text": "You're late. The train left ten minutes ago.",
+  "voice": "Serena, natural"
+ },
+ {
+  "id": "align-en-01",
+  "lang": "English",
+  "text": "I know, I know. The bridge was closed, I had to walk all the way around.",
+  "voice": "Ryan, natural"
+ },
+ {
+  "id": "align-en-02",
+  "lang": "English",
+  "text": "In this rain? You're soaked.",
+  "voice": "Serena, natural"
+ },
+ {
+  "id": "align-en-03",
+  "lang": "English",
+  "text": "It's fine. When's the next one?",
+  "voice": "Ryan, natural"
+ },
+ {
+  "id": "align-en-04",
+  "lang": "English",
+  "text": "Not until midnight. We could get coffee while we wait.",
+  "voice": "Serena, natural"
+ },
+ {
+  "id": "align-en-05",
+  "lang": "English",
+  "text": "Coffee sounds perfect. Wait, did you bring the tickets?",
+  "voice": "Ryan, natural"
+ },
+ {
+  "id": "align-en-06",
+  "lang": "English",
+  "text": "Of course I brought the tickets. Did you bring the map?",
+  "voice": "Serena, natural"
+ },
+ {
+  "id": "align-en-07",
+  "lang": "English",
+  "text": "Ah. About the map.",
+  "voice": "Ryan, natural"
+ },
+ {
+  "id": "align-en-08",
+  "lang": "English",
+  "text": "You didn't.",
+  "voice": "Serena, natural"
+ },
+ {
+  "id": "align-en-09",
+  "lang": "English",
+  "text": "I'll buy the coffee. Both cups. Deal?",
+  "voice": "Ryan, natural"
+ }
+]
