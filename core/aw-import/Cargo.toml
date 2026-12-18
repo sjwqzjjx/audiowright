@@ -1,0 +1,16 @@
+[package]
+name = "aw-import"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aw-text = { path = "../aw-text" }
+chardetng = "0.1"
+encoding_rs = "0.8"
+regex = "1"
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
