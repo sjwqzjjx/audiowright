@@ -11,7 +11,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SOULX="${AW_THIRDPARTY:-$HOME/aw-thirdparty}/soulx-podcast-mlx"
 MLX_AUDIO="${AW_THIRDPARTY:-$HOME/aw-thirdparty}/mlx-audio"   # Blaizzy/mlx-audio（MIT），固定 4ee9539
 WEIGHTS="${AW_SOULX_WEIGHTS:-/Volumes/dataspace/aw-models/soulx-podcast-mlx-weights}"
+# SOULX_CACHE_LIMIT_MB>0 时先 mx.set_cache_limit，再跑 pipeline.py（和 Swift spike 的 --cache-limit-mb 对照）
+CACHE_MB="${SOULX_CACHE_LIMIT_MB:-0}"
 OUT="$ROOT/spikes/dialogue/out/soulx"
+[ "$CACHE_MB" -gt 0 ] && OUT="$OUT-cache$CACHE_MB"
 MODEL="$("$ROOT/scripts/fetch-models.sh" --path soulx)"
 
 case "$WEIGHTS" in /Volumes/*) ;; *) echo "转换后的权重必须放外置盘：$WEIGHTS" >&2; exit 4 ;; esac
@@ -51,7 +54,14 @@ PY
   echo "==> $scene"
   start=$(python3 -I -c 'import time; print(time.time())')
   (cd "$SOULX/soulx_mlx" && SOULX_MLX_WEIGHTS="$WEIGHTS" MLX_AUDIO_PATH="$MLX_AUDIO" \
-    /usr/bin/time -l uv run python pipeline.py "$script" "$MODEL" "$OUT/$scene.wav") \
+    /usr/bin/time -l "$SOULX/.venv/bin/python" -c '
+import runpy, sys
+import mlx.core as mx
+mb = int(sys.argv[1])
+if mb > 0:
+    mx.set_cache_limit(mb << 20)
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")' "$CACHE_MB" pipeline.py "$script" "$MODEL" "$OUT/$scene.wav") \
     > "$OUT/$scene.log" 2>&1 || { tail -30 "$OUT/$scene.log"; exit 1; }
   python3 -I - "$start" "$OUT/$scene.wav" "$OUT/$scene.log" "$scene" >> "$OUT/metrics.txt" <<'PY'
 import json, re, sys, time, wave
@@ -60,7 +70,7 @@ wall = time.time() - start
 with wave.open(wav) as w:
     audio = w.getnframes() / w.getframerate()
 text = open(log).read()
-peak = re.search(r"(\d+)\s+maximum resident set size", text)
+peak = re.search(r"(\d+)\s+peak memory footprint", text)
 print(scene, json.dumps({"wall_s_incl_load": round(wall, 1), "audio_s": round(audio, 1),
                          "rtf_incl_load": round(wall / audio, 3),
                          "peak_memory_mb": round(int(peak.group(1)) / 2**20) if peak else None}))

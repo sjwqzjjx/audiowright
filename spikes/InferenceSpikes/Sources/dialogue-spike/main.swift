@@ -35,6 +35,7 @@ struct Scene: Decodable, Sendable {
 }
 
 let args = Args()
+Metrics.applyCacheLimit(args)
 let engine = args.require("engine")
 let modelDir = URL(fileURLWithPath: args.require("model"))
 let outURL = URL(fileURLWithPath: args.require("out"))
@@ -118,7 +119,6 @@ func emit(loadSeconds: Double, gen: Stopwatch, samples: [Float], sampleRate: Int
         "first_load_s": loadSeconds,
         "rtf": genSeconds / max(audioSeconds, 0.001),
         "audio_s": audioSeconds,
-        "peak_memory_mb": Metrics.peakMemoryMB(),
         "lines": Double(lines),
     ])
 }

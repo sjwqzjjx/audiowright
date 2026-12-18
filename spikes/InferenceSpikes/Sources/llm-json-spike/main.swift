@@ -16,6 +16,7 @@ import SpikeKit
 import Tokenizers
 
 let args = Args()
+Metrics.applyCacheLimit(args)
 let fixturesDir = URL(fileURLWithPath: args.require("fixtures"))
 let runs = Int(args["runs"] ?? "5") ?? 5
 let guided = args["guided"] != nil
@@ -51,7 +52,6 @@ struct Tally {
         "valid_after_retry": Double(tally.validAfterRetry) / Double(max(tally.attempts, 1)),
         "speaker_accuracy": Double(tally.speakerHits) / Double(max(tally.speakerTotal, 1)),
         "tokens_per_s": Double(tally.outputTokens) / max(tally.genSeconds, 0.001),
-        "peak_memory_mb": Metrics.peakMemoryMB(),
         "first_load_s": loadSeconds,
         "attempts": Double(tally.attempts),
         "guided": guided ? 1 : 0,

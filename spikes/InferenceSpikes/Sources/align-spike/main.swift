@@ -28,6 +28,7 @@ struct Boundary: Encodable {
 }
 
 let args = Args()
+Metrics.applyCacheLimit(args)
 let sampleRate = 16_000
 let snapRadiusMs = 120
 let snapWindowMs = 20
@@ -60,7 +61,6 @@ let snapWindowMs = 20
         "first_load_s": loadSeconds,
         "align_s": alignSeconds,
         "audio_s": Double(samples.count) / Double(sampleRate),
-        "peak_memory_mb": Metrics.peakMemoryMB(),
         "items": Double(result.items.count),
     ])
 }

@@ -8,19 +8,39 @@ import MLX
 /// M0 spike 的共用小工具：计时、峰值内存、打印一行 metrics JSON。
 public enum Metrics {
     /// 打印一行 `M0-METRICS {...}`，验收脚本用 grep + jq 读取。
+    /// 自动附上内存的三个口径，避免各 spike 各写各的：
+    /// - `peak_memory_mb`：进程 phys_footprint 的历史峰值（统一内存下包含 Metal 分配和 MLX 缓存，和 `/usr/bin/time -l` 的 peak memory footprint 同一口径）
+    /// - `mlx_active_peak_mb`：MLX 活跃张量的峰值（不含缓存）
+    /// - `mlx_cache_limit_mb`：本次运行设置的 MLX 缓存上限（0 表示没设）
     public static func emit(_ values: [String: Double]) {
-        let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
+        var all = values
+        all["peak_memory_mb"] = peakMemoryMB()
+        all["mlx_active_peak_mb"] = Double(Memory.peakMemory) / 1_048_576
+        all["mlx_cache_limit_mb"] = Double(cacheLimitMB)
+        let data = try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys])
         print("M0-METRICS " + (data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"))
     }
 
-    /// 峰值内存（MB）：取 MLX 统计的 GPU 峰值和进程 phys_footprint 中较大的一个。
-    /// Apple Silicon 是统一内存，两者都占用同一份物理内存。
+    /// 进程 phys_footprint 的历史峰值（MB）。
     public static func peakMemoryMB() -> Double {
-        let mlxPeak = Double(Memory.peakMemory)
-        return max(mlxPeak, Double(physFootprintBytes())) / 1_048_576
+        Double(vmInfo()?.ledger_phys_footprint_peak ?? 0) / 1_048_576
+    }
+
+    nonisolated(unsafe) private static var cacheLimitMB = 0
+
+    /// 读 `--cache-limit-mb`，设置 MLX 缓存上限。每个 spike 启动时调用一次。
+    public static func applyCacheLimit(_ args: Args) {
+        guard let raw = args["cache-limit-mb"] else { return }
+        guard let mb = Int(raw), mb >= 0 else { fail("--cache-limit-mb 要是非负整数：\(raw)") }
+        cacheLimitMB = mb
+        Memory.cacheLimit = mb * 1_048_576
     }
 
     public static func physFootprintBytes() -> UInt64 {
+        vmInfo()?.phys_footprint ?? 0
+    }
+
+    private static func vmInfo() -> task_vm_info_data_t? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let result = withUnsafeMutablePointer(to: &info) {
@@ -28,7 +48,7 @@ public enum Metrics {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        return result == KERN_SUCCESS ? info.phys_footprint : 0
+        return result == KERN_SUCCESS ? info : nil
     }
 }
 

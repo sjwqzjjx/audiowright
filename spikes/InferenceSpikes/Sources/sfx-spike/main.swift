@@ -13,6 +13,7 @@ import MossSoundEffectMLX
 import SpikeKit
 
 let args = Args()
+Metrics.applyCacheLimit(args)
 
 @MainActor func run() async throws {
     let load = Stopwatch()
@@ -34,7 +35,6 @@ let args = Args()
         "first_load_s": loadSeconds,
         "gen_s": genSeconds,
         "audio_s": Double(samples.count) / Double(pipe.sampleRate),
-        "peak_memory_mb": Metrics.peakMemoryMB(),
         "steps": Double(steps),
     ])
 }

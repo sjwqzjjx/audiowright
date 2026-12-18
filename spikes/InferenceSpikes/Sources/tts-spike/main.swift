@@ -17,6 +17,7 @@ import MLXAudioTTS
 import SpikeKit
 
 let args = Args()
+Metrics.applyCacheLimit(args)
 let mode = args.require("mode")
 let sentences = loadSentences(args.require("input"))
 let outDir = URL(fileURLWithPath: args.require("out"))
@@ -68,7 +69,6 @@ try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories
         "first_load_s": loadSeconds,
         "rtf": genSeconds / max(audioSeconds, 0.001),
         "audio_s": audioSeconds,
-        "peak_memory_mb": Metrics.peakMemoryMB(),
         "sentences": Double(sentences.count),
     ])
 }
