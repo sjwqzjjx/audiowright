@@ -13,6 +13,7 @@ mod project;
 mod render;
 mod render_query;
 mod renderer;
+mod stream;
 
 pub use assemble::{ChapterTimeline, TimelineEntry};
 pub use audio_errors::AudioError;
@@ -30,5 +31,6 @@ pub use project::{
 pub use render::{CancelToken, RenderError, RenderItem, RenderResult, render_batch};
 pub use render_query::{JobState, QueuedChapter, RenderStatus};
 pub use renderer::{CacheGcStats, Renderer, RendererConfig, RendererError};
+pub use stream::{AudioBlock, BlockState, ChapterStream};
 
 uniffi::setup_scaffolding!("awcore");
