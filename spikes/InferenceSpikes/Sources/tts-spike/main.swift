@@ -4,6 +4,7 @@
 // M0 ②：Qwen3-TTS 三种模式 + ASR 回听。
 //
 // tts-spike --mode custom --model <dir> --input <json> --out <dir>
+// 通用参数：[--decode-interval 0.8]（流式小块解码，省内存）[--cache-limit-mb 512]
 // tts-spike --mode clone  --model <dir> --input <json> --out <dir> --ref-wav <wav> --ref-text <txt>
 // tts-spike --mode design --model <dir> --input <json> --out <dir> [--candidates 3] [--design "描述"]
 // tts-spike --mode asr    --model <repo-id> --input <json> --out <dir> [--hub-cache <dir>]
@@ -44,6 +45,10 @@ try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories
         refText = try String(contentsOfFile: args.require("ref-text"), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    let decodeInterval: Double? = args["decode-interval"].map { raw in
+        guard let v = Double(raw), v > 0 else { fail("--decode-interval 要是正数（秒）：\(raw)") }
+        return v
+    }
     let candidates = mode == "design" ? Int(args["candidates"] ?? "3") ?? 3 : 1
     var audioSeconds = 0.0
     let gen = Stopwatch()
@@ -56,9 +61,22 @@ try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories
             case "design": args["design"] ?? s.voice
             default: nil
             }
-            let audio = try await model.generate(
-                text: s.text, voice: voice, refAudio: refAudio, refText: refText, language: s.lang)
-            let samples = audio.asArray(Float.self)
+            // 给了 --decode-interval 时走流式生成，每隔这么长的音频解码一小块：语音解码器的中间激活
+            // 和一次解码的 token 数成正比，整块解码（generate 默认一块最多 300 token）会把 0.6B 的
+            // 活跃内存推到 5–8 GB；0.8 秒一块时稳定在约 3 GB，耗时只多约 3%，音频长度不变。
+            var samples = [Float]()
+            if let interval = decodeInterval {
+                for try await event in model.generateStream(
+                    text: s.text, voice: voice, refAudio: refAudio, refText: refText, language: s.lang,
+                    generationParameters: model.defaultGenerationParameters, streamingInterval: interval
+                ) {
+                    if case .audio(let chunk) = event { samples += chunk.asArray(Float.self) }
+                }
+            } else {
+                let audio = try await model.generate(
+                    text: s.text, voice: voice, refAudio: refAudio, refText: refText, language: s.lang)
+                samples = audio.asArray(Float.self)
+            }
             audioSeconds += Double(samples.count) / Double(model.sampleRate)
             write(samples, sampleRate: model.sampleRate, name: candidates > 1 ? "\(s.id)-\(c)" : s.id)
             print("✓ \(s.id) \(candidates > 1 ? "候选 \(c)" : "") \(String(format: "%.1f", Double(samples.count) / Double(model.sampleRate)))s")

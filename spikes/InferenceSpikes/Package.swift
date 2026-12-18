@@ -15,6 +15,7 @@ let package = Package(
         .executable(name: "sfx-spike", targets: ["sfx-spike"]),
         .executable(name: "llm-json-spike", targets: ["llm-json-spike"]),
         .executable(name: "align-spike", targets: ["align-spike"]),
+        .executable(name: "mem-probe", targets: ["mem-probe"]),
     ],
     dependencies: [
         .package(url: "https://github.com/Neywa-Labs/mlx-audio-swift.git", exact: "0.2.2"),
@@ -30,6 +31,15 @@ let package = Package(
         .target(
             name: "SpikeKit",
             dependencies: [
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+            ]
+        ),
+        .executableTarget(
+            name: "mem-probe",
+            dependencies: [
+                "SpikeKit",
+                .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
                 .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
                 .product(name: "MLX", package: "mlx-swift"),
             ]
