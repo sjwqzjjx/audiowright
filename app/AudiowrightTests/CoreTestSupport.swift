@@ -31,7 +31,7 @@ enum TestBooks {
 }
 
 /// 每个测试一个临时目录。
-final class TempDir {
+final class TempDir: Sendable {
     let url: URL
 
     init(_ prefix: String) throws {
