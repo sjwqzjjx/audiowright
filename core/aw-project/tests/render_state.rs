@@ -292,3 +292,35 @@ fn progress_counts_cover_queued_chapters() {
     f.p.set_job_state(c1, aw_project::JobState::Done).unwrap();
     assert_eq!(f.p.progress_counts().unwrap(), (0, 1, 1));
 }
+
+#[test]
+fn assembly_segments_reports_paths_and_blank() {
+    let f = fixture();
+    let chapter = f.chapters[1].id;
+    let all = ids(&f.p, chapter);
+    assert!(all.len() >= 3);
+    let key = "cd".repeat(32);
+    f.p.mark_ready(all[0], 0, &ready(&key)).unwrap();
+    let file = cache_file(&f.path, &key);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"x").unwrap();
+    // 就绪但缓存文件不存在
+    f.p.mark_ready(all[1], 0, &ready(&"ef".repeat(32))).unwrap();
+
+    let segs = f.p.assembly_segments(chapter).unwrap();
+    assert_eq!(segs.iter().map(|s| s.id).collect::<Vec<_>>(), all);
+    assert!(segs.windows(2).all(|w| w[0].idx < w[1].idx));
+    assert_eq!(segs[0].audio_path.as_deref(), Some(file.as_path()));
+    assert_eq!(segs[0].status, SegmentStatus::Ready);
+    assert_eq!(segs[1].audio_path, None);
+    assert_eq!(segs[1].status, SegmentStatus::Ready);
+    assert_eq!(segs[2].audio_path, None);
+    assert_eq!(segs[2].status, SegmentStatus::Pending);
+    let pause = aw_project::SegmentKind::Pause;
+    assert!(segs.iter().filter(|s| s.kind != pause).all(|s| !s.blank));
+    assert!(segs.iter().filter(|s| s.kind == pause).all(|s| s.blank));
+    let info = f.p.segment(all[0]).unwrap();
+    assert_eq!(segs[0].kind, info.kind);
+    assert_eq!(segs[0].para_idx, info.para_idx);
+    assert_eq!(segs[0].pause_ms, info.pause_ms);
+}

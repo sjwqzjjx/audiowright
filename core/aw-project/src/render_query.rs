@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::params;
 
-use crate::{JobState, Project, ProjectError};
+use crate::{JobState, Project, ProjectError, SegmentKind, SegmentStatus};
 
 /// 缓存目录（相对项目包）。
 pub const AUDIO_CACHE_DIR: &str = "cache/audio";
@@ -21,6 +21,21 @@ pub fn cache_file(project_dir: &Path, key: &str) -> PathBuf {
         .join(AUDIO_CACHE_DIR)
         .join(prefix)
         .join(format!("{key}.wav"))
+}
+
+/// 拼接一章时每句需要的信息（一条 SQL 读出整章）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssemblySegment {
+    pub id: i64,
+    pub idx: u32,
+    pub kind: SegmentKind,
+    pub para_idx: u32,
+    pub pause_ms: Option<u32>,
+    pub status: SegmentStatus,
+    /// 朗读文本去掉空白后为空（渲染器把这种句子直接置就绪、不写缓存）。
+    pub blank: bool,
+    /// 就绪且缓存文件存在时的绝对路径。
+    pub audio_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -193,6 +208,47 @@ impl Project {
                 total,
                 ready,
                 failed,
+            })
+        })
+        .collect()
+    }
+
+    /// 一章全部句子的拼接输入，按 idx 排序。
+    pub fn assembly_segments(&self, chapter_id: i64) -> Result<Vec<AssemblySegment>, ProjectError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, idx, kind, para_idx, pause_ms, status, text_spoken, render_key \
+             FROM segment WHERE chapter_id = ?1 ORDER BY idx",
+        )?;
+        let rows = stmt.query_map([chapter_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, Option<u32>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, idx, kind, para_idx, pause_ms, status, spoken, key) = row?;
+            let status = SegmentStatus::parse(&status)?;
+            let audio_path = match key {
+                Some(k) if status == SegmentStatus::Ready => {
+                    Some(cache_file(&self.path, &k)).filter(|p| p.is_file())
+                }
+                _ => None,
+            };
+            Ok(AssemblySegment {
+                id,
+                idx,
+                kind: SegmentKind::parse(&kind)?,
+                para_idx,
+                pause_ms,
+                status,
+                blank: spoken.trim().is_empty(),
+                audio_path,
             })
         })
         .collect()
