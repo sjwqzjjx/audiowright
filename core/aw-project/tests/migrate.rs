@@ -45,11 +45,11 @@ fn version(path: &std::path::Path) -> u32 {
 }
 
 #[test]
-fn fresh_project_is_v2_with_seed() {
+fn fresh_project_is_current_with_seed() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = common::create(dir.path(), common::SAMPLE);
-    assert_eq!(SCHEMA_VERSION, 2);
-    assert_eq!(version(&path), 2);
+    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(version(&path), 3);
     let p = Project::open(&path).unwrap();
     assert_ne!(p.book_seed().unwrap(), 0);
     assert_eq!(p.default_voice_id().unwrap(), None);
@@ -65,7 +65,13 @@ fn v1_project_migrates_on_open() {
         .execute_batch(V1_DB)
         .unwrap();
     let p = Project::open(&path).unwrap();
-    assert_eq!(version(&path), 2);
+    assert_eq!(version(&path), 3);
+    // 迁移前就存在的项目当作已经建完
+    let complete: i64 = Connection::open(path.join("project.sqlite"))
+        .unwrap()
+        .query_row("SELECT import_complete FROM book", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(complete, 1);
     let seed = p.book_seed().unwrap();
     assert_ne!(seed, 0);
     let segs = p.segments(1, 0, 10).unwrap();

@@ -147,3 +147,14 @@ fn open_renormalizes_outdated() {
         aw_text::NORMALIZER_VERSION
     );
 }
+
+#[test]
+fn open_incomplete_import_is_corrupt() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let (dest, _) = create(dir.path(), SAMPLE);
+    sql(&dest, "UPDATE book SET import_complete = 0;");
+    match Project::open(&dest) {
+        Err(ProjectError::Corrupt(msg)) => assert!(msg.contains("没有建完"), "{msg}"),
+        other => panic!("应报 Corrupt：{:?}", other.err()),
+    }
+}

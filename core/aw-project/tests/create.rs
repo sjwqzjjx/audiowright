@@ -289,3 +289,52 @@ fn create_without_narrated_chapters_is_invalid() {
     }
     assert_invalid(&book, dir.path());
 }
+
+/// 父目录里以 `.书.awproj.partial-` 开头的临时目录。
+fn partials(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .expect("读目录")
+        .map(|e| e.expect("目录项").path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".书.awproj.partial-"))
+        })
+        .collect()
+}
+
+#[test]
+fn create_builds_in_hidden_temp_then_renames() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let book = import(dir.path(), SAMPLE);
+    let dest = dir.path().join("书.awproj");
+    let cancel = AtomicBool::new(false);
+    let mut seen_midway = Vec::new();
+    create_project(
+        &book,
+        &dest,
+        &options(),
+        &mut |_| seen_midway.push((dest.exists(), partials(dir.path()).len())),
+        &cancel,
+    )
+    .expect("建项目");
+    // 建到一半时（此时进程被杀）目标名还不存在，只有隐藏的临时目录
+    assert!(!seen_midway.is_empty());
+    assert!(seen_midway.iter().all(|&(exists, n)| !exists && n == 1), "{seen_midway:?}");
+    assert!(dest.is_dir());
+    assert!(partials(dir.path()).is_empty());
+    aw_project::Project::open(&dest).expect("能打开");
+}
+
+#[test]
+fn create_cleans_stale_partial_of_same_name() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let stale = dir.path().join(".书.awproj.partial-dead");
+    std::fs::create_dir(&stale).expect("建残留");
+    std::fs::write(stale.join("project.sqlite"), b"half").expect("写残留");
+    let other = dir.path().join(".别的书.awproj.partial-live");
+    std::fs::create_dir(&other).expect("建别人的临时目录");
+    let (dest, _) = create(dir.path(), SAMPLE);
+    assert!(dest.is_dir());
+    assert!(!stale.exists(), "同名残留应清掉");
+    assert!(other.exists(), "别的书的临时目录不能动");
+}

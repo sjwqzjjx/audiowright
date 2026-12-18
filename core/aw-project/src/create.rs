@@ -18,6 +18,8 @@ use crate::{ChapterKind, CreateOptions, Progress, ProjectError, ProjectSummary, 
 const SOURCE_DIR: &str = "source";
 const COVER_FILE: &str = "cover.jpg";
 const VOLUME_COVER_DIR: &str = "volume-covers";
+/// 建项目时临时目录名里的标记：`.<名字>.partial-<随机>`。
+const PARTIAL_MARK: &str = ".partial-";
 /// M1 所有句子的说话人。
 pub const NARRATOR: &str = "旁白";
 
@@ -44,6 +46,10 @@ pub fn now_secs() -> i64 {
 }
 
 /// 由导入结果建 `.awproj` 项目包。目标已存在时报错，不覆盖。
+///
+/// 先建到同一父目录下的隐藏临时目录 `.<名字>.partial-<随机>`，全部写完再改名成目标名
+/// （同一个卷上的 rename 是原子的）。中途进程被杀、断电，目标名下不会出现半成品；
+/// 残留的同名临时目录在下次建同名项目时清掉。
 pub fn create_project(
     book: &ImportedBook,
     dest: &Path,
@@ -55,14 +61,52 @@ pub fn create_project(
     if dest.symlink_metadata().is_ok() {
         return Err(ProjectError::AlreadyExists);
     }
-    std::fs::create_dir(dest).map_err(create_dir_error)?;
+    let (parent, name) = split_dest(dest)?;
+    remove_stale_partials(parent, &name);
+    let tmp = parent.join(format!("{}{:016x}", partial_prefix(&name), new_book_seed()));
+    std::fs::create_dir(&tmp).map_err(create_dir_error)?;
     let mut guard = Cleanup {
-        path: dest.to_path_buf(),
+        path: tmp.clone(),
         armed: true,
     };
-    let summary = build(book, dest, options, progress, cancel)?;
+    let mut summary = build(book, &tmp, options, progress, cancel)?;
+    // rename 会用空目录替换空目录，所以改名前再确认一次目标不存在
+    if dest.symlink_metadata().is_ok() {
+        return Err(ProjectError::AlreadyExists);
+    }
+    std::fs::rename(&tmp, dest)?;
     guard.armed = false;
+    summary.path = dest.to_path_buf();
     Ok(summary)
+}
+
+fn split_dest(dest: &Path) -> Result<(&Path, String), ProjectError> {
+    let name = dest
+        .file_name()
+        .ok_or_else(|| ProjectError::Invalid("项目路径没有文件名".into()))?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok((parent, name.to_string_lossy().into_owned()))
+}
+
+fn partial_prefix(name: &str) -> String {
+    format!(".{name}{PARTIAL_MARK}")
+}
+
+/// 清掉上次建同名项目时留下的临时目录（进程被杀、断电）。别的书的临时目录不动，
+/// 它们可能正在被另一个窗口建。清理失败不影响这次建项目。
+fn remove_stale_partials(parent: &Path, name: &str) {
+    let prefix = partial_prefix(name);
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// 没有章，或者没有一章要朗读，建出来也是空项目，直接拒绝。
@@ -103,8 +147,8 @@ fn build(
     let now = now_secs();
     conn.execute(
         "INSERT INTO book (title, author, language, structure, cover_path, source_path, \
-         normalizer_version, created_at, updated_at, book_seed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+         normalizer_version, created_at, updated_at, book_seed, import_complete) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, 0)",
         params![
             p.title,
             p.author,
@@ -132,6 +176,11 @@ fn build(
         lexicon: Lexicon::empty(),
     };
     let (segment_count, char_count) = insert_chapters(&mut conn, &ctx, &volumes, progress, cancel)?;
+    // 最后一步才标记建完；没走到这里的项目打开时报 Corrupt
+    conn.execute(
+        "UPDATE book SET import_complete = 1 WHERE id = ?1",
+        params![book_id],
+    )?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     Ok(ProjectSummary {
         path: dest.to_path_buf(),

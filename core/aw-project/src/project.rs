@@ -53,9 +53,18 @@ impl Project {
                 SegmentStatus::Rendering.as_str()
             ],
         )?;
-        let book_id = conn
-            .query_row("SELECT id FROM book ORDER BY id LIMIT 1", [], |r| r.get(0))
+        let (book_id, complete): (i64, bool) = conn
+            .query_row(
+                "SELECT id, import_complete FROM book ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .map_err(|e| ProjectError::Corrupt(format!("读不到书的信息：{e}")))?;
+        if !complete {
+            return Err(ProjectError::Corrupt(
+                "项目没有建完（建项目时被中断），请删除后重新导入".into(),
+            ));
+        }
         let project = Self {
             path: path.to_path_buf(),
             conn,
