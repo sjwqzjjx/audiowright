@@ -8,6 +8,7 @@ mod errors;
 mod events;
 mod import;
 mod project;
+mod project_voice;
 mod render;
 mod render_query;
 mod renderer;

@@ -94,15 +94,6 @@ impl Project {
             .ok_or_else(|| ProjectError::Corrupt("书缺少随机种子".into()))
     }
 
-    /// 书的默认声音（M1 未设置时为空，由渲染器配置兜底）。
-    pub fn default_voice_id(&self) -> Result<Option<String>, ProjectError> {
-        Ok(self.conn.query_row(
-            "SELECT default_voice_id FROM book WHERE id = ?1",
-            [self.book_id],
-            |r| r.get(0),
-        )?)
-    }
-
     pub(crate) fn load_lexicon(&self) -> Result<Lexicon, ProjectError> {
         let mut stmt = self
             .conn
