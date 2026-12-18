@@ -98,6 +98,8 @@ impl Scheduler {
         if !self.project.mark_failed(id, rev, message)? {
             return Ok(());
         }
+        let status = self.project.chapter_render_status(chapter_id)?;
+        self.progress.update(chapter_id, &status);
         self.emit(RenderEvent::SegmentFailed {
             segment_id: id,
             chapter_id,
@@ -129,8 +131,10 @@ impl Scheduler {
             cached,
         });
         let status = self.project.chapter_render_status(chapter_id)?;
+        self.progress.update(chapter_id, &status);
         if status.ready == status.total {
             self.project.set_job_state(chapter_id, JobState::Done)?;
+            self.progress.job_done(chapter_id);
             self.emit(RenderEvent::ChapterReady { chapter_id });
         }
         self.progress_changed();
@@ -141,6 +145,8 @@ impl Scheduler {
     pub fn finish_job(&mut self, chapter_id: i64) -> Result<(), ProjectError> {
         let status = self.project.chapter_render_status(chapter_id)?;
         self.project.set_job_state(chapter_id, JobState::Done)?;
+        self.progress.update(chapter_id, &status);
+        self.progress.job_done(chapter_id);
         if status.ready == status.total {
             self.emit(RenderEvent::ChapterReady { chapter_id });
         }
@@ -148,7 +154,7 @@ impl Scheduler {
         Ok(())
     }
 
-    fn progress_changed(&mut self) {
+    pub fn progress_changed(&mut self) {
         self.progress_dirty = true;
         let due = self
             .last_progress
@@ -169,21 +175,15 @@ impl Scheduler {
         )
     }
 
+    /// 发进度事件。计数在内存里（见 `ProgressTracker`），不查库。
     pub fn flush_progress(&mut self) {
-        let counts = match self.project.progress_counts() {
-            Ok(c) => c,
-            Err(_) => {
-                // 进度只是展示用，查不到就跳过这次，不中断渲染
-                self.progress_dirty = false;
-                return;
-            }
-        };
+        let (queued, ready, failed) = self.progress.totals();
         self.progress_dirty = false;
         self.last_progress = Some(Instant::now());
         self.emit(RenderEvent::Progress {
-            queued_segments: counts.0,
-            ready_segments: counts.1,
-            failed_segments: counts.2,
+            queued_segments: queued,
+            ready_segments: ready,
+            failed_segments: failed,
         });
     }
 }

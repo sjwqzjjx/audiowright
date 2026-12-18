@@ -5,6 +5,7 @@
 //! 都是聚合 SQL，不逐句加载。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::params;
 
@@ -32,6 +33,16 @@ pub struct RenderStatus {
     pub est_remaining_ms: u64,
 }
 
+/// 一个排队中或已完成任务的章的句子计数（渲染器维护进度用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChapterProgress {
+    pub chapter_id: i64,
+    pub state: JobState,
+    pub total: u32,
+    pub ready: u32,
+    pub failed: u32,
+}
+
 /// 队列面板的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedChapter {
@@ -41,6 +52,19 @@ pub struct QueuedChapter {
     pub ready: u32,
     pub total: u32,
     pub state: JobState,
+}
+
+/// 进程内全量进度聚合（扫所有排队 / 完成章的句子）的次数。诊断用：渲染器只应在启动、
+/// 排队时做这种扫描，不应在渲染过程中周期性地做。
+static AGGREGATE_SCANS: AtomicU64 = AtomicU64::new(0);
+
+#[doc(hidden)]
+pub fn aggregate_scans() -> u64 {
+    AGGREGATE_SCANS.load(Ordering::Relaxed)
+}
+
+fn count_scan() {
+    AGGREGATE_SCANS.fetch_add(1, Ordering::Relaxed);
 }
 
 const STATUS_BY_CHAPTER: &str = "SELECT COUNT(s.id), \
@@ -131,6 +155,7 @@ impl Project {
     /// 进度事件的口径（按渲染队列）：排队中的章里还没就绪且没失败的句数，
     /// 以及排队中和已完成的章里就绪、失败的句数。返回 (queued, ready, failed)。
     pub fn progress_counts(&self) -> Result<(u32, u32, u32), ProjectError> {
+        count_scan();
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(j.state = 'Queued' AND s.status NOT IN ('Ready', 'Failed')), 0), \
              COALESCE(SUM(s.status = 'Ready'), 0), COALESCE(SUM(s.status = 'Failed'), 0) \
@@ -139,6 +164,38 @@ impl Project {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?)
+    }
+
+    /// 排队中和已完成的任务按章聚合。
+    /// 渲染器启动和排队时调一次，之后在内存里按章增量维护。
+    pub fn progress_by_chapter(&self) -> Result<Vec<ChapterProgress>, ProjectError> {
+        count_scan();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT j.chapter_id, j.state, COUNT(s.id), \
+             COALESCE(SUM(s.status = 'Ready'), 0), COALESCE(SUM(s.status = 'Failed'), 0) \
+             FROM render_job j LEFT JOIN segment s ON s.chapter_id = j.chapter_id \
+             WHERE j.state IN ('Queued', 'Done') GROUP BY j.chapter_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, u32>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (chapter_id, state, total, ready, failed) = row?;
+            Ok(ChapterProgress {
+                chapter_id,
+                state: JobState::parse(&state)?,
+                total,
+                ready,
+                failed,
+            })
+        })
+        .collect()
     }
 
     /// 就绪且缓存文件存在时返回音频文件的绝对路径（播放和拼接用）。

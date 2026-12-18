@@ -14,6 +14,7 @@ mod control;
 mod engine;
 mod events;
 mod outcome;
+mod progress;
 mod renderer;
 mod scheduler;
 

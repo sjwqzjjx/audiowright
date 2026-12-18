@@ -17,6 +17,7 @@ use crate::cache::AudioCache;
 use crate::engine::{Synth, SynthAudio, SynthError, SynthRequest};
 use crate::events::{RenderEvent, RenderListener};
 use crate::key::{VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed};
+use crate::progress::ProgressTracker;
 use crate::renderer::{Command, RendererConfig};
 
 /// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃；
@@ -69,6 +70,7 @@ pub(crate) struct Scheduler {
     pub paused: bool,
     pub engine_down: bool,
     pub idle_sent: bool,
+    pub progress: ProgressTracker,
     pub progress_dirty: bool,
     pub last_progress: Option<Instant>,
 }
@@ -80,7 +82,10 @@ impl Scheduler {
         listener: Arc<dyn RenderListener>,
         config: RendererConfig,
     ) -> Result<Self, ProjectError> {
+        let mut progress = ProgressTracker::default();
+        progress.reload(&project.progress_by_chapter()?);
         Ok(Self {
+            progress,
             cache: AudioCache::new(project.path()),
             book_seed: project.book_seed()?,
             book_voice: project.default_voice_id()?,

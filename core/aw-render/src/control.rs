@@ -65,7 +65,11 @@ impl Scheduler {
             Target::Volume(id) => self.project.volume_chapter_ids(id)?,
             Target::Book => self.project.book_chapter_ids()?,
         };
-        self.project.enqueue_chapters(&chapters, 0)
+        let added = self.project.enqueue_chapters(&chapters, 0)?;
+        // 排队会把失败句改回待合成、加入新章：整体重算一次进度
+        self.progress.reload(&self.project.progress_by_chapter()?);
+        self.progress_changed();
+        Ok(added)
     }
 
     /// 中止在飞请求（丢弃 future 即通知引擎取消），句子改回待合成。
@@ -88,6 +92,8 @@ impl Scheduler {
 
     fn cancel_chapter(&mut self, ch: i64) -> Result<(), ProjectError> {
         self.project.set_job_state(ch, JobState::Cancelled)?;
+        self.progress.job_cancelled(ch);
+        self.progress_changed();
         if self.focus == Some(ch) {
             self.focus = None;
         }
@@ -100,6 +106,8 @@ impl Scheduler {
 
     fn cancel_all(&mut self) -> Result<(), ProjectError> {
         self.project.cancel_all_jobs()?;
+        self.progress.all_cancelled();
+        self.progress_changed();
         self.focus = None;
         self.hint = None;
         self.regen.clear();
@@ -111,6 +119,9 @@ impl Scheduler {
         self.abort_where(|id, _| id == seg)?;
         self.attempts.remove(&seg);
         self.project.bump_nonce(seg)?;
+        let status = self.project.chapter_render_status(c.chapter_id)?;
+        self.progress.update(c.chapter_id, &status);
+        self.progress_changed();
         self.regen.push_front((seg, c.chapter_id));
         self.idle_sent = false;
         Ok(())
