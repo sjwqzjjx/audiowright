@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! export_book：用 Rust 写的假编码器跑完整流程（真 AAC 编码在 Swift 端测）。
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use aw_ffi::{
+    AacEncoderSetup, AacFrameEncoder, BlockState, CancelToken, ChapterStream, EncoderError,
+    ExportError, ExportFileKind, ExportListener, ExportOptions, ExportPhase, ExportProgress,
+    ExportSplit, ExportedFile, export_book,
+};
+use aw_project::Structure;
+use common::{Fixture, SR, create, create_with, f32le, narrated, ready_chapter, segment_ids};
+
+const PRIMING: u32 = 2112;
+
+/// 假编码器：前导 + 输入每满 1024 个样本出一帧；记下每个文件收到的 PCM。
+#[derive(Default)]
+struct FakeEncoder {
+    files: Mutex<Vec<Vec<f32>>>,
+    pending: Mutex<u64>,
+    fail_encode: bool,
+}
+
+impl AacFrameEncoder for FakeEncoder {
+    fn begin(
+        &self,
+        sample_rate: u32,
+        channels: u32,
+        bitrate_kbps: u32,
+    ) -> Result<AacEncoderSetup, EncoderError> {
+        assert_eq!((channels, bitrate_kbps), (1, 64));
+        self.files.lock().unwrap().push(Vec::new());
+        *self.pending.lock().unwrap() = u64::from(PRIMING);
+        let asc = aw_export::aac_lc_config(sample_rate, 1).unwrap();
+        Ok(AacEncoderSetup {
+            audio_specific_config: asc.to_vec(),
+            priming_samples: PRIMING,
+        })
+    }
+
+    fn encode(&self, pcm_f32le: Vec<u8>) -> Result<Vec<Vec<u8>>, EncoderError> {
+        if self.fail_encode {
+            return Err(EncoderError::Failed {
+                message: "编码器坏了".into(),
+            });
+        }
+        let samples = f32le(&pcm_f32le);
+        let mut pending = self.pending.lock().unwrap();
+        *pending += samples.len() as u64;
+        self.files
+            .lock()
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .extend(samples);
+        let n = *pending / 1024;
+        *pending %= 1024;
+        Ok((0..n).map(|_| vec![0x21; 12]).collect())
+    }
+
+    fn finish(&self) -> Result<Vec<Vec<u8>>, EncoderError> {
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        Ok((0..pending.div_ceil(1024))
+            .map(|_| vec![0x21; 12])
+            .collect())
+    }
+}
+
+/// 记录进度；收到第一个 Encoding 时可选地取消。
+#[derive(Default)]
+struct Progress {
+    events: Mutex<Vec<ExportProgress>>,
+    cancel_on_encoding: Option<Arc<CancelToken>>,
+}
+
+impl ExportListener for Progress {
+    fn on_progress(&self, progress: ExportProgress) {
+        if progress.phase == ExportPhase::Encoding
+            && let Some(c) = &self.cancel_on_encoding
+        {
+            c.cancel();
+        }
+        self.events.lock().unwrap().push(progress);
+    }
+}
+
+fn options(dir: &std::path::Path, split: ExportSplit, srt: bool) -> ExportOptions {
+    ExportOptions {
+        split,
+        volume_ids: None,
+        out_dir: dir.to_string_lossy().into_owned(),
+        bitrate_kbps: 64,
+        srt,
+    }
+}
+
+async fn run(
+    f: &Fixture,
+    opts: ExportOptions,
+    enc: Arc<FakeEncoder>,
+    listener: Arc<Progress>,
+    cancel: Arc<CancelToken>,
+) -> Result<Vec<ExportedFile>, ExportError> {
+    export_book(f.project.clone(), opts, enc, listener, cancel).await
+}
+
+async fn simple(
+    f: &Fixture,
+    opts: ExportOptions,
+) -> (Result<Vec<ExportedFile>, ExportError>, Arc<FakeEncoder>) {
+    let enc = Arc::new(FakeEncoder::default());
+    let r = run(
+        f,
+        opts,
+        enc.clone(),
+        Arc::new(Progress::default()),
+        CancelToken::new(),
+    )
+    .await;
+    (r, enc)
+}
+
+fn ready_all(f: &Fixture) {
+    for c in narrated(f) {
+        ready_chapter(f, c.id, &[]);
+    }
+}
+
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn title(f: &Fixture) -> String {
+    f.project.summary().unwrap().title
+}
+
+#[tokio::test]
+async fn playback_equals_export_pcm() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let (r, enc) = simple(&f, options(out.path(), ExportSplit::PerChapter, false)).await;
+    let files = r.expect("导出");
+    assert_eq!(files.len(), 3);
+    let exported = enc.files.lock().unwrap();
+    for (i, c) in narrated(&f).iter().enumerate() {
+        let s = ChapterStream::open(f.project.clone(), c.id, 0).unwrap();
+        let mut played = Vec::new();
+        loop {
+            let b = s.next_block(20_000).unwrap();
+            if b.state != BlockState::Audio {
+                assert_eq!(b.state, BlockState::End);
+                break;
+            }
+            played.extend(f32le(&b.pcm_f32le));
+        }
+        assert_eq!(played.len(), exported[i].len(), "第 {i} 章长度");
+        assert!(
+            played
+                .iter()
+                .zip(&exported[i])
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "第 {i} 章样本不同"
+        );
+    }
+}
+
+#[tokio::test]
+async fn whole_book_m4b_chapters() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let (r, enc) = simple(&f, options(out.path(), ExportSplit::WholeBook, false)).await;
+    let files = r.expect("导出");
+    assert_eq!(files.len(), 1);
+    let file = &files[0];
+    assert_eq!(file.kind, ExportFileKind::M4b);
+    assert!(
+        file.path.ends_with(&format!("{}.m4b", title(&f))),
+        "{}",
+        file.path
+    );
+    assert_eq!(file.chapters.len(), 3);
+    assert_eq!(file.chapters[0].title, "第一卷 少年 · 第一章 开始");
+    let total = enc.files.lock().unwrap()[0].len() as u64;
+    assert_eq!(
+        file.duration_ms,
+        (total * 1000 + u64::from(SR) / 2) / u64::from(SR)
+    );
+    let mut acc = 0u64;
+    for (i, c) in narrated(&f).iter().enumerate() {
+        let t = f.project.chapter_timeline(c.id).unwrap();
+        assert!(
+            file.chapters[i].start_ms.abs_diff(acc) <= i as u64,
+            "第 {i} 章起点"
+        );
+        acc += t.duration_ms;
+    }
+    let bytes = std::fs::read(&file.path).unwrap();
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert_eq!(names(out.path()), [format!("{}.m4b", title(&f))]);
+}
+
+#[tokio::test]
+async fn per_chapter_files_and_srt() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let (r, _) = simple(&f, options(out.path(), ExportSplit::PerChapter, true)).await;
+    let files = r.expect("导出");
+    let t = title(&f);
+    assert_eq!(
+        names(out.path()),
+        [
+            format!("{t} - 001 第一章 开始.m4a"),
+            format!("{t} - 001 第一章 开始.srt"),
+            format!("{t} - 002 第二章 继续.m4a"),
+            format!("{t} - 002 第二章 继续.srt"),
+            format!("{t} - 003 第三章 结束.m4a"),
+            format!("{t} - 003 第三章 结束.srt"),
+        ]
+    );
+    for (file, c) in files.iter().zip(narrated(&f)) {
+        assert_eq!(file.kind, ExportFileKind::M4a);
+        let srt = std::fs::read_to_string(file.srt_path.as_ref().unwrap()).unwrap();
+        let segs = f.project.segments(c.id, 0, 1000).unwrap();
+        let spoken = segs
+            .iter()
+            .filter(|s| s.kind != aw_ffi::SegmentKind::Pause)
+            .count();
+        assert_eq!(srt.matches(" --> ").count(), spoken);
+        assert!(srt.starts_with("1\n00:00:01,500 --> "), "{srt}");
+        assert!(srt.contains(&segs[0].text_raw));
+        let last_end = srt.lines().rfind(|l| l.contains(" --> ")).unwrap();
+        let end = &last_end[17..];
+        let ms: u64 = end[9..12].parse::<u64>().unwrap()
+            + 1000 * end[6..8].parse::<u64>().unwrap()
+            + 60_000 * end[3..5].parse::<u64>().unwrap();
+        assert!(ms <= file.duration_ms, "字幕超出时长");
+    }
+}
+
+#[tokio::test]
+async fn existing_file_gets_suffix() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let old = out.path().join(format!("{}.m4b", title(&f)));
+    std::fs::write(&old, b"old").unwrap();
+    let (r, _) = simple(&f, options(out.path(), ExportSplit::WholeBook, true)).await;
+    let files = r.expect("导出");
+    assert!(files[0].path.ends_with(&format!("{} (2).m4b", title(&f))));
+    assert!(files[0].srt_path.as_ref().unwrap().ends_with(" (2).srt"));
+    assert_eq!(std::fs::read(&old).unwrap(), b"old");
+}
+
+#[tokio::test]
+async fn not_ready_lists_first_ten() {
+    let body: String = (0..12).map(|i| format!("第{i}句。")).collect();
+    let text =
+        format!("书名\n第一章 长章\n\u{3000}\u{3000}{body}\n第二章 短\n\u{3000}\u{3000}一句。\n");
+    let f = create_with(&text, Structure::Volumes);
+    let out = tempfile::tempdir().unwrap();
+    let (r, _) = simple(&f, options(out.path(), ExportSplit::WholeBook, false)).await;
+    let Err(ExportError::NotReady {
+        message,
+        segments,
+        total,
+    }) = r
+    else {
+        panic!("应报未就绪：{r:?}");
+    };
+    assert_eq!(total, 15, "两个标题 + 12 + 1");
+    assert_eq!(segments.len(), 10);
+    assert_eq!(segments[0].chapter_title, "第一章 长章");
+    assert_eq!(segments[0].segment_index, 1);
+    assert_eq!(segments[9].segment_index, 10);
+    assert!(
+        message.contains("15") && message.contains("第一章 长章"),
+        "{message}"
+    );
+    assert!(names(out.path()).is_empty());
+}
+
+#[tokio::test]
+async fn too_many_chapters() {
+    let text: String = (1..=256)
+        .map(|i| format!("第{i}章 章\n\u{3000}\u{3000}正文。\n"))
+        .collect();
+    let f = create_with(&format!("书\n{text}"), Structure::Volumes);
+    let out = tempfile::tempdir().unwrap();
+    let (r, _) = simple(&f, options(out.path(), ExportSplit::WholeBook, false)).await;
+    let Err(ExportError::TooManyChapters { message }) = r else {
+        panic!("应报章节太多：{r:?}");
+    };
+    assert!(message.contains("每卷一个文件"), "{message}");
+}
+
+#[tokio::test]
+async fn cancel_removes_unfinished_file() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::new();
+    let listener = Arc::new(Progress {
+        cancel_on_encoding: Some(cancel.clone()),
+        ..Default::default()
+    });
+    let enc = Arc::new(FakeEncoder::default());
+    let r = run(
+        &f,
+        options(out.path(), ExportSplit::WholeBook, true),
+        enc,
+        listener,
+        cancel,
+    )
+    .await;
+    assert!(matches!(r, Err(ExportError::Cancelled { .. })), "{r:?}");
+    assert!(names(out.path()).is_empty(), "{:?}", names(out.path()));
+}
+
+#[tokio::test]
+async fn only_narrated_chapters() {
+    let f = create();
+    let chapters = narrated(&f);
+    for c in &chapters[..2] {
+        ready_chapter(&f, c.id, &[]);
+    }
+    f.project
+        .set_chapter_narrate(chapters[2].id, false)
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (r, _) = simple(&f, options(out.path(), ExportSplit::WholeBook, false)).await;
+    assert_eq!(r.expect("导出")[0].chapters.len(), 2);
+}
+
+#[tokio::test]
+async fn progress_events_in_order() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let listener = Arc::new(Progress::default());
+    let enc = Arc::new(FakeEncoder::default());
+    run(
+        &f,
+        options(out.path(), ExportSplit::PerVolume, false),
+        enc,
+        listener.clone(),
+        CancelToken::new(),
+    )
+    .await
+    .expect("导出");
+    let ev = listener.events.lock().unwrap();
+    let phases: Vec<(u32, u32, ExportPhase)> = ev
+        .iter()
+        .map(|e| (e.file_index, e.chapter_done, e.phase))
+        .collect();
+    use ExportPhase::*;
+    assert_eq!(
+        phases,
+        [
+            (0, 0, Measuring),
+            (0, 0, Encoding),
+            (0, 1, Measuring),
+            (0, 1, Encoding),
+            (0, 2, Writing),
+            (1, 2, Measuring),
+            (1, 2, Encoding),
+            (1, 3, Writing),
+        ]
+    );
+    assert!(ev.iter().all(|e| e.file_count == 2 && e.chapter_total == 3));
+}
+
+#[tokio::test]
+async fn encoder_error_cleans_up() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let enc = Arc::new(FakeEncoder {
+        fail_encode: true,
+        ..Default::default()
+    });
+    let r = run(
+        &f,
+        options(out.path(), ExportSplit::WholeBook, true),
+        enc,
+        Arc::new(Progress::default()),
+        CancelToken::new(),
+    )
+    .await;
+    assert!(matches!(r, Err(ExportError::Encoder { .. })), "{r:?}");
+    assert!(names(out.path()).is_empty());
+}
+
+#[tokio::test]
+async fn missing_out_dir_is_invalid() {
+    let f = create();
+    let (r, _) = simple(
+        &f,
+        options(
+            std::path::Path::new("/nonexistent/aw-out"),
+            ExportSplit::WholeBook,
+            false,
+        ),
+    )
+    .await;
+    assert!(matches!(r, Err(ExportError::Invalid { .. })), "{r:?}");
+    let _ = segment_ids(&f, narrated(&f)[0].id);
+}

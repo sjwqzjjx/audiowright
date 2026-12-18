@@ -21,7 +21,11 @@ pub use audio_errors::AudioError;
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};
-pub use export::ExportSplit;
+pub use export::{
+    AacEncoderSetup, AacFrameEncoder, EncoderError, ExportError, ExportFileKind, ExportListener,
+    ExportOptions, ExportPhase, ExportProgress, ExportSplit, ExportedChapter, ExportedFile,
+    UnreadySegment, export_book,
+};
 pub use import::{
     ChapterKind, ImportNodeKind, ImportPreview, ImportProgressListener, ImportSession, PreviewNode,
     SourceFormat,

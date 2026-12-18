@@ -88,6 +88,9 @@ mod tests {
             "书 (3)"
         );
         let taken = vec![dir.path().join("书 (3).m4b")];
-        assert_eq!(unique_base(dir.path(), "书", &["m4b", "srt"], &taken), "书 (4)");
+        assert_eq!(
+            unique_base(dir.path(), "书", &["m4b", "srt"], &taken),
+            "书 (4)"
+        );
     }
 }
