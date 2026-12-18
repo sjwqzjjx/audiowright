@@ -8,10 +8,18 @@ import AWWorkerProtocol
 // MARK: - 派发
 
 extension Scheduler {
-    /// 从队首开始派给空闲的工作进程；队首要别的模型时先切换；最后按需启动新进程。
+    /// 从队首开始派给空闲的工作进程；最后按需启动新进程。
+    /// 队首是显式请求且要别的模型时切过去；队首是非显式请求而当前处于显式切换状态时，回到 configure 的模型。
     func dispatch() {
         while let head = queue.first, let item = pending[head], let current {
             if item.model.id != current.info.id {
+                guard item.explicit || item.model.id == configured?.info.id else {
+                    // 不应出现：非显式请求在 configure 换模型时已改绑。
+                    schedulerLog.fault("非显式请求的模型与 configure 结果不符 id=\(head, privacy: .public)")
+                    failQueued(where: { $0.request.id == head },
+                               with: InferenceError(.modelNotFound, "请求的目标模型已失效"))
+                    continue
+                }
                 switchModel(to: item.model)
                 continue
             }
@@ -92,13 +100,16 @@ extension Scheduler {
 
     // MARK: - 模型切换与停止
 
-    /// 显式指定了别的模型：当前模型改为它，通道数按预算重算；空闲进程立即结束。
-    /// 忙进程等做完再停由 Task 7 处理。
+    /// 切换工作进程使用的模型；空闲进程立即结束，忙进程做完后结束（见 finish）。
+    /// 回到 configure 的模型时恢复它的通道数和降级原因；显式模型的通道数按预算重算。
     private func switchModel(to model: ModelInfo) {
-        let limit = config?.memoryLimitMB ?? InferenceSettings.minimumMemoryLimitMB
-        let plan = MemoryBudget.plan(limitMB: limit, requested: model.id)
-        schedulerLog.info("切换模型到 \(model.id.rawValue, privacy: .public)，通道数 \(plan.lanes)")
-        current = ResolvedModel(info: model, lanes: plan.lanes)
+        if let configured, configured.info.id == model.id {
+            current = configured
+        } else {
+            let limit = config?.memoryLimitMB ?? InferenceSettings.minimumMemoryLimitMB
+            current = ResolvedModel(info: model, lanes: MemoryBudget.plan(limitMB: limit, requested: model.id).lanes)
+        }
+        schedulerLog.info("切换模型到 \(model.id.rawValue, privacy: .public)，通道数 \(self.current?.lanes ?? 0)")
         stopIdleWorkers(notMatching: model.id)
     }
 
@@ -179,6 +190,8 @@ extension Scheduler {
         }
         workers[workerID] = worker
         pending.removeValue(forKey: id)?.reply.resume(returning: result)
+        // 模型已切换：旧模型的进程做完这一句就结束，让出通道。
+        if worker.model.id != current?.info.id { stopWorker(workerID) }
         dispatch()
     }
 

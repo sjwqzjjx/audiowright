@@ -33,7 +33,10 @@ public actor Scheduler {
     /// 一个尚未回复的请求：排队中（workerID 为 nil）或正在某个工作进程上执行。
     struct Pending {
         let request: SynthesisRequest
-        let model: ModelInfo
+        /// 目标模型。非显式请求跟随 configure 的结果，configure 换模型时会改绑。
+        var model: ModelInfo
+        /// 请求里显式指定了模型（只给测试和诊断用）。
+        let explicit: Bool
         let reply: Reply
         /// 崩溃重试次数（Task 7）。
         var attempts: Int
@@ -48,7 +51,9 @@ public actor Scheduler {
     let pressureRecovery: Duration
 
     var config: ServiceConfig?
-    /// configure 成功后的当前模型和通道数；显式指定别的模型时会被切换。
+    /// configure 选定的模型和通道数（含降级原因）；非显式请求都用它。
+    var configured: ResolvedModel?
+    /// 工作进程正在使用的模型和通道数；显式指定别的模型时临时切换，之后回到 configured。
     var current: ResolvedModel?
     /// configure 失败的原因；之后的 submit 都返回它。
     var configError: InferenceError?
@@ -85,13 +90,17 @@ public actor Scheduler {
         do throws(InferenceError) {
             let resolved = try catalog(URL(fileURLWithPath: config.modelsRoot))
                 .resolve(limitMB: config.memoryLimitMB, requested: nil)
+            let previous = configured?.info.id
             configError = nil
+            configured = resolved
             current = resolved
+            if previous != nil, previous != resolved.info.id { rebindQueued(to: resolved.info) }
             stopIdleWorkers(notMatching: resolved.info.id)
             dispatch()
         } catch {
             schedulerLog.error("configure 失败：\(error.message, privacy: .public)")
             configError = error
+            configured = nil
             current = nil
             failQueued(where: { _ in true }, with: error)
         }
@@ -132,7 +141,7 @@ public actor Scheduler {
     func prepare(_ raw: SynthesisRequest) -> Result<(request: SynthesisRequest, model: ModelInfo), InferenceError> {
         guard let config else { return .failure(InferenceError(.invalidRequest, "尚未 configure")) }
         if let configError { return .failure(configError) }
-        guard let current else { return .failure(InferenceError(.invalidRequest, "尚未 configure")) }
+        guard let configured, let current else { return .failure(InferenceError(.invalidRequest, "尚未 configure")) }
         let request: SynthesisRequest
         do throws(InferenceError) {
             request = try raw.validated()
@@ -143,13 +152,15 @@ public actor Scheduler {
             return .failure(InferenceError(.invalidRequest, "请求 id 重复：\(request.id)"))
         }
         let model: ModelInfo
-        if let wanted = request.model, wanted != current.info.id {
+        if let wanted = request.model, wanted == current.info.id {
+            model = current.info
+        } else if let wanted = request.model, wanted != configured.info.id {
             guard let found = catalog(URL(fileURLWithPath: config.modelsRoot)).find(wanted) else {
                 return .failure(InferenceError(.modelNotFound, "找不到模型 \(wanted.rawValue)（目录：\(config.modelsRoot)）"))
             }
             model = found
         } else {
-            model = current.info
+            model = configured.info
         }
         if let error = Self.checkVoiceAndLanguage(request, config: model.config) { return .failure(error) }
         return .success((request, model))
@@ -168,8 +179,23 @@ public actor Scheduler {
         return nil
     }
 
+    /// configure 换了模型：排队中的非显式请求改绑到新模型，并按新模型重新校验音色和语言。
+    func rebindQueued(to model: ModelInfo) {
+        for id in queue {
+            guard var item = pending[id], !item.explicit else { continue }
+            if let error = Self.checkVoiceAndLanguage(item.request, config: model.config) {
+                queue.removeAll { $0 == id }
+                pending.removeValue(forKey: id)?.reply.resume(returning: .failure(error))
+            } else {
+                item.model = model
+                pending[id] = item
+            }
+        }
+    }
+
     func enqueue(_ request: SynthesisRequest, model: ModelInfo, reply: Reply) {
-        pending[request.id] = Pending(request: request, model: model, reply: reply, attempts: 0, workerID: nil)
+        pending[request.id] = Pending(request: request, model: model, explicit: request.model != nil,
+                                      reply: reply, attempts: 0, workerID: nil)
         queue.append(request.id)
         dispatch()
     }

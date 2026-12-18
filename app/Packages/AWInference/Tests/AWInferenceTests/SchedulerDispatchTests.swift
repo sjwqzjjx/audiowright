@@ -78,7 +78,8 @@ struct SchedulerDispatchTests {
         #expect(workers.count == 4)
         let dir = try #require(f.directory(Self.large))
         for worker in workers {
-            #expect(worker.messages == [.load(modelDir: dir, modelID: Self.large)])
+            #expect(await worker.waitForLoad() == .load(modelDir: dir, modelID: Self.large))
+            #expect(worker.messages.count == 1)
             worker.emitReady()
         }
         for worker in workers { #expect(await worker.waitForSynthesize(count: 1)) }
@@ -208,6 +209,68 @@ struct SchedulerDispatchTests {
         #expect(result.failure?.kind == .modelNotFound)
     }
 
+    @Test func configureModelChangeIsNotRevertedByQueuedRequests() async throws {
+        let f = try await makeFixture(models: [Self.small, Self.large], limitMB: 4096)
+        defer { f.cleanup() }
+        let first = await f.submitQueued(request("r1"), expectQueued: 1)
+        let old = try #require(await f.launcher.waitForLaunches(1).first)
+        old.emitReady()
+        #expect(await old.waitForSynthesize(count: 1))
+        let second = await f.submitQueued(request("r2"), expectQueued: 1)
+
+        let status = await f.scheduler.configure(ServiceConfig(modelsRoot: f.root.path, memoryLimitMB: 8192))
+        try #require(status.modelID == Self.large)
+        #expect(status.lanes == 1)
+        #expect(status.queued == 1)
+        #expect(f.launcher.launched.count == 1)
+
+        // 旧模型的忙进程做完后结束，排队请求交给新启动的 1.7B 进程。
+        old.emitResult(for: "r1")
+        #expect(await first.value.success != nil)
+        try #require(await old.waitForTermination())
+        let launched = await f.launcher.waitForLaunches(2)
+        #expect(launched.count == 2)
+        let fresh = launched[1]
+        let dir = try #require(f.directory(Self.large))
+        try #require(await fresh.waitForLoad() == .load(modelDir: dir, modelID: Self.large))
+        #expect(await f.scheduler.status().modelID == Self.large)
+
+        fresh.emitReady()
+        try #require(await fresh.waitForSynthesize(count: 1))
+        #expect(fresh.synthesizedIDs == ["r2"])
+        fresh.emitResult(for: "r2", model: Self.large)
+        #expect(await second.value.success != nil)
+        #expect(old.synthesizedIDs == ["r1"])
+    }
+
+    @Test func defaultRequestAfterExplicitReturnsToConfiguredModel() async throws {
+        let f = try await makeFixture(models: [Self.small, Self.large], limitMB: 8192)
+        defer { f.cleanup() }
+        let first = await f.submitQueued(request("r1", model: Self.small), expectQueued: 0)
+        let old = try #require(await f.launcher.waitForLaunches(1).first)
+        try #require(await old.waitForLoad()?.loadedModel == Self.small)
+        let switched = await f.scheduler.status()
+        #expect(switched.modelID == Self.small)
+        #expect(switched.lanes == 2)
+        old.emitReady()
+        try #require(await old.waitForSynthesize(count: 1))
+        let second = await f.submitQueued(request("r2"), expectQueued: 1)
+
+        old.emitResult(for: "r1")
+        #expect(await first.value.success != nil)
+        try #require(await old.waitForTermination())
+        let fresh = try #require(await f.launcher.waitForLaunches(2).last)
+        try #require(await fresh.waitForLoad()?.loadedModel == Self.large)
+        let restored = await f.scheduler.status()
+        #expect(restored.modelID == Self.large)
+        #expect(restored.lanes == 1)
+
+        fresh.emitReady()
+        try #require(await fresh.waitForSynthesize(count: 1))
+        fresh.emitResult(for: "r2", model: Self.large)
+        #expect(await second.value.success?.metadata.modelID == Self.large)
+    }
+
     @Test func explicitModelSwitches() async throws {
         let f = try await makeFixture(models: [Self.small, Self.large], limitMB: 4096)
         defer { f.cleanup() }
@@ -227,7 +290,7 @@ struct SchedulerDispatchTests {
         #expect(old.terminateCount == 1)
         let fresh = launched[1]
         let dir = try #require(f.directory(Self.large))
-        #expect(fresh.messages.first == .load(modelDir: dir, modelID: Self.large))
+        #expect(await fresh.waitForLoad() == .load(modelDir: dir, modelID: Self.large))
         #expect(await f.scheduler.status().modelID == Self.large)
 
         fresh.emitReady()
@@ -250,4 +313,8 @@ func eventually(timeout: Duration = .seconds(2), _ condition: @Sendable () async
 extension Result {
     var success: Success? { if case .success(let value) = self { value } else { nil } }
     var failure: Failure? { if case .failure(let error) = self { error } else { nil } }
+}
+
+extension SchedulerToWorker {
+    var loadedModel: ModelID? { if case .load(_, let id) = self { id } else { nil } }
 }

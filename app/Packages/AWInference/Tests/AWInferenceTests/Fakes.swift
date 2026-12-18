@@ -205,6 +205,12 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
         }
     }
 
+    /// 等到收到第一条消息（启动后调度者发的 load），返回它。
+    func waitForLoad() async -> SchedulerToWorker? {
+        _ = await received.wait { !$0.isEmpty }
+        return messages.first
+    }
+
     func waitForTermination() async -> Bool {
         await terminations.wait { $0 >= 1 }
     }
