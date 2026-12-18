@@ -95,9 +95,7 @@ targets:
   AudiowrightTests:
     type: bundle.unit-test
     platform: macOS
-    sources:
-      - path: AudiowrightTests
-        optional: true  # 真模型集成测试在后续任务加入
+    sources: [AudiowrightTests]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
