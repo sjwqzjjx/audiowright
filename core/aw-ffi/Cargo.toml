@@ -13,6 +13,7 @@ name = "aw_ffi"
 uniffi = { workspace = true, features = ["tokio"] }
 aw-import = { path = "../aw-import" }
 aw-project = { path = "../aw-project" }
+aw-render = { path = "../aw-render" }
 aw-text = { path = "../aw-text" }
 async-trait.workspace = true
 futures.workspace = true

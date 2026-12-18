@@ -133,6 +133,7 @@ dependencies = [
  "async-trait",
  "aw-import",
  "aw-project",
+ "aw-render",
  "aw-text",
  "futures",
  "tempfile",

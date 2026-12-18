@@ -203,10 +203,15 @@ pub struct Project {
 }
 
 impl Project {
-    fn lock(&self) -> Result<MutexGuard<'_, aw_project::Project>, ProjectError> {
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, aw_project::Project>, ProjectError> {
         self.inner
             .lock()
             .map_err(|_| ProjectError::internal("项目状态损坏"))
+    }
+
+    /// 项目包路径（渲染器用它打开自己的写连接）。
+    pub(crate) fn path(&self) -> Result<PathBuf, ProjectError> {
+        Ok(self.lock()?.path().to_path_buf())
     }
 }
 
