@@ -5,9 +5,18 @@
 //!
 //! 全部流式：任何时刻内存里只有一句的样本和一个输出块，不随章长增长。
 
+mod loudness;
+mod pause;
+mod resample;
 mod source;
 mod trim;
 
+pub use loudness::{
+    MIN_MEASURE_MS, SEGMENT_GAIN_LIMIT_DB, SEGMENT_TARGET_LUFS, measure_lufs, median_gain_db,
+    segment_gain_db,
+};
+pub use pause::{PauseRules, SegmentKind};
+pub use resample::resample_linear;
 pub use source::{MemorySource, SampleReader, SegmentSource, WavSource, read_all};
 pub use trim::{TRIM_MARGIN_MS, TRIM_THRESHOLD_DBFS, TRIM_WINDOW_MS, trim_range};
 
@@ -21,6 +30,8 @@ pub enum DspError {
     UnsupportedWav { channels: u16, bits: u16 },
     #[error("采样率无效：{0}")]
     InvalidSampleRate(u32),
+    #[error("响度测量失败：{0}")]
+    Loudness(String),
     #[error("有 {total} 句还没有就绪（前几句：{ids:?}）")]
     NotReady { ids: Vec<i64>, total: usize },
 }
