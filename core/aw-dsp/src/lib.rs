@@ -7,6 +7,8 @@
 
 mod loudness;
 mod pause;
+mod plan;
+mod render;
 mod resample;
 mod source;
 mod trim;
@@ -16,6 +18,11 @@ pub use loudness::{
     segment_gain_db,
 };
 pub use pause::{PauseRules, SegmentKind};
+pub use plan::{
+    AudioPlan, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS, PlanItem, Segment,
+    TimelineEntry, plan_chapter,
+};
+pub use render::{FADE_MS, PreMasterStream, measure_chapter};
 pub use resample::resample_linear;
 pub use source::{MemorySource, SampleReader, SegmentSource, WavSource, read_all};
 pub use trim::{TRIM_MARGIN_MS, TRIM_THRESHOLD_DBFS, TRIM_WINDOW_MS, trim_range};
@@ -32,6 +39,8 @@ pub enum DspError {
     InvalidSampleRate(u32),
     #[error("响度测量失败：{0}")]
     Loudness(String),
+    #[error("第 {segment_id} 句的音频在两遍之间变了")]
+    SourceChanged { segment_id: i64 },
     #[error("有 {total} 句还没有就绪（前几句：{ids:?}）")]
     NotReady { ids: Vec<i64>, total: usize },
 }

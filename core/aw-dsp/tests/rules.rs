@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
+use SegmentKind::*;
 use aw_dsp::{
     PauseRules, SegmentKind, measure_lufs, median_gain_db, resample_linear, segment_gain_db,
 };
-use SegmentKind::*;
 
 #[test]
 fn gain_clamped_to_plus_12() {

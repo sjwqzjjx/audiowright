@@ -12,7 +12,9 @@ fn sine(n: usize, amp: f32) -> Vec<f32> {
 }
 
 fn square(n: usize, amp: f32) -> Vec<f32> {
-    (0..n).map(|i| if i % 2 == 0 { amp } else { -amp }).collect()
+    (0..n)
+        .map(|i| if i % 2 == 0 { amp } else { -amp })
+        .collect()
 }
 
 fn db(v: f32) -> f32 {

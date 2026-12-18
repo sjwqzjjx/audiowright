@@ -21,7 +21,9 @@ fn write_wav(path: &std::path::Path, channels: u16, samples: &[i16]) {
 fn wav_roundtrip_16bit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.wav");
-    let samples: Vec<i16> = (0..30_000).map(|i| ((i % 200) as i16 - 100) * 300).collect();
+    let samples: Vec<i16> = (0..30_000)
+        .map(|i| ((i % 200) as i16 - 100) * 300)
+        .collect();
     write_wav(&path, 1, &samples);
     let (rate, got) = read_all(&WavSource::new(&path)).unwrap();
     assert_eq!(rate, 24_000);
