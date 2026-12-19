@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AWCore
+import Foundation
+
+/// 一章的时间线（毫秒，含章首停顿）：按播放位置找当前句、找某句起点和前后句。
+/// 未全部就绪时只含已就绪前缀（`complete == false`）。
+struct PlaybackTimeline: Sendable, Equatable {
+    let entries: [TimelineEntry]
+    let durationMs: UInt64
+    let complete: Bool
+    private let index: [Int64: Int]
+
+    init(_ timeline: ChapterTimeline) {
+        entries = timeline.entries
+        durationMs = timeline.durationMs
+        complete = timeline.complete
+        index = Dictionary(timeline.entries.enumerated().map { ($1.segmentId, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// 最后一个起点不晚于 ms 的句子（句间停顿里保持上一句）；第一句之前为 nil。
+    func segment(at ms: UInt64) -> Int64? {
+        var lo = 0
+        var hi = entries.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if entries[mid].startMs <= ms { lo = mid + 1 } else { hi = mid }
+        }
+        return lo == 0 ? nil : entries[lo - 1].segmentId
+    }
+
+    func start(of id: Int64) -> UInt64? { index[id].map { entries[$0].startMs } }
+
+    func contains(_ id: Int64) -> Bool { index[id] != nil }
+
+    /// 前后第 offset 句；越界为 nil。
+    func neighbor(of id: Int64, offset: Int) -> Int64? {
+        guard let i = index[id], entries.indices.contains(i + offset) else { return nil }
+        return entries[i + offset].segmentId
+    }
+
+    /// 时间线里最后一句的结束位置。
+    var lastEndMs: UInt64 { entries.last?.endMs ?? 0 }
+}
+
+/// ChapterStream 的后台包装：打开和拉块都是阻塞调用（读缓存、做计划），放到后台线程。
+final class BlockFetcher: Sendable {
+    private let stream: ChapterStream
+
+    private init(stream: ChapterStream) { self.stream = stream }
+
+    static func open(project: Project, chapter: Int64, startMs: UInt64) async throws -> BlockFetcher {
+        let stream = try await Task.detached {
+            try ChapterStream.open(project: project, chapterId: chapter, startMs: startMs)
+        }.value
+        return BlockFetcher(stream: stream)
+    }
+
+    func next(maxMs: UInt32) async throws -> AudioBlock {
+        let stream = stream
+        return try await Task.detached { try stream.nextBlock(maxMs: maxMs) }.value
+    }
+
+    static func timeline(project: Project, chapter: Int64) async throws -> PlaybackTimeline {
+        try await Task.detached { PlaybackTimeline(try project.chapterTimeline(chapterId: chapter)) }.value
+    }
+}

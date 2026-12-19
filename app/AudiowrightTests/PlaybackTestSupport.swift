@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+// 播放测试的公共工具：音调引擎（按文字长度出不同时长的正弦，可门控）、离线驱动播放器。
+
+import AWCore
+import Foundation
+import XCTest
+@testable import Audiowright
+
+/// 每句返回 0.3 s + 每字 20 ms 的正弦（确定性）。`gate(after:)` 之后的请求等 `release()` 才返回。
+final class ToneEngine: TtsEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var allowed = Int.max
+    private var served = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func gate(after count: Int) { lock.withLock { allowed = count } }
+
+    func release() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            allowed = .max
+            defer { waiters = [] }
+            return waiters
+        }
+        pending.forEach { $0.resume() }
+    }
+
+    func synthesize(req: TtsRequest) async throws -> TtsAudio {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let pass = lock.withLock { () -> Bool in
+                served += 1
+                if served <= allowed { return true }
+                waiters.append(c)
+                return false
+            }
+            if pass { c.resume() }
+        }
+        let frames = Int((0.3 + 0.02 * Double(req.text.count)) * 24_000)
+        let samples = (0..<frames).map { Float(0.2 * sin(Double($0) * 2 * .pi * 330 / 24_000)) }
+        return TtsAudio(sampleRate: 24_000, modelId: "qwen3-tts-0.6b-customvoice-8bit",
+                        pcmF32le: samples.withUnsafeBufferPointer { Data(buffer: $0) })
+    }
+}
+
+/// 离线驱动：每步渲染 50 ms 输出，再 tick + 等在飞的拉取；记录当前句的变化序列。
+@MainActor
+struct OfflineDriver {
+    let player: ChapterPlayer
+    let output: AudioOutput
+    private(set) var highlights: [Int64] = []
+
+    init(player: ChapterPlayer, output: AudioOutput) {
+        self.player = player
+        self.output = output
+    }
+
+    /// 走 steps 步或直到 until 成立。
+    mutating func run(steps: Int = 20_000, until done: (ChapterPlayer) -> Bool) async throws {
+        for _ in 0..<steps {
+            if player.state == .playing { try output.renderOffline(frames: 1_200) }
+            player.tick()
+            await player.settle()
+            if let id = player.currentSegmentID, highlights.last != id { highlights.append(id) }
+            if done(player) { return }
+            if player.state == .buffering { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTFail("离线播放没有在 \(steps) 步内结束，状态 \(player.state)")
+    }
+}
+
+/// 记录播放器回调。
+@MainActor
+final class HookLog {
+    var hints: [Int64] = []
+    var changed: [Int64] = []
+    var next: (Int64) -> Int64? = { _ in nil }
+
+    var hooks: PlayerHooks {
+        PlayerHooks(hint: { [weak self] in self?.hints.append($0) },
+                    nextChapter: { [weak self] in self?.next($0) },
+                    chapterChanged: { [weak self] in self?.changed.append($0) })
+    }
+}

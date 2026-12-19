@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AVFoundation
+import AWCore
+import Foundation
+import Observation
+
+/// 播放器对外的回调：提示渲染器优先做某句、找下一个朗读章、切到下一章（让制作页跟着换章）。
+struct PlayerHooks {
+    var hint: @MainActor (Int64) -> Void
+    var nextChapter: @MainActor (Int64) -> Int64?
+    var chapterChanged: @MainActor (Int64) async -> Void
+}
+
+/// 一章的播放：后台拉 ChapterStream 的块排进 AudioOutput，始终比正在播的块多预取 2 块；
+/// 按时间线算当前句（跟读高亮）。拉到“等待渲染”时提示渲染器，播完已排的音频就进入缓冲，
+/// 补上后从停下处接着播。章末自动进下一个朗读章。
+///
+/// `tick()` 由 30 Hz 定时器调用（离线测试里手动调）：更新位置与当前句、补预取、检测章末与欠载。
+@Observable
+@MainActor
+final class ChapterPlayer {
+    enum State: Equatable { case stopped, playing, paused, buffering }
+
+    static let rates: [Float] = [1.0, 1.25, 1.5, 2.0]
+    nonisolated static let blockMs: UInt32 = 2_000
+    static let prefetch = 2
+    static let retryInterval: Duration = .milliseconds(300)
+    static let timelineRefreshInterval: Duration = .seconds(1)
+
+    private(set) var state: State = .stopped
+    private(set) var chapterID: Int64?
+    private(set) var positionMs: UInt64 = 0
+    private(set) var durationMs: UInt64 = 0
+    /// false：时间线只含已就绪前缀，总时长还会变长。
+    private(set) var durationKnown = false
+    private(set) var currentSegmentID: Int64?
+    private(set) var rate: Float = 1
+    /// 正在等哪一句合成（缓冲时界面显示）。
+    private(set) var waitingFor: Int64?
+    var error: String?
+
+    @ObservationIgnored let project: Project
+    @ObservationIgnored let output: AudioOutput
+    @ObservationIgnored var hooks: PlayerHooks
+    /// 每次 tick 后调用（NowPlaying 用）。
+    @ObservationIgnored var onTick: (() -> Void)?
+    /// 本章已拉到的音频总长（测试核对用）。
+    @ObservationIgnored private(set) var deliveredMs: UInt64 = 0
+
+    @ObservationIgnored private var fetcher: BlockFetcher?
+    @ObservationIgnored private(set) var timeline: PlaybackTimeline?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var blocks: [Scheduled] = []
+    @ObservationIgnored private var scheduledFrames: Int64 = 0
+    @ObservationIgnored private var fetching = false
+    @ObservationIgnored private var inflight: Task<Void, Never>?
+    @ObservationIgnored private var ended = false
+    @ObservationIgnored private var wantsPlay = false
+    @ObservationIgnored private var retryAt: ContinuousClock.Instant?
+    @ObservationIgnored private var lastHint: Int64?
+    @ObservationIgnored private var lastTimelineRefresh: ContinuousClock.Instant?
+    @ObservationIgnored private var refreshingTimeline = false
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private let ticking: Bool
+
+    private struct Scheduled {
+        let startMs: UInt64
+        let endMs: UInt64
+        let firstFrame: Int64
+        let frames: Int64
+    }
+
+    init(project: Project, output: AudioOutput, hooks: PlayerHooks, ticking: Bool = true) {
+        self.project = project
+        self.output = output
+        self.hooks = hooks
+        self.ticking = ticking
+    }
+
+    var isActive: Bool { state != .stopped }
+
+    // MARK: - 打开与跳转
+
+    /// 从某章 fromMs 开始播。
+    func play(chapter: Int64, fromMs: UInt64 = 0) async {
+        wantsPlay = true
+        await open(chapter: chapter, start: .ms(fromMs))
+    }
+
+    /// 从某句开始播；这句还没合成时从已就绪部分的末尾开始（流会等它并提示渲染器）。
+    func play(segment: Int64, chapter: Int64) async {
+        wantsPlay = true
+        await open(chapter: chapter, start: .segment(segment))
+    }
+
+    /// 在当前章里跳到 ms，保持播放 / 暂停意图。
+    func seek(toMs ms: UInt64) async {
+        guard let chapter = chapterID else { return }
+        await open(chapter: chapter, start: .ms(ms))
+    }
+
+    enum Start { case ms(UInt64), segment(Int64) }
+
+    func open(chapter: Int64, start: Start) async {
+        resetPipeline()
+        deliveredMs = 0
+        let gen = generation
+        if chapterID != chapter { timeline = nil }
+        chapterID = chapter
+        state = wantsPlay ? .buffering : .paused
+        error = nil
+        do {
+            let line = try await BlockFetcher.timeline(project: project, chapter: chapter)
+            guard gen == generation else { return }
+            apply(line)
+            let startMs = resolve(start, in: line)
+            positionMs = startMs
+            currentSegmentID = line.segment(at: startMs)
+            let opened = try await BlockFetcher.open(project: project, chapter: chapter, startMs: startMs)
+            guard gen == generation else { return }
+            fetcher = opened
+            startTimer()
+            pump()
+        } catch {
+            guard gen == generation else { return }
+            fail(error)
+        }
+    }
+
+    private func resolve(_ start: Start, in line: PlaybackTimeline) -> UInt64 {
+        switch start {
+        case .ms(let ms): return min(ms, line.complete ? line.durationMs : ms)
+        case .segment(let id):
+            if let ms = line.start(of: id) { return ms }
+            hooks.hint(id)
+            return line.complete ? 0 : line.durationMs
+        }
+    }
+
+    // MARK: - 播放控制
+
+    func pause() {
+        wantsPlay = false
+        guard state == .playing || state == .buffering else { return }
+        if state == .playing { output.pause() }
+        state = .paused
+    }
+
+    /// 继续：已排的音频还没播完就直接播，否则等新块到来。
+    func resume() {
+        guard chapterID != nil else { return }
+        wantsPlay = true
+        if state == .stopped {
+            Task { await seek(toMs: 0) }
+            return
+        }
+        guard state == .paused else { return }
+        if scheduledFrames > output.playedFrames, (try? output.play()) != nil {
+            state = .playing
+        } else {
+            state = .buffering
+        }
+        pump()
+    }
+
+    func stop() {
+        resetPipeline()
+        wantsPlay = false
+        state = .stopped
+        currentSegmentID = nil
+        positionMs = 0
+        timer?.invalidate()
+        timer = nil
+        onTick?()
+    }
+
+    /// 关闭项目时：停下并放掉音频引擎。
+    func shutdown() {
+        stop()
+        output.shutdown()
+    }
+
+    func setRate(_ value: Float) {
+        let nearest = Self.rates.min { abs($0 - value) < abs($1 - value) } ?? 1
+        rate = nearest
+        output.rate = nearest
+        onTick?()
+    }
+
+    // MARK: - tick
+
+    func tick() {
+        guard let chapter = chapterID else { return }
+        let played = output.playedFrames
+        updatePosition(played: played)
+        if state == .playing, played >= scheduledFrames, !blocks.isEmpty || ended {
+            if ended {
+                finish(chapter: chapter)
+                return
+            }
+            underrun()
+        }
+        maybeRefreshTimeline()
+        pump()
+        onTick?()
+    }
+
+    /// 等在飞的拉取全部做完（测试用）。
+    func settle() async {
+        while fetching, let task = inflight { await task.value }
+    }
+
+    private func updatePosition(played: Int64) {
+        guard let block = blocks.last(where: { $0.firstFrame <= played }) else { return }
+        let offset = min(played - block.firstFrame, block.frames)
+        let ms = block.startMs + UInt64(Double(offset) * 1000 / output.sampleRate)
+        positionMs = min(ms, block.endMs)
+        let current = timeline?.segment(at: positionMs)
+        if current != currentSegmentID { currentSegmentID = current }
+    }
+
+    /// 已排的音频播完但流在等渲染：停下输出、从停下处重新计数，等新块。
+    private func underrun() {
+        output.reset()
+        positionMs = blocks.last?.endMs ?? positionMs
+        blocks = []
+        scheduledFrames = 0
+        state = .buffering
+    }
+
+    private func finish(chapter: Int64) {
+        positionMs = blocks.last?.endMs ?? positionMs
+        durationMs = positionMs
+        durationKnown = true
+        if let next = hooks.nextChapter(chapter) {
+            resetPipeline()
+            state = .buffering
+            Task {
+                await hooks.chapterChanged(next)
+                guard self.wantsPlay else { return }
+                await self.play(chapter: next)
+            }
+        } else {
+            stop()
+        }
+    }
+
+    // MARK: - 拉块
+
+    private func pump() {
+        guard !fetching, !ended, let fetcher, state != .stopped else { return }
+        if let retryAt, ContinuousClock.now < retryAt { return }
+        let played = output.playedFrames
+        let ahead = blocks.filter { $0.firstFrame + $0.frames > played }.count
+        guard ahead <= Self.prefetch else { return }
+        fetching = true
+        let gen = generation
+        inflight = Task {
+            let result: Result<AudioBlock, Error>
+            do { result = .success(try await fetcher.next(maxMs: Self.blockMs)) } catch { result = .failure(error) }
+            guard gen == self.generation else { return }
+            self.fetching = false
+            switch result {
+            case .success(let block): self.receive(block)
+            case .failure(let error): self.fail(error)
+            }
+        }
+    }
+
+    private func receive(_ block: AudioBlock) {
+        switch block.state {
+        case .audio:
+            retryAt = nil
+            if waitingFor != nil {
+                waitingFor = nil
+                lastTimelineRefresh = nil
+            }
+            enqueue(block)
+            pump()
+        case .waitingForRender(let id):
+            waitingFor = id
+            retryAt = .now + Self.retryInterval
+            if lastHint != id {
+                lastHint = id
+                hooks.hint(id)
+            }
+        case .end:
+            ended = true
+            if !durationKnown, let last = blocks.last { durationMs = max(durationMs, last.endMs) }
+            // 从章末起播（没有剩余音频）：直接结束
+            if blocks.isEmpty, state == .buffering, let chapter = chapterID { finish(chapter: chapter) }
+        }
+    }
+
+    private func enqueue(_ block: AudioBlock) {
+        guard let buffer = PCM.buffer(f32le: block.pcmF32le, sampleRate: Double(block.sampleRate)) else { return }
+        if blocks.isEmpty, Double(block.sampleRate) != output.sampleRate {
+            do { try output.prepare(sampleRate: Double(block.sampleRate)) } catch { return fail(error) }
+        }
+        let frames = Int64(buffer.frameLength)
+        blocks.append(Scheduled(startMs: block.startMs, endMs: block.endMs, firstFrame: scheduledFrames, frames: frames))
+        scheduledFrames += frames
+        deliveredMs += block.endMs - block.startMs
+        output.schedule(buffer)
+        if state == .buffering, wantsPlay {
+            do {
+                try output.play()
+                state = .playing
+            } catch {
+                fail(error)
+            }
+        }
+    }
+
+    // MARK: - 时间线
+
+    private func apply(_ line: PlaybackTimeline) {
+        timeline = line
+        durationKnown = line.complete
+        durationMs = line.complete ? line.durationMs : max(line.durationMs, durationMs)
+    }
+
+    /// 时间线不完整、播到它的末尾附近时重读（新句子就绪了）。
+    private func maybeRefreshTimeline() {
+        guard let line = timeline, !line.complete, !refreshingTimeline, let chapter = chapterID else { return }
+        if let last = lastTimelineRefresh, ContinuousClock.now - last < Self.timelineRefreshInterval { return }
+        guard positionMs + UInt64(Self.blockMs) * 2 >= line.lastEndMs else { return }
+        refreshingTimeline = true
+        lastTimelineRefresh = .now
+        let gen = generation
+        Task {
+            defer { self.refreshingTimeline = false }
+            guard let fresh = try? await BlockFetcher.timeline(project: self.project, chapter: chapter),
+                  gen == self.generation else { return }
+            self.apply(fresh)
+        }
+    }
+
+    // MARK: - 内部
+
+    private func resetPipeline() {
+        generation += 1
+        output.reset()
+        fetcher = nil
+        blocks = []
+        scheduledFrames = 0
+        fetching = false
+        inflight = nil
+        ended = false
+        retryAt = nil
+        waitingFor = nil
+        lastHint = nil
+        lastTimelineRefresh = nil
+    }
+
+    private func fail(_ error: Error) {
+        self.error = "播放出错：\(CoreErrorText.message(error))"
+        resetPipeline()
+        state = .stopped
+    }
+
+    private func startTimer() {
+        guard ticking, timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+}
