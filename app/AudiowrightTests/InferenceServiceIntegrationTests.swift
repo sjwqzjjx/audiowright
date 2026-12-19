@@ -323,6 +323,24 @@ final class InferenceServiceIntegrationTests: XCTestCase {
         }
     }
 
+    /// 情绪指令真的送进了模型：同一句、同一种子，不带指令与“非常生气”合成出来的音频不同，且都非空。
+    func testEmotionInstructChangesAudio() async throws {
+        let client = smallClient()
+        let item = try sentence("zh-narr-1")
+        let neutral = try await client.synthesize(item.request(seed: 11))
+        let angry = try await client.synthesize(SynthesisRequest(
+            id: UUID().uuidString, text: item.text, voice: item.voiceName,
+            language: item.lang.lowercased(), seed: 11, instruct: "用非常生气、怒气冲冲的语气说"
+        ))
+        let plain = LiveService.samples(neutral.pcm)
+        let styled = LiveService.samples(angry.pcm)
+        XCTAssertFalse(plain.isEmpty)
+        XCTAssertFalse(styled.isEmpty)
+        let differs = plain.count != styled.count || LiveService.maxAbsDiff(plain, styled) > 1e-3
+        XCTAssertTrue(differs, "带情绪指令的音频应与不带时不同")
+        print("M2-INFO emotion neutral=\(neutral.metadata.audioSeconds)s angry=\(angry.metadata.audioSeconds)s")
+    }
+
     func testWorkerKilledMidRequestIsRetried() async throws {
         let client = smallClient()
         _ = try await warmUp(client)
