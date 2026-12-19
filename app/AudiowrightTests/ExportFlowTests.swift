@@ -18,8 +18,11 @@ private final class EventLog: CoreEventListener, @unchecked Sendable {
 private final class ProgressLog: ExportListener, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [ExportProgress] = []
+    private var written: [ExportedFile] = []
     var events: [ExportProgress] { lock.withLock { recorded } }
+    var finished: [ExportedFile] { lock.withLock { written } }
     func onProgress(progress: ExportProgress) { lock.withLock { recorded.append(progress) } }
+    func onFileFinished(file: ExportedFile) { lock.withLock { written.append(file) } }
 }
 
 private final class Silent: ImportProgressListener, @unchecked Sendable {
@@ -179,6 +182,7 @@ final class ExportFlowTests: XCTestCase {
             options: ExportOptions(split: split, volumeIds: nil, outDir: out.path, bitrateKbps: 64, srt: true),
             encoder: AacFrameEncoderAdapter(), listener: progress, cancel: CancelToken())
         XCTAssertEqual(progress.events.last?.phase, .writing)
+        XCTAssertEqual(progress.finished.map(\.path), files.map(\.path))
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.contains(".partial") }
         XCTAssertTrue(leftovers.isEmpty, "\(leftovers)")
         return files

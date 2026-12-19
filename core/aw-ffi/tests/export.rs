@@ -70,21 +70,28 @@ impl AacFrameEncoder for FakeEncoder {
     }
 }
 
-/// 记录进度；收到第一个 Encoding 时可选地取消。
+/// 记录进度和写完的文件；在第 `cancel_at_file` 个文件的第一个 Encoding 时可选地取消。
 #[derive(Default)]
 struct Progress {
     events: Mutex<Vec<ExportProgress>>,
+    finished: Mutex<Vec<ExportedFile>>,
     cancel_on_encoding: Option<Arc<CancelToken>>,
+    cancel_at_file: u32,
 }
 
 impl ExportListener for Progress {
     fn on_progress(&self, progress: ExportProgress) {
         if progress.phase == ExportPhase::Encoding
+            && progress.file_index == self.cancel_at_file
             && let Some(c) = &self.cancel_on_encoding
         {
             c.cancel();
         }
         self.events.lock().unwrap().push(progress);
+    }
+
+    fn on_file_finished(&self, file: ExportedFile) {
+        self.finished.lock().unwrap().push(file);
     }
 }
 
@@ -496,4 +503,57 @@ async fn concurrent_exports_to_same_dir_do_not_collide() {
             format!("{t}.srt"),
         ]
     );
+}
+
+#[tokio::test]
+async fn cancel_after_first_file_reports_finished_files() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::new();
+    let listener = Arc::new(Progress {
+        cancel_on_encoding: Some(cancel.clone()),
+        cancel_at_file: 1,
+        ..Default::default()
+    });
+    let r = run(
+        &f,
+        options(out.path(), ExportSplit::PerChapter, true),
+        Arc::new(FakeEncoder::default()),
+        listener.clone(),
+        cancel,
+    )
+    .await;
+    assert!(matches!(r, Err(ExportError::Cancelled { .. })), "{r:?}");
+    let finished = listener.finished.lock().unwrap();
+    assert_eq!(finished.len(), 1, "第一个文件写完了，要告诉调用方");
+    let first = &finished[0];
+    assert!(std::path::Path::new(&first.path).is_file());
+    let srt = first.srt_path.clone().unwrap();
+    let name = |p: &str| {
+        std::path::Path::new(p)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(names(out.path()), [name(&first.path), name(&srt)]);
+}
+
+#[tokio::test]
+async fn finished_files_reported_on_success() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let listener = Arc::new(Progress::default());
+    let files = run(
+        &f,
+        options(out.path(), ExportSplit::PerChapter, false),
+        Arc::new(FakeEncoder::default()),
+        listener.clone(),
+        CancelToken::new(),
+    )
+    .await
+    .expect("导出");
+    assert_eq!(*listener.finished.lock().unwrap(), files);
 }

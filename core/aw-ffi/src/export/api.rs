@@ -89,6 +89,9 @@ pub struct ExportProgress {
 #[uniffi::export(with_foreign)]
 pub trait ExportListener: Send + Sync {
     fn on_progress(&self, progress: ExportProgress);
+    /// 一个文件已经写好（改名到最终路径）。多文件导出中途取消或出错时，已写好的文件会保留，
+    /// 调用方据此知道是哪几个（`export_book` 的错误里不带这个列表）。
+    fn on_file_finished(&self, file: ExportedFile);
 }
 
 /// 一句没就绪的句子（报错时列出）。`segment_index` 是章内句序，从 1 起。
@@ -241,7 +244,7 @@ pub struct ExportedFile {
 }
 
 /// 导出整本 / 每卷 / 每章。在后台线程上跑，不阻塞调用方；取消用 `cancel`（在块之间生效，
-/// 删除正在写的文件，已写完的文件保留）。只导出朗读的章；有句子没就绪时一个文件都不写，
+/// 删除正在写的文件，已写完的文件保留并已逐个通过 `ExportListener::on_file_finished` 告知）。只导出朗读的章；有句子没就绪时一个文件都不写，
 /// 报 `NotReady`。
 ///
 /// 每个输出文件开始写之前先用空的占位文件原子地占住文件名，同时进行的另一个导出或同名新文件

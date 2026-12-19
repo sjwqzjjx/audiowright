@@ -437,7 +437,9 @@ pub(crate) fn export(
     let mut done = Vec::new();
     for (i, plan) in ctx.files.iter().enumerate() {
         tracker.file_index = i as u32;
-        done.push(write_file(&job, plan, &mut tracker)?);
+        let file = write_file(&job, plan, &mut tracker)?;
+        listener.on_file_finished(file.clone());
+        done.push(file);
     }
     Ok(done)
 }
