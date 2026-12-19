@@ -172,3 +172,15 @@ impl AgeGroup {
         }
     }
 }
+
+/// 情绪强度分档（设计 §4）：< 0.4 “略带” = 0，0.4–0.7 默认 = 1，> 0.7 “非常” = 2。
+/// 只有档位变化才影响合成（进缓存键），同档内的微调不重做。
+pub fn intensity_tier(intensity: f32) -> u8 {
+    if intensity < 0.4 {
+        0
+    } else if intensity <= 0.7 {
+        1
+    } else {
+        2
+    }
+}

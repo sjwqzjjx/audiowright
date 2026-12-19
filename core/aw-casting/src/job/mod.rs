@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use events::{CastingEvent, CastingListener, RecentLine};
+pub(crate) use review::project_roster;
 pub use review::{CastingReview, ReviewCharacter, review};
 
 use crate::lock::{CastingLock, LockResult};
@@ -56,6 +57,8 @@ pub enum CastingError {
     NothingToResume,
     #[error("选角任务已停止")]
     Stopped,
+    #[error("选角还没跑完，不能应用")]
+    NotReviewable,
 }
 
 const BUSY: &str = "这本书已经有一个选角任务在运行";
@@ -158,7 +161,7 @@ impl Drop for CastingRunner {
     }
 }
 
-fn acquire(dir: &Path) -> Result<CastingLock, CastingError> {
+pub(crate) fn acquire(dir: &Path) -> Result<CastingLock, CastingError> {
     match CastingLock::try_acquire(dir)? {
         LockResult::Acquired(l) => Ok(l),
         LockResult::Busy => Err(CastingError::Busy(BUSY.into())),

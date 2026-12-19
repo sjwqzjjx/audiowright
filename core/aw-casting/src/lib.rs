@@ -34,3 +34,13 @@ pub use job::{
     CastingScope, RecentLine, ReviewCharacter, job_status, review,
 };
 pub use lock::CASTING_LOCK_FILE;
+
+mod voices;
+
+pub use voices::{
+    AssignContext, MINOR_LINE_COUNT, VoiceEngineKind, VoiceInfo, assign_voices, builtin_voices,
+};
+
+mod apply;
+
+pub use apply::{ReviewDecision, apply_review, same_rule_pattern_segments, segment_rule_candidate};

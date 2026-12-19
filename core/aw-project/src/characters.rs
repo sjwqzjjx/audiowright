@@ -77,3 +77,161 @@ impl Project {
         Ok(self.conn.last_insert_rowid())
     }
 }
+
+/// 置过时的 SQL 片段（内容变化：说话人、情绪档位、声音）。
+pub(crate) const STALE_SET: &str = "status = 'Stale', rev = rev + 1";
+
+impl Project {
+    fn ensure_character(&self, id: i64) -> Result<(), ProjectError> {
+        let ok = self
+            .conn
+            .prepare_cached("SELECT 1 FROM character WHERE id = ?1 AND book_id = ?2")?
+            .exists(params![id, self.book_id])?;
+        if ok {
+            Ok(())
+        } else {
+            Err(ProjectError::Invalid("找不到这个角色".into()))
+        }
+    }
+
+    /// 设置角色的声音。声音真的变了才把这个角色的句子置过时，返回置了几句。
+    pub fn set_character_voice(&self, id: i64, voice: Option<&str>) -> Result<u32, ProjectError> {
+        self.ensure_character(id)?;
+        let voice = voice.map(str::trim).filter(|v| !v.is_empty());
+        let old: Option<String> =
+            self.conn
+                .query_row("SELECT voice_id FROM character WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
+        if old.as_deref() == voice {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE character SET voice_id = ?1 WHERE id = ?2",
+            params![voice, id],
+        )?;
+        let n = tx.execute(
+            &format!("UPDATE segment SET {STALE_SET} WHERE character_id = ?1 AND kind NOT IN ('Pause', 'Heading')"),
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(count(n))
+    }
+
+    /// 改一句的说话人并锁定（之后选角和批量改都跳过它）。返回说话人是否变了（1 / 0）。
+    pub fn set_segment_speaker(
+        &self,
+        segment_id: i64,
+        character_id: i64,
+    ) -> Result<u32, ProjectError> {
+        self.ensure_character(character_id)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute(
+            &format!(
+                "UPDATE segment SET character_id = ?1, {STALE_SET} WHERE id = ?2 \
+                 AND kind IN ('Narration', 'Dialogue') AND character_id IS NOT ?1"
+            ),
+            params![character_id, segment_id],
+        )?;
+        let found = tx.execute(
+            "UPDATE segment SET speaker_locked = 1 WHERE id = ?1 AND kind IN ('Narration', 'Dialogue')",
+            [segment_id],
+        )?;
+        if found == 0 {
+            return Err(ProjectError::Invalid(
+                "找不到这一句，或这一句不能设置说话人".into(),
+            ));
+        }
+        refresh_line_counts(&tx, self.book_id)?;
+        tx.commit()?;
+        Ok(count(n))
+    }
+
+    /// “本章所有判为 A 的台词改成 B”：只改台词句、跳过锁定句，改完的句子锁定。返回改了几句。
+    pub fn reassign_speaker_in_chapter(
+        &self,
+        chapter_id: i64,
+        from: i64,
+        to: i64,
+    ) -> Result<u32, ProjectError> {
+        self.ensure_character(to)?;
+        if !self.has_chapter(chapter_id)? {
+            return Err(ProjectError::Invalid("找不到这一章".into()));
+        }
+        let ids: Vec<i64> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id FROM segment WHERE chapter_id = ?1 AND character_id = ?2 \
+                 AND kind = 'Dialogue' AND speaker_locked = 0",
+            )?;
+            stmt.query_map(params![chapter_id, from], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        self.set_speaker_for_segments(&ids, to)
+    }
+
+    /// 把这些台词句的说话人改成 `to`（跳过锁定句和非台词句），改完的句子锁定。返回改了几句。
+    pub fn set_speaker_for_segments(&self, ids: &[i64], to: i64) -> Result<u32, ProjectError> {
+        self.ensure_character(to)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare_cached(&format!(
+                "UPDATE segment SET character_id = ?1, speaker_locked = 1, {STALE_SET} \
+                 WHERE id = ?2 AND kind = 'Dialogue' AND speaker_locked = 0 \
+                 AND chapter_id IN (SELECT id FROM chapter WHERE book_id = ?3)"
+            ))?;
+            for &id in ids {
+                changed += stmt.execute(params![to, id, self.book_id])?;
+            }
+        }
+        refresh_line_counts(&tx, self.book_id)?;
+        tx.commit()?;
+        Ok(count(changed))
+    }
+
+    /// 改一句的情绪与强度（0–1）。情绪或强度档位变了才置过时。不锁定说话人。
+    pub fn set_segment_emotion(
+        &self,
+        id: i64,
+        emotion: crate::Emotion,
+        intensity: f32,
+    ) -> Result<(), ProjectError> {
+        if !(0.0..=1.0).contains(&intensity) {
+            return Err(ProjectError::Invalid("情绪强度要在 0 到 1 之间".into()));
+        }
+        let (old_e, old_i): (Option<String>, Option<f64>) = self.conn.query_row(
+            "SELECT emotion, intensity FROM segment WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let same = old_e.as_deref() == Some(emotion.as_str())
+            && old_i.is_some_and(|v| {
+                crate::intensity_tier(v as f32) == crate::intensity_tier(intensity)
+            });
+        let stale = if same { "" } else { STALE_SET };
+        let sep = if same { "" } else { ", " };
+        self.conn.execute(
+            &format!("UPDATE segment SET emotion = ?1, intensity = ?2{sep}{stale} WHERE id = ?3"),
+            params![emotion.as_str(), f64::from(intensity), id],
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// 按台词句重算本书每个角色的 line_count。
+pub(crate) fn refresh_line_counts(
+    tx: &rusqlite::Transaction<'_>,
+    book_id: i64,
+) -> Result<(), ProjectError> {
+    tx.execute(
+        "UPDATE character SET line_count = (SELECT COUNT(*) FROM segment s \
+         WHERE s.character_id = character.id AND s.kind = 'Dialogue') WHERE book_id = ?1",
+        [book_id],
+    )?;
+    Ok(())
+}
