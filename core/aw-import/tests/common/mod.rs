@@ -10,6 +10,8 @@ use std::path::Path;
 
 use zip::write::SimpleFileOptions;
 
+pub mod mobi;
+
 /// 目录项：标题、指向（`文件#锚点`）、子项。
 #[derive(Clone)]
 pub struct Toc {

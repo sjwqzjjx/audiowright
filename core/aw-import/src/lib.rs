@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 读源文件（EPUB / TXT / Markdown）生成导入预览，并提供预览编辑操作。
+//! 读源文件（EPUB / MOBI / AZW3 / TXT / Markdown；PDF 由 App 抽取文字后交给 `import_pdf_extracted`）生成导入预览，并提供预览编辑操作。
 
 mod build;
 mod classify;
@@ -12,6 +12,7 @@ mod error;
 mod headings;
 mod markdown;
 mod matter;
+mod mobi;
 mod model;
 mod stats;
 mod txt;
@@ -47,6 +48,7 @@ fn read_source(path: &Path) -> Result<ImportedBook, ImportError> {
         "txt" | "text" => txt::read(path, SourceFormat::Txt),
         "md" | "markdown" => markdown::read(path),
         "epub" => epub::read(path),
+        "mobi" | "azw3" | "azw" | "prc" => mobi::read(path),
         _ => Err(ImportError::UnsupportedFormat),
     }
 }

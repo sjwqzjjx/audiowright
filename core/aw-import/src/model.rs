@@ -14,6 +14,9 @@ pub enum SourceFormat {
     Epub,
     Txt,
     Markdown,
+    Mobi,
+    Azw3,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

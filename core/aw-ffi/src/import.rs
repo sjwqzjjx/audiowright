@@ -18,6 +18,9 @@ pub enum SourceFormat {
     Epub,
     Txt,
     Markdown,
+    Mobi,
+    Azw3,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -244,6 +247,9 @@ fn to_preview(book: &ImportedBook) -> ImportPreview {
             aw_import::SourceFormat::Epub => SourceFormat::Epub,
             aw_import::SourceFormat::Txt => SourceFormat::Txt,
             aw_import::SourceFormat::Markdown => SourceFormat::Markdown,
+            aw_import::SourceFormat::Mobi => SourceFormat::Mobi,
+            aw_import::SourceFormat::Azw3 => SourceFormat::Azw3,
+            aw_import::SourceFormat::Pdf => SourceFormat::Pdf,
         },
         title: p.title.clone(),
         author: p.author.clone(),
