@@ -235,6 +235,7 @@ pub fn config(concurrency: u32) -> RendererConfig {
         voice_id_default: VOICE.into(),
         lookahead: 8,
         model_profile: PROFILE.into(),
+        ..Default::default()
     }
 }
 

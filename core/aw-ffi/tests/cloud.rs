@@ -352,7 +352,11 @@ fn voice_catalog_reports_emotion_support() {
     assert!(all.iter().any(|v| v.supports_emotion));
     assert!(all.iter().any(|v| !v.supports_emotion));
     assert!(aw_ffi::voice_supports_emotion("qwen3:vivian".into()));
-    assert!(aw_ffi::voice_supports_emotion("volc:BV700_streaming".into()));
-    assert!(!aw_ffi::voice_supports_emotion("volc:BV001_streaming".into()));
+    assert!(aw_ffi::voice_supports_emotion(
+        "volc:BV700_streaming".into()
+    ));
+    assert!(!aw_ffi::voice_supports_emotion(
+        "volc:BV001_streaming".into()
+    ));
     assert!(!aw_ffi::voice_supports_emotion("other:x".into()));
 }

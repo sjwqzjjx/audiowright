@@ -37,6 +37,7 @@ impl From<RendererConfig> for aw_render::RendererConfig {
             voice_id_default: c.voice_id_default,
             lookahead: c.lookahead,
             model_profile: c.model_profile,
+            stall: aw_render::StallPolicy::default(),
         }
     }
 }
@@ -164,6 +165,7 @@ impl aw_render::RenderListener for ListenerAdapter {
             E::CloudVoiceBlocked { segments, message } => {
                 CoreEvent::CloudVoiceBlocked { segments, message }
             }
+            E::RenderStalled { since_ms } => CoreEvent::RenderStalled { since_ms },
             E::Idle => CoreEvent::Idle,
         };
         self.0.on_event(event);

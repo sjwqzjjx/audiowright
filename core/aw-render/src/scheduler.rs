@@ -28,6 +28,7 @@ use crate::lock::RenderLock;
 use crate::progress::ProgressTracker;
 use crate::renderer::{Command, RendererConfig};
 use crate::routing::{Engines, billable_chars, cloud_cost_micro};
+use crate::stall::StallWatch;
 
 /// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃；
 /// `rev` 是提交时句子的内容版本，写回时不同（期间被改过）就丢弃结果。
@@ -65,6 +66,8 @@ pub(crate) struct InFlight {
     pub abort: AbortHandle,
     pub engine: EngineKind,
     pub cost: u64,
+    /// 提交给引擎的时刻（卡住检测记耗时用）。
+    pub started: Instant,
 }
 
 pub(crate) struct Scheduler {
@@ -108,6 +111,8 @@ pub(crate) struct Scheduler {
     pub cloud_block_halted: bool,
     /// 上一轮取句因引擎满落空：引擎腾出空位（有句子做完）或来了命令之前不再扫描。
     pub starved: bool,
+    /// 卡住检测。
+    pub stall: StallWatch,
 }
 
 impl Scheduler {
@@ -151,6 +156,7 @@ impl Scheduler {
             unbilled_micro: 0,
             cloud_block_halted: false,
             starved: false,
+            stall: StallWatch::new(config.stall),
         })
     }
 
@@ -169,6 +175,10 @@ impl Scheduler {
             };
             self.check_idle();
             let deadline = self.progress_deadline().map(tokio::time::Instant::from_std);
+            let stall_at = self
+                .stall
+                .deadline(!self.in_flight.is_empty())
+                .map(tokio::time::Instant::from_std);
             // biased：先看命令和结果；取句还没做完（more）时不等待，处理完已到的消息就继续取
             tokio::select! {
                 biased;
@@ -184,6 +194,8 @@ impl Scheduler {
                 }
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
                     if deadline.is_some() => self.flush_progress(),
+                () = tokio::time::sleep_until(stall_at.unwrap_or_else(tokio::time::Instant::now)),
+                    if stall_at.is_some() => self.check_stall(),
                 () = std::future::ready(()), if more => {}
             }
         }
@@ -471,6 +483,10 @@ impl Scheduler {
     fn submit(&mut self, job: Job, req: SynthRequest, engine: Arc<dyn Synth>) {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
+        let now = Instant::now();
+        if self.in_flight.is_empty() {
+            self.stall.started(now);
+        }
         let (abort, registration) = AbortHandle::new_pair();
         let (id, chapter_id, rev) = (job.id, job.chapter_id, job.rev);
         let (kind, cost) = (job.engine, job.cost);
@@ -488,8 +504,16 @@ impl Scheduler {
                 abort,
                 engine: kind,
                 cost,
+                started: now,
             },
         );
+    }
+
+    /// 卡住检测到点：在飞请求还在、这段时间没有句子完成，就通知一次。
+    fn check_stall(&mut self) {
+        if let Some(since_ms) = self.stall.fire(!self.in_flight.is_empty(), Instant::now()) {
+            self.emit(RenderEvent::RenderStalled { since_ms });
+        }
     }
 
     /// 没事可做且没有在飞请求时发一次 Idle（进度事件先发完）。
