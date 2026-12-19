@@ -72,11 +72,15 @@ impl FakeServer {
         let script = Arc::new(Mutex::new(replies.into_iter()));
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
                 let rec = Arc::clone(&rec);
                 let script = Arc::clone(&script);
                 tokio::spawn(async move {
-                    let Some(req) = read_request(&mut sock).await else { return };
+                    let Some(req) = read_request(&mut sock).await else {
+                        return;
+                    };
                     rec.lock().unwrap().push(req);
                     let reply = script
                         .lock()

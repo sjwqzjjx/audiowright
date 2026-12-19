@@ -9,7 +9,11 @@ use aw_text::Lang;
 
 fn l(kind: char, para: u32, text: &str) -> Line {
     Line {
-        kind: if kind == 'D' { LineKind::Dialogue } else { LineKind::Narration },
+        kind: if kind == 'D' {
+            LineKind::Dialogue
+        } else {
+            LineKind::Narration
+        },
         para,
         text: text.into(),
         segment_ids: vec![],
@@ -17,7 +21,9 @@ fn l(kind: char, para: u32, text: &str) -> Line {
 }
 
 fn cand(lines: &[Line], lang: Lang, i: usize) -> Option<String> {
-    rule_hints(lines, lang)[i].as_ref().and_then(|h| h.candidate.clone())
+    rule_hints(lines, lang)[i]
+        .as_ref()
+        .and_then(|h| h.candidate.clone())
 }
 
 #[test]
@@ -33,7 +39,10 @@ fn zh_tag_before() {
 fn zh_tag_after() {
     let lines = [l('D', 1, "“走吧。”"), l('N', 1, "萧寒说。")];
     assert_eq!(cand(&lines, Lang::Zh, 0).as_deref(), Some("萧寒"));
-    let lines = [l('D', 1, "“走吧。”"), l('N', 1, "柳三娘低声道，转身进了后厨。")];
+    let lines = [
+        l('D', 1, "“走吧。”"),
+        l('N', 1, "柳三娘低声道，转身进了后厨。"),
+    ];
     assert_eq!(cand(&lines, Lang::Zh, 0).as_deref(), Some("柳三娘"));
 }
 
@@ -56,12 +65,21 @@ fn zh_stopword() {
 fn en_said_x() {
     let lines = [l('D', 1, "“Pray take a seat,”"), l('N', 1, "said Holmes.")];
     assert_eq!(cand(&lines, Lang::En, 0).as_deref(), Some("Holmes"));
-    let lines = [l('D', 1, "“I promise,”"), l('N', 1, "said Mr. Bennet dryly.")];
+    let lines = [
+        l('D', 1, "“I promise,”"),
+        l('N', 1, "said Mr. Bennet dryly."),
+    ];
     assert_eq!(cand(&lines, Lang::En, 0).as_deref(), Some("Mr. Bennet"));
     // 小写描述性称呼不当候选
-    let lines = [l('D', 1, "“But it is,”"), l('N', 1, "cried his wife, impatiently.")];
+    let lines = [
+        l('D', 1, "“But it is,”"),
+        l('N', 1, "cried his wife, impatiently."),
+    ];
     assert_eq!(cand(&lines, Lang::En, 0), None);
-    let lines = [l('D', 1, "“Then I must begin,”"), l('N', 1, "continued our strange visitor.")];
+    let lines = [
+        l('D', 1, "“Then I must begin,”"),
+        l('N', 1, "continued our strange visitor."),
+    ];
     assert_eq!(cand(&lines, Lang::En, 0), None);
 }
 
@@ -78,7 +96,10 @@ fn en_x_said() {
 
 #[test]
 fn en_pronoun() {
-    let lines = [l('D', 1, "“You had my note?”"), l('N', 1, "he asked with a deep harsh voice.")];
+    let lines = [
+        l('D', 1, "“You had my note?”"),
+        l('N', 1, "he asked with a deep harsh voice."),
+    ];
     let h = rule_hints(&lines, Lang::En)[0].clone().unwrap();
     assert_eq!(h.candidate, None);
     assert_eq!(h.pronoun, Some(Gender::Male));
@@ -92,7 +113,10 @@ fn paragraph_inherit() {
         l('D', 1, "“have you heard?”"),
     ];
     let hints = rule_hints(&lines, Lang::En);
-    assert_eq!(hints[0].as_ref().unwrap().candidate.as_deref(), Some("Mrs. Bennet"));
+    assert_eq!(
+        hints[0].as_ref().unwrap().candidate.as_deref(),
+        Some("Mrs. Bennet")
+    );
     let h2 = hints[2].as_ref().unwrap();
     assert_eq!(h2.candidate.as_deref(), Some("Mrs. Bennet"));
     assert_eq!(h2.source, Some(HintSource::ParagraphInherit));
@@ -113,5 +137,8 @@ fn alternation() {
     assert_eq!(h4.candidate.as_deref(), Some("Mr. Bennet"));
     assert_eq!(h4.source, Some(HintSource::Alternation));
     assert!(h4.strength < 0.5);
-    assert_eq!(hints[5].as_ref().unwrap().candidate.as_deref(), Some("Mrs. Bennet"));
+    assert_eq!(
+        hints[5].as_ref().unwrap().candidate.as_deref(),
+        Some("Mrs. Bennet")
+    );
 }

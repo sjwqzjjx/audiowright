@@ -13,11 +13,47 @@ use regex::Regex;
 use super::Tag;
 
 pub const EN_SPEECH_VERBS: &[&str] = &[
-    "said", "says", "asked", "asks", "replied", "returned", "answered", "cried", "exclaimed",
-    "shouted", "whispered", "murmured", "muttered", "added", "continued", "called", "observed",
-    "remarked", "repeated", "rejoined", "interrupted", "began", "went on", "retorted", "snapped",
-    "sighed", "laughed", "demanded", "inquired", "enquired", "urged", "pleaded", "protested",
-    "explained", "declared", "growled", "roared", "screamed", "sobbed", "suggested", "thought",
+    "said",
+    "says",
+    "asked",
+    "asks",
+    "replied",
+    "returned",
+    "answered",
+    "cried",
+    "exclaimed",
+    "shouted",
+    "whispered",
+    "murmured",
+    "muttered",
+    "added",
+    "continued",
+    "called",
+    "observed",
+    "remarked",
+    "repeated",
+    "rejoined",
+    "interrupted",
+    "began",
+    "went on",
+    "retorted",
+    "snapped",
+    "sighed",
+    "laughed",
+    "demanded",
+    "inquired",
+    "enquired",
+    "urged",
+    "pleaded",
+    "protested",
+    "explained",
+    "declared",
+    "growled",
+    "roared",
+    "screamed",
+    "sobbed",
+    "suggested",
+    "thought",
 ];
 
 const TITLES: &str = r"(?:Mr|Mrs|Ms|Miss|Dr|Sir|Lady|Lord|Madam|Madame|Monsieur|Mademoiselle|Captain|Aunt|Uncle|Professor|Father|Mother)\.?";
@@ -27,7 +63,9 @@ const NOT_NAMES: &[&str] = &[
     "We", "You", "Some", "One", "Each",
 ];
 /// 句首连接词：去掉后再看（Then Meg said → Meg）。
-const LEADING_FILLERS: &[&str] = &["Then", "But", "And", "So", "Yet", "Now", "Here", "There", "At", "Still"];
+const LEADING_FILLERS: &[&str] = &[
+    "Then", "But", "And", "So", "Yet", "Now", "Here", "There", "At", "Still",
+];
 
 fn verbs() -> String {
     EN_SPEECH_VERBS
@@ -112,10 +150,19 @@ mod tests {
     #[test]
     fn after_and_before() {
         assert_eq!(tag_after("said he."), Tag::Pronoun(Gender::Male));
-        assert_eq!(tag_after("murmured Holmes, settling down."), Tag::Name("Holmes".into()));
+        assert_eq!(
+            tag_after("murmured Holmes, settling down."),
+            Tag::Name("Holmes".into())
+        );
         assert_eq!(tag_after("returned she;"), Tag::Pronoun(Gender::Female));
-        assert_eq!(tag_before("Then Meg said quietly,"), Tag::Name("Meg".into()));
+        assert_eq!(
+            tag_before("Then Meg said quietly,"),
+            Tag::Name("Meg".into())
+        );
         assert_eq!(tag_before("He looked at her and said,"), Tag::None);
-        assert_eq!(tag_after("Mr. Bennet replied that he had not."), Tag::Name("Mr. Bennet".into()));
+        assert_eq!(
+            tag_after("Mr. Bennet replied that he had not."),
+            Tag::Name("Mr. Bennet".into())
+        );
     }
 }

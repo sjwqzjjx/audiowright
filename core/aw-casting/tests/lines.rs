@@ -45,7 +45,12 @@ fn group_units() {
     let kinds: Vec<_> = lines.iter().map(|l| l.kind).collect();
     assert_eq!(
         kinds,
-        vec![LineKind::Narration, LineKind::Dialogue, LineKind::Dialogue, LineKind::Dialogue]
+        vec![
+            LineKind::Narration,
+            LineKind::Dialogue,
+            LineKind::Dialogue,
+            LineKind::Dialogue
+        ]
     );
     assert_eq!(lines[0].text, "林舟站起来。他说：");
     assert_eq!(lines[0].segment_ids, vec![2, 3]);

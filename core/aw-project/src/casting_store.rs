@@ -211,8 +211,15 @@ impl Project {
             ))
         })?;
         rows.map(|row| {
-            let (segment_id, speaker_name, emotion, intensity, confidence, rule_candidate, batch_no) =
-                row?;
+            let (
+                segment_id,
+                speaker_name,
+                emotion,
+                intensity,
+                confidence,
+                rule_candidate,
+                batch_no,
+            ) = row?;
             Ok(DraftLine {
                 segment_id,
                 speaker_name,

@@ -175,7 +175,11 @@ pub fn roster_prompt(
     let known_text = if known.is_empty() {
         t.none.to_string()
     } else {
-        known.iter().map(|e| describe(e, t)).collect::<Vec<_>>().join("\n")
+        known
+            .iter()
+            .map(|e| describe(e, t))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     let user = format!(
         "{}\n{known_text}\n\n{}",
@@ -201,8 +205,16 @@ pub fn lines_prompt(
         list.join("\n"),
         render_batch(lang, batch, hints),
         match lang {
-            Lang::En => format!("There are {} dialogue lines (D1-D{}).", batch.dialogue_count(), batch.dialogue_count()),
-            _ => format!("共 {} 句台词（D1–D{}）。", batch.dialogue_count(), batch.dialogue_count()),
+            Lang::En => format!(
+                "There are {} dialogue lines (D1-D{}).",
+                batch.dialogue_count(),
+                batch.dialogue_count()
+            ),
+            _ => format!(
+                "共 {} 句台词（D1–D{}）。",
+                batch.dialogue_count(),
+                batch.dialogue_count()
+            ),
         }
     );
     (t.lines_system.to_string(), user)

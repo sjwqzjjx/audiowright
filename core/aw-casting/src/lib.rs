@@ -19,3 +19,7 @@ pub use batch::{Batch, make_batches};
 pub use prompt::{lines_prompt, render_batch, roster_prompt, unknown_speaker};
 pub use roster::{Roster, RosterEntry, normalize_name};
 pub use schema::{Verdict, lines_schema, parse_lines, parse_roster, roster_schema};
+
+mod step;
+
+pub use step::{BatchOutcome, LineCast, MAX_KNOWN_CHARACTERS, StepError, cast_batch};

@@ -84,7 +84,10 @@ impl Roster {
             .find(|&i| normalize_name(&self.entries[i].name) == normalize_name(&f.name))
             .unwrap_or(first);
         for &other in hits.iter().filter(|&&i| i != target) {
-            let pair = (self.entries[other].name.clone(), self.entries[target].name.clone());
+            let pair = (
+                self.entries[other].name.clone(),
+                self.entries[target].name.clone(),
+            );
             if !self.mutual.contains(&pair) {
                 self.mutual.push(pair);
             }

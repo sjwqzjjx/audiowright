@@ -63,7 +63,8 @@ fn parse_lines_ok() {
 
 #[test]
 fn parse_lines_rejects_wrong_len() {
-    let json = r#"{"lines":[{"speaker":"林舟","emotion":"angry","intensity":0.8,"confidence":0.9}]}"#;
+    let json =
+        r#"{"lines":[{"speaker":"林舟","emotion":"angry","intensity":0.8,"confidence":0.9}]}"#;
     let err = parse_lines(json, 2, &speakers(&["林舟"])).unwrap_err();
     assert!(err.contains("2"), "{err}");
 }
@@ -114,13 +115,20 @@ fn roster_merges_by_alias() {
 
 #[test]
 fn normalize_fullwidth() {
-    assert_eq!(normalize_name(" Ｍｒ． Ｂｅｎｎｅｔ "), normalize_name("mr bennet"));
+    assert_eq!(
+        normalize_name(" Ｍｒ． Ｂｅｎｎｅｔ "),
+        normalize_name("mr bennet")
+    );
     assert_eq!(normalize_name("林 舟"), "林舟");
 }
 
 #[test]
 fn merge_suggestion_substring() {
-    let r = Roster::new(vec![entry("王建国", &[]), entry("建国", &[]), entry("萧寒", &[])]);
+    let r = Roster::new(vec![
+        entry("王建国", &[]),
+        entry("建国", &[]),
+        entry("萧寒", &[]),
+    ]);
     let s = r.merge_suggestions();
     assert_eq!(s, vec![("建国".to_string(), "王建国".to_string())]);
 }
@@ -131,11 +139,19 @@ fn mutual_alias_becomes_suggestion() {
     // LLM 说“周砚”又叫“周总”：两个已有条目都命中，不自动合并，进合并建议
     r.merge_step1(vec![entry("周砚", &["周总"])]);
     assert_eq!(r.entries().len(), 2);
-    assert!(r.merge_suggestions().contains(&("周总".to_string(), "周砚".to_string())));
+    assert!(
+        r.merge_suggestions()
+            .contains(&("周总".to_string(), "周砚".to_string()))
+    );
 }
 
 fn line(kind: LineKind, i: usize) -> Line {
-    Line { kind, para: i as u32, text: format!("第{i}行"), segment_ids: vec![i as i64] }
+    Line {
+        kind,
+        para: i as u32,
+        text: format!("第{i}行"),
+        segment_ids: vec![i as i64],
+    }
 }
 
 #[test]
@@ -161,7 +177,11 @@ fn trailing_narration_stays_with_previous_dialogue() {
     lines.push(line(LineKind::Dialogue, 4));
     let b = make_batches(1, &lines, 2, 10);
     assert_eq!(b.len(), 2);
-    assert_eq!(b[0].lines.len(), 4, "第 2 句台词后的旁白（说话标签）留在本批");
+    assert_eq!(
+        b[0].lines.len(),
+        4,
+        "第 2 句台词后的旁白（说话标签）留在本批"
+    );
     assert_eq!(b[1].lines.len(), 1);
     let narration_only = vec![line(LineKind::Narration, 0)];
     assert!(make_batches(1, &narration_only, 40, 10).is_empty());

@@ -231,7 +231,8 @@ fn classify(status: StatusCode, after: Option<Duration>, text: String) -> Result
         429 => Attempt::Retry {
             after,
             last: LlmError::RateLimited {
-                retry_after_ms: after.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                retry_after_ms: after
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
             },
         },
         500..=599 => Attempt::Retry {

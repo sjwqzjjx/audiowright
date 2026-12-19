@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 单批两步调用：校验、重试 1 次、enum 含已知角色、没有台词不调用。
+
+mod common;
+
+use aw_casting::{
+    Batch, Line, LineKind, Roster, RosterEntry, StepError, cast_batch, make_batches, rule_hints,
+};
+use aw_cloud::LlmError;
+use aw_project::{AgeGroup, Gender};
+use aw_text::Lang;
+use common::{FakeLlm, lines_json, roster_json};
+
+fn l(kind: char, para: u32, text: &str, id: i64) -> Line {
+    Line {
+        kind: if kind == 'D' {
+            LineKind::Dialogue
+        } else {
+            LineKind::Narration
+        },
+        para,
+        text: text.into(),
+        segment_ids: vec![id],
+    }
+}
+
+fn sample() -> (Batch, Vec<Line>) {
+    let lines = vec![
+        l('N', 1, "雨夜，客栈。", 1),
+        l('D', 2, "“客官，打尖还是住店？”", 2),
+        l('D', 3, "“一壶酒。”", 3),
+        l('N', 3, "萧寒说。", 4),
+    ];
+    let b = make_batches(1, &lines, 40, 10).remove(0);
+    (b, lines)
+}
+
+fn known(name: &str) -> RosterEntry {
+    RosterEntry {
+        name: name.into(),
+        aliases: vec![],
+        gender: Gender::Female,
+        age: AgeGroup::Adult,
+        description: "老板娘".into(),
+        existing_id: Some(7),
+        first_seen_segment: None,
+    }
+}
+
+#[tokio::test]
+async fn two_steps_happy_path() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒", "柳三娘"])),
+        Ok(lines_json(&["柳三娘", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    let out = cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    assert_eq!(out.lines.len(), 4);
+    assert!(out.lines[0].is_none());
+    assert_eq!(
+        out.lines[1].as_ref().unwrap().speaker.as_deref(),
+        Some("柳三娘")
+    );
+    assert_eq!(
+        out.lines[2].as_ref().unwrap().speaker.as_deref(),
+        Some("萧寒")
+    );
+    assert_eq!(roster.entries().len(), 2);
+    let reqs = llm.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].schema_json.contains("\"characters\""));
+    assert!(
+        reqs[1].user.contains("D2: “一壶酒。”（规则线索：萧寒）"),
+        "{}",
+        reqs[1].user
+    );
+    assert!(reqs[1].schema_json.contains("\"minItems\":2"));
+    // 新角色记下首次出现的句子
+    assert_eq!(roster.resolve("萧寒").unwrap().first_seen_segment, Some(2));
+}
+
+#[tokio::test]
+async fn unknown_maps_to_none() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒"])),
+        Ok(lines_json(&["未知", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    let out = cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    assert_eq!(out.lines[1].as_ref().unwrap().speaker, None);
+}
+
+#[tokio::test]
+async fn retry_once_on_invalid() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒"])),
+        Ok(lines_json(&["他", "萧寒"])),
+        Ok(lines_json(&["萧寒", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    let reqs = llm.requests();
+    assert_eq!(reqs.len(), 3);
+    assert!(
+        reqs[2].user.contains("不在说话人列表里"),
+        "重试时附上错误：{}",
+        reqs[2].user
+    );
+}
+
+#[tokio::test]
+async fn invalid_twice_fails_batch() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒"])),
+        Ok(lines_json(&["萧寒"])),
+        Err(LlmError::InvalidOutput("JSON 无法解析".into())),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    let err = cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StepError::Invalid(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn network_error_is_not_retried() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![Err(LlmError::Network("断了".into()))]);
+    let mut roster = Roster::new(vec![]);
+    let err = cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap_err();
+    assert_eq!(err, StepError::Llm(LlmError::Network("断了".into())));
+    assert_eq!(llm.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn speaker_enum_includes_known() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒"])),
+        Ok(lines_json(&["柳三娘", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![known("柳三娘")]);
+    let out = cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    let reqs = llm.requests();
+    assert!(reqs[0].user.contains("柳三娘"), "已知角色表进第 1 步提示词");
+    assert!(
+        reqs[1]
+            .schema_json
+            .contains("[\"萧寒\",\"柳三娘\",\"未知\"]"),
+        "{}",
+        reqs[1].schema_json
+    );
+    assert_eq!(
+        out.lines[1].as_ref().unwrap().speaker.as_deref(),
+        Some("柳三娘")
+    );
+}
+
+#[tokio::test]
+async fn no_dialogue_skips_llm() {
+    let lines = vec![l('N', 1, "只有旁白。", 1)];
+    let b = Batch {
+        chapter_id: 1,
+        no: 0,
+        start: 0,
+        context: vec![],
+        lines: lines.clone(),
+    };
+    let llm = FakeLlm::scripted(vec![]);
+    let mut roster = Roster::new(vec![]);
+    let out = cast_batch(&llm, Lang::Zh, &b, &[None], &mut roster)
+        .await
+        .unwrap();
+    assert_eq!(out.lines, vec![None]);
+    assert!(llm.requests().is_empty());
+}

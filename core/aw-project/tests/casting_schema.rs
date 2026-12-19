@@ -49,7 +49,14 @@ fn migrate_v4_to_v5() {
         assert!(seg.contains(&c.to_string()), "segment 缺 {c}");
     }
     let ch = columns(&conn, "character");
-    for c in ["aliases_json", "gender", "age", "description", "is_narrator", "voice_id"] {
+    for c in [
+        "aliases_json",
+        "gender",
+        "age",
+        "description",
+        "is_narrator",
+        "voice_id",
+    ] {
         assert!(ch.contains(&c.to_string()), "character 缺 {c}");
     }
     for t in ["casting_job", "casting_draft", "casting_draft_character"] {
@@ -71,7 +78,11 @@ fn fresh_project_marks_narrator() {
     let (path, _) = common::create(dir.path(), common::SAMPLE);
     let conn = Connection::open(path.join("project.sqlite")).unwrap();
     let n: u32 = conn
-        .query_row("SELECT COUNT(*) FROM character WHERE is_narrator = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM character WHERE is_narrator = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1);
 }
@@ -87,7 +98,10 @@ fn emotion_roundtrip() {
     assert!(Emotion::parse("joy").is_err());
     assert_eq!(Gender::parse("female").unwrap(), Gender::Female);
     assert_eq!(AgeGroup::parse("elder").unwrap(), AgeGroup::Elder);
-    assert_eq!(CastingState::parse("PendingReview").unwrap(), CastingState::PendingReview);
+    assert_eq!(
+        CastingState::parse("PendingReview").unwrap(),
+        CastingState::PendingReview
+    );
 }
 
 #[test]
@@ -98,7 +112,10 @@ fn segment_info_has_casting_fields() {
     let ch = p.chapters().unwrap();
     let body = ch.iter().find(|c| c.title.contains("开始")).unwrap();
     let segs = p.segments(body.id, 0, 100).unwrap();
-    let d = segs.iter().find(|s| s.kind == SegmentKind::Dialogue).unwrap();
+    let d = segs
+        .iter()
+        .find(|s| s.kind == SegmentKind::Dialogue)
+        .unwrap();
     assert!(d.character_id.is_some());
     assert_eq!(d.emotion, None);
     assert_eq!(d.intensity, None);

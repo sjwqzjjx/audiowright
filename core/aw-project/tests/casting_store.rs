@@ -122,7 +122,8 @@ fn draft_cascades_when_segment_deleted() {
     let ids = dialogue_ids(&p);
     assert!(!ids.is_empty());
     let id = ids[0];
-    p.save_casting_batch(&[line(id, "林舟")], &[], (1, 1)).unwrap();
+    p.save_casting_batch(&[line(id, "林舟")], &[], (1, 1))
+        .unwrap();
     p.update_segment_text(id, "“走吧。”“快走。”").unwrap();
     assert!(p.casting_drafts().unwrap().is_empty());
 }

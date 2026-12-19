@@ -61,7 +61,12 @@ async fn success_json_schema() {
     let reqs = server.requests();
     assert_eq!(reqs.len(), 1);
     assert!(reqs[0].head.starts_with("POST /v1/chat/completions"));
-    assert!(reqs[0].head.to_lowercase().contains(&format!("authorization: bearer {KEY}").to_lowercase()));
+    assert!(
+        reqs[0]
+            .head
+            .to_lowercase()
+            .contains(&format!("authorization: bearer {KEY}").to_lowercase())
+    );
     // schema 原样出现在请求体里（字段顺序不变）
     assert!(reqs[0].body.contains(SCHEMA));
     let body = &server.bodies()[0];
@@ -88,7 +93,10 @@ async fn thinking_params_are_sent_when_configured() {
 #[tokio::test]
 async fn degrades_when_json_schema_unsupported() {
     let server = FakeServer::start(vec![
-        Reply::json(400, r#"{"error":{"message":"response_format json_schema is not supported"}}"#),
+        Reply::json(
+            400,
+            r#"{"error":{"message":"response_format json_schema is not supported"}}"#,
+        ),
         Reply::content(r#"{"b":"x","a":1}"#),
         Reply::content(r#"{"b":"y","a":2}"#),
     ])
@@ -121,7 +129,12 @@ async fn degrades_to_prompt() {
     assert_eq!(e.mode(), JsonMode::Prompt);
     let bodies = server.bodies();
     assert!(bodies[2].get("response_format").is_none());
-    assert!(bodies[2]["messages"][0]["content"].as_str().unwrap().contains(SCHEMA));
+    assert!(
+        bodies[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(SCHEMA)
+    );
 }
 
 #[tokio::test]
@@ -146,7 +159,12 @@ async fn rate_limited_after_retries() {
     ])
     .await;
     let err = engine(&server).complete_json(request()).await.unwrap_err();
-    assert_eq!(err, LlmError::RateLimited { retry_after_ms: 7000 });
+    assert_eq!(
+        err,
+        LlmError::RateLimited {
+            retry_after_ms: 7000
+        }
+    );
     assert_eq!(server.requests().len(), 4);
 }
 
@@ -200,13 +218,22 @@ async fn no_key_needed_sends_no_auth_header() {
     let mut cfg = config(&server.base_url);
     cfg.api_key_name = None;
     engine_with(cfg).complete_json(request()).await.unwrap();
-    assert!(!server.requests()[0].head.to_lowercase().contains("authorization"));
+    assert!(
+        !server.requests()[0]
+            .head
+            .to_lowercase()
+            .contains("authorization")
+    );
 }
 
 #[tokio::test]
 async fn connection_refused_is_network() {
     // 绑定后立即释放端口，连接会被拒绝
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let cfg = config(&format!("http://127.0.0.1:{port}/v1"));
     let err = engine_with(cfg).complete_json(request()).await.unwrap_err();
     assert!(matches!(err, LlmError::Network(_)), "{err:?}");
@@ -216,7 +243,9 @@ async fn connection_refused_is_network() {
 #[test]
 fn works_outside_tokio_runtime() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let server = rt.block_on(FakeServer::start(vec![Reply::content(r#"{"b":"x","a":1}"#)]));
+    let server = rt.block_on(FakeServer::start(vec![Reply::content(
+        r#"{"b":"x","a":1}"#,
+    )]));
     let e = engine(&server);
     let out = futures_lite_block_on(e.complete_json(request()));
     assert_eq!(out.unwrap(), r#"{"b":"x","a":1}"#);

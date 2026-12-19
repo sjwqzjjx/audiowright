@@ -82,7 +82,10 @@ fn tag_hint(lines: &[Line], i: usize, lang: Lang) -> RuleHint {
         pronoun: None,
         strength: 0.0,
     };
-    for (tag, source) in [(after, HintSource::TagAfter), (before, HintSource::TagBefore)] {
+    for (tag, source) in [
+        (after, HintSource::TagAfter),
+        (before, HintSource::TagBefore),
+    ] {
         match tag {
             Tag::Name(n) if hint.candidate.is_none() => {
                 hint.candidate = Some(n);

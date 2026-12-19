@@ -7,7 +7,8 @@ use aw_text::Lang;
 use rusqlite::{Row, params};
 
 use crate::{
-    ChapterKind, Emotion, Project, ProjectError, ProjectSummary, SegmentKind, SegmentStatus, Structure,
+    ChapterKind, Emotion, Project, ProjectError, ProjectSummary, SegmentKind, SegmentStatus,
+    Structure,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

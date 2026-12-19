@@ -13,7 +13,8 @@ use super::{JsonMode, OpenAiConfig};
 /// 所有档位都加在 system 末尾。
 const JSON_ONLY: &str = "只输出 JSON，不要输出解释、Markdown 或思考过程。";
 /// json_object / 纯提示词档：接口不接收 schema，写进提示词。
-const SCHEMA_INTRO: &str = "输出必须是一个符合下面 JSON Schema 的 JSON 对象（字段按 schema 里的顺序书写）：";
+const SCHEMA_INTRO: &str =
+    "输出必须是一个符合下面 JSON Schema 的 JSON 对象（字段按 schema 里的顺序书写）：";
 
 #[derive(Serialize)]
 struct Message<'a> {
@@ -112,9 +113,7 @@ pub fn parse_response(text: &str) -> Result<String, LlmError> {
         .map_err(|_| LlmError::Other("服务返回的不是 JSON 响应".into()))?;
     let choice = &v["choices"][0];
     if choice["finish_reason"] == "length" {
-        return Err(LlmError::InvalidOutput(
-            "输出超过长度上限被截断".into(),
-        ));
+        return Err(LlmError::InvalidOutput("输出超过长度上限被截断".into()));
     }
     let content = choice["message"]["content"]
         .as_str()
@@ -163,6 +162,9 @@ mod tests {
     #[test]
     fn truncated_output_is_invalid() {
         let text = r#"{"choices":[{"message":{"content":"{\"a\":"},"finish_reason":"length"}]}"#;
-        assert!(matches!(parse_response(text), Err(LlmError::InvalidOutput(_))));
+        assert!(matches!(
+            parse_response(text),
+            Err(LlmError::InvalidOutput(_))
+        ));
     }
 }
