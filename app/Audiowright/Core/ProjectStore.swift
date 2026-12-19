@@ -19,6 +19,12 @@ final class ProjectStore {
     var chapters: [ChapterInfo]
     var structure: ProjectStructure
     var voiceID: String
+    /// 本书的角色（旁白在前）。
+    var characters: [CharacterInfo] = []
+    /// 单人（全书一个声音、不带情绪）/ 多人（按角色配音）。
+    var narrationMode: NarrationMode = .single
+    /// 用户已同意把选角内容发往的主机名（只记主机名）。
+    var castingConsentHost: String?
 
     var selectedChapterID: Int64?
     var segments: [SegmentInfo] = [] { didSet { reindex() } }
@@ -61,10 +67,14 @@ final class ProjectStore {
         let path = url.path
         let loaded = try await Task.detached {
             let p = try Project.open(path: path)
-            return (p, try p.summary(), try p.volumes(), try p.chapters(), try p.defaultVoiceId())
+            return (p, try p.summary(), try p.volumes(), try p.chapters(), try p.defaultVoiceId(),
+                    try p.characters(), try p.narrationMode(), try p.castingConsentHost())
         }.value
         let store = ProjectStore(project: loaded.0, url: url, summary: loaded.1, volumes: loaded.2,
                                  chapters: loaded.3, voiceID: loaded.4)
+        store.characters = loaded.5
+        store.narrationMode = loaded.6
+        store.castingConsentHost = loaded.7
         let first = store.chapters.first { $0.kind == .body && $0.narrate } ?? store.chapters.first
         if let first { await store.selectChapter(first.id) }
         await store.refreshAllStatuses()

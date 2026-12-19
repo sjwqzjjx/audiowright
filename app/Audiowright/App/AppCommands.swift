@@ -30,7 +30,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("0", modifiers: .command)
         }
         CommandMenu("制作") {
-            Button("生成有声书（全书排队合成）") { Task { await model.renderer?.enqueueBook() } }
+            Button("生成有声书（全书排队合成）") { Task { await model.generateBook() } }
                 .keyboardShortcut("g", modifiers: .command)
                 .disabled(model.renderer == nil)
             Button("重新合成当前句") { regenerateSelected() }

@@ -40,6 +40,12 @@ final class AppModel {
     var player: ChapterPlayer?
     @ObservationIgnored let nowPlaying = NowPlayingBridge()
     var importStore: ImportStore?
+    /// 当前书的选角任务。
+    var casting: CastingStore?
+    /// 首次把选角内容发往某主机前的确认（值为主机名）。
+    var castingConsentHost: String?
+    /// “生成有声书”前的云端费用确认。
+    var costConfirm: CloudCostEstimate?
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?
     /// 设置 → 存放位置 → 清理缓存（针对当前打开的项目）。
@@ -54,9 +60,19 @@ final class AppModel {
     /// 客户端在任意线程读的推理配置快照（设置改了之后更新）。
     @ObservationIgnored let configBox: ServiceConfigBox
     @ObservationIgnored let makeEngine: @Sendable () -> any TtsEngine
+    /// 凭据（钥匙串；冒烟和测试用内存版）。
+    @ObservationIgnored let credentials: any CredentialStore
+    /// 按选角设置造 LLM 引擎；测试和冒烟注入假引擎。
+    @ObservationIgnored let makeCastingEngine: @MainActor (CastingEngineResolution) throws -> any LlmEngine
 
     init(settings: AppSettings, recents: RecentProjectsStore, client: InferenceClient?, configBox: ServiceConfigBox,
+         credentials: any CredentialStore = MemoryCredentialStore(),
+         makeCastingEngine: (@MainActor (CastingEngineResolution) throws -> any LlmEngine)? = nil,
          makeEngine: @escaping @Sendable () -> any TtsEngine) {
+        self.credentials = credentials
+        self.makeCastingEngine = makeCastingEngine ?? { r in
+            try CastingEngineFactory.make(r, client: client, secrets: credentials)
+        }
         self.settings = settings
         self.configBox = configBox
         self.recents = recents
@@ -72,13 +88,15 @@ final class AppModel {
         let box = ServiceConfigBox(settings.serviceConfig)
         let client = InferenceClient(config: { box.value })
         return AppModel(settings: settings, recents: RecentProjectsStore(fileURL: RecentProjectsStore.defaultFileURL),
-                        client: client, configBox: box, makeEngine: { XpcTtsEngine(client: client) })
+                        client: client, configBox: box, credentials: KeychainSecretStore(),
+                        makeEngine: { XpcTtsEngine(client: client) })
     }
 
     /// 制作页顶部横幅：项目操作（改字、分页、换声音…）和渲染器（入队、换一版、启动…）的错误。
-    var studioMessage: String? { project?.banner ?? renderer?.lastError ?? player?.error }
+    var studioMessage: String? { project?.banner ?? renderer?.lastError ?? player?.error ?? casting?.error }
 
     func dismissStudioMessage() {
+        casting?.error = nil
         project?.banner = nil
         renderer?.lastError = nil
         player?.error = nil

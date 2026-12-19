@@ -142,7 +142,7 @@ private struct RenderActions: View {
                 Button(paused ? "继续渲染" : "暂停渲染") { paused ? renderer?.resume() : renderer?.pause() }
                     .buttonStyle(GhostButtonStyle(height: 32)).disabled(renderer == nil)
             }
-            Button("生成有声书") { Task { await renderer?.enqueueBook() } }
+            Button("生成有声书") { Task { await model.generateBook() } }
                 .buttonStyle(PrimaryButtonStyle(height: 32)).disabled(renderer == nil)
                 .help("把全书排进队列合成（⌘G）")
             Button("导出…") { model.showExport() }.buttonStyle(GhostButtonStyle(height: 32))

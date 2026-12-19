@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AWCore
+import Foundation
+
+/// 云端声音被拦下：渲染已暂停，等用户“换成本机声音”或“去设置”。
+struct CloudBlock: Equatable {
+    let segments: UInt32
+    let message: String
+}
+
+/// 渲染器的提示类事件（云端被拦、花费到上限、卡住）与“换成本机声音”。
+extension RenderController {
+    func handleAlert(_ event: CoreEvent) {
+        switch event {
+        case let .cloudVoiceBlocked(segments, message):
+            cloudBlock = CloudBlock(segments: segments, message: message)
+        case let .cloudSpendLimitReached(_, _, message):
+            spendLimitMessage = message
+        case let .renderStalled(sinceMs):
+            stalledSinceMs = sinceMs
+        case .segmentReady, .segmentRenderFailed:
+            if stalledSinceMs != nil { stalledSinceMs = nil }
+        default:
+            break
+        }
+    }
+
+    func clearAlerts() {
+        cloudBlock = nil
+        spendLimitMessage = nil
+        stalledSinceMs = nil
+    }
+
+    /// 提高了上限之后继续。
+    func resumeAfterSpendLimit() {
+        spendLimitMessage = nil
+        resume()
+    }
+
+    /// 本书用到的云端声音逐个换成相近的本机声音（同性别、同年龄段优先，书的语言优先），再重启渲染器。
+    /// 返回置过时的句数；失败时写 lastError。
+    @discardableResult
+    func replaceCloudVoicesWithLocal() async -> UInt32 {
+        let project = store.project
+        let language = store.summary.language
+        do {
+            let changed = try await Task.detached { () throws -> UInt32 in
+                var total: UInt32 = 0
+                for from in try project.cloudVoicesInUse() {
+                    total += try project.replaceVoice(from: from, to: Self.localSubstitute(for: from, language: language))
+                }
+                return total
+            }.value
+            await store.reloadVoiceAndCharacters()
+            await restart()
+            await store.refreshAfterStaleChange()
+            return changed
+        } catch {
+            lastError = "没能换成本机声音：\(CoreErrorText.message(error))"
+            return 0
+        }
+    }
+
+    /// 和云端声音最接近的本机声音。
+    nonisolated static func localSubstitute(for cloudID: String, language: String) -> String {
+        let catalog = voiceCatalog()
+        let local = catalog.filter { $0.engine == .local }
+        guard let source = catalog.first(where: { $0.id == cloudID }) else { return VoiceCatalog.defaultID }
+        let sameLang = local.filter { $0.languages.first == language }
+        let pool = sameLang.isEmpty ? local : sameLang
+        let pick = pool.first { $0.gender == source.gender && $0.age == source.age }
+            ?? pool.first { $0.gender == source.gender }
+            ?? pool.first
+        return pick?.id ?? VoiceCatalog.defaultID
+    }
+}

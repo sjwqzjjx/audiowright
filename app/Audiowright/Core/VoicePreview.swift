@@ -24,22 +24,24 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
         self.makeEngine = makeEngine
     }
 
-    func toggle(voiceID: String, language: String) {
-        if playingID == voiceID || loadingID == voiceID {
+    /// 试听：text 为 nil 时用示例句；key 区分同一声音的不同按钮（例如角色试听），默认用声音 id。
+    func toggle(voiceID: String, language: String, text: String? = nil, key: String? = nil) {
+        let id = key ?? voiceID
+        if playingID == id || loadingID == id {
             stop()
             return
         }
         stop()
-        loadingID = voiceID
+        loadingID = id
         errorText = nil
         let engine = makeEngine()
-        let request = TtsRequest(text: VoiceCatalog.sampleText(language: language), voiceId: voiceID,
+        let request = TtsRequest(text: text ?? VoiceCatalog.sampleText(language: language), voiceId: voiceID,
                                  language: language, seed: 1)
         task = Task {
             do {
                 let audio = try await engine.synthesize(req: request)
                 try Task.checkCancellation()
-                play(audio, voiceID: voiceID)
+                play(audio, voiceID: id)
             } catch is CancellationError {
             } catch {
                 loadingID = nil

@@ -37,12 +37,26 @@ final class RenderController {
     var queue: [QueuedChapter] = []
     var volumeSummaries: [VolumeQueueSummary] = []
     var lastError: String?
+    /// 有句子要用云端声音但被拦下（只用本机 / 没配置火山）：渲染已暂停，等用户处理。
+    var cloudBlock: CloudBlock?
+    /// 本书云端花费到了上限：渲染已暂停。
+    var spendLimitMessage: String?
+    /// 渲染卡住：距上次进展的毫秒数；有新进展时清掉。
+    var stalledSinceMs: UInt64?
 
     @ObservationIgnored private let engine: any TtsEngine
     @ObservationIgnored private var renderer: Renderer?
     @ObservationIgnored private var lifecycleTail: Task<Void, Never>?
     @ObservationIgnored private var desiredProfile: RenderProfile
     @ObservationIgnored private var desiredVoice: String?
+    /// 云端选项与凭据；nil 时用不带云端的 Renderer.start（测试、冒烟）。
+    @ObservationIgnored private(set) var cloud: CloudRenderOptions?
+    @ObservationIgnored private var desiredCloud: CloudRenderOptions?
+    @ObservationIgnored private let secrets: (any SecretStore)?
+    /// 下一次 reconcile 必须重启（朗读模式变了、应用了选角：渲染器只在启动时读这些）。
+    @ObservationIgnored private var forceRestart = false
+    /// 选角运行时暂停渲染；选角结束后只在这里记着的暂停才自动继续。
+    @ObservationIgnored var pausedForCasting = false
     @ObservationIgnored private var closed = false
     /// 队列查询次数（测试用来确认只在抽屉打开时查、且节流）。
     @ObservationIgnored private(set) var queueQueryCount = 0
@@ -56,11 +70,15 @@ final class RenderController {
     @ObservationIgnored private var queueRefreshQueued = false
     @ObservationIgnored private var refreshingQueue = false
 
-    init(store: ProjectStore, engine: any TtsEngine, profile: RenderProfile) {
+    init(store: ProjectStore, engine: any TtsEngine, profile: RenderProfile, cloud: CloudRenderOptions? = nil,
+         secrets: (any SecretStore)? = nil) {
         self.store = store
         self.engine = engine
         self.profile = profile
         desiredProfile = profile
+        self.cloud = cloud
+        desiredCloud = cloud
+        self.secrets = secrets
     }
 
     var isRunning: Bool { renderer != nil }
@@ -94,6 +112,20 @@ final class RenderController {
         return await serially { await self.reconcile() }
     }
 
+    /// 云端设置改了（只用本机、火山配置、单价）：按新选项重启渲染器（相同时什么也不做）。
+    @discardableResult
+    func apply(cloud options: CloudRenderOptions) async -> Bool {
+        desiredCloud = options
+        return await serially { await self.reconcile() }
+    }
+
+    /// 无条件重启（朗读模式变了、应用了选角、换成本机声音后）。
+    @discardableResult
+    func restart() async -> Bool {
+        forceRestart = true
+        return await serially { await self.reconcile() }
+    }
+
     /// 关闭：等前面排着的操作做完，停掉渲染器（在飞的句子取消并改回待合成）；之后不再启动。
     func shutdown() async {
         closed = true
@@ -119,7 +151,10 @@ final class RenderController {
         let target = desiredProfile
         let voice = desiredVoice.flatMap { $0 == store.voiceID ? nil : $0 }
         desiredVoice = nil
-        if renderer != nil, target == profile, voice == nil { return true }
+        let cloudTarget = desiredCloud
+        let force = forceRestart
+        forceRestart = false
+        if renderer != nil, target == profile, voice == nil, cloudTarget == cloud, !force { return true }
         let wasPaused = state == .paused
         lastError = nil
         await stopRenderer()
@@ -129,6 +164,8 @@ final class RenderController {
         // 打开时也要把旧档位合成的句子标过时。档位一致时 UPDATE 命中 0 行，不写库。
         stale = await markStale(unless: target) || stale
         profile = target
+        cloud = cloudTarget
+        clearAlerts()
         guard !closed else { return false }
         do {
             try await launch()
@@ -160,8 +197,14 @@ final class RenderController {
                                     lookahead: 8, modelProfile: profile.modelID.rawValue)
         let project = store.project
         let engine = engine
+        let cloud = cloud
+        let secrets = secrets
         renderer = try await Task.detached {
-            try Renderer.start(project: project, engine: engine, listener: listener, config: config)
+            if let cloud, let secrets {
+                return try Renderer.startWithCloud(project: project, engine: engine, listener: listener, config: config,
+                                                   cloud: cloud, secrets: secrets)
+            }
+            return try Renderer.start(project: project, engine: engine, listener: listener, config: config)
         }.value
         state = .running
         // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
@@ -208,6 +251,7 @@ final class RenderController {
     }
 
     func resume() {
+        pausedForCasting = false
         renderer?.resume()
         if renderer != nil { state = .running }
     }
@@ -279,7 +323,7 @@ final class RenderController {
             case .segmentStarted:
                 if state == .idle { state = .running }
             default:
-                break
+                handleAlert(event)
             }
         }
         scheduleQueueRefresh()
