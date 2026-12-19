@@ -78,7 +78,7 @@ enum RenderText {
         case .stopped: return "渲染器已停止"
         case .paused: return "已暂停：已合成的句子会保留，“继续渲染”接着做"
         case .idle: return "队列已空\(failed)"
-        case .engineUnavailable(let message): return "本机引擎不可用：\(message)"
+        case .engineUnavailable(let message): return CoreErrorText.engineUnavailable(message)
         case .running:
             let eta = store.chapterStatus[store.selectedChapterID ?? -1].map { "，\(Format.duration(ms: $0.estRemainingMs))" } ?? ""
             return "合成中：\(chapter) \(Format.percent(chapterFraction(store)))\(eta)\(failed)"

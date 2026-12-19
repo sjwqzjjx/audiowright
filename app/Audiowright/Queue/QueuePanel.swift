@@ -85,7 +85,7 @@ struct QueuePanel: View {
             Hairline(vertical: true).frame(height: 16)
             Text("\(profile.lanes) 条通道").font(.system(size: 12.5)).foregroundStyle(p.text2)
             if case .engineUnavailable(let message) = renderer?.state {
-                Text(message).font(.system(size: 12)).foregroundStyle(p.red).lineLimit(1)
+                Text(CoreErrorText.engineUnavailable(message)).font(.system(size: 12)).foregroundStyle(p.red).lineLimit(1)
             }
             Spacer()
             Button { model.showQueue = false; model.openSettings(.models) } label: {

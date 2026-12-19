@@ -43,7 +43,8 @@ final class XpcTtsEngine: TtsEngine {
     }
 
     static func engineError(from error: InferenceError) -> EngineError {
-        let message = "\(error.kind.rawValue): \(error.message)"
+        // 推理服务给的 message 已是中文；不拼 kind 的英文名
+        let message = error.message.isEmpty ? phrase(error.kind) : error.message
         switch error.kind {
         case .cancelled:
             return .Cancelled
@@ -51,6 +52,21 @@ final class XpcTtsEngine: TtsEngine {
             return .Unavailable(message: message)
         case .invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed:
             return .Failed(message: message)
+        }
+    }
+
+    /// 服务没给原因时的中文短语。
+    static func phrase(_ kind: InferenceError.Kind) -> String {
+        switch kind {
+        case .cancelled: "已取消"
+        case .serviceUnavailable: "推理服务没有启动"
+        case .modelNotFound: "找不到模型文件"
+        case .modelLoadFailed: "模型加载失败"
+        case .workerCrashed: "推理进程意外退出"
+        case .invalidRequest: "请求无效"
+        case .unsupportedVoice: "不支持这个声音"
+        case .unsupportedLanguage: "不支持这种语言"
+        case .synthesisFailed: "合成出错"
         }
     }
 

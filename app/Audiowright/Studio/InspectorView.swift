@@ -98,8 +98,8 @@ private struct InspectorCurrentSentence: View {
                     Text("朗读：\(s.textSpoken)").font(.system(size: 12)).foregroundStyle(p.text3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if s.status == .failed, let reason = store.failureReasons[s.id] {
-                    Text("失败原因：\(reason)").font(.system(size: 12)).foregroundStyle(p.red)
+                if s.status == .failed {
+                    Text(CoreErrorText.failureReason(store.failureReasons[s.id])).font(.system(size: 12)).foregroundStyle(p.red)
                 }
                 HStack(spacing: 6) {
                     action("rerender", "重合成") { Task { await model.renderer?.regenerate(s.id) } }

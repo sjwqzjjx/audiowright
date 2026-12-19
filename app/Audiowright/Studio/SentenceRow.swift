@@ -85,18 +85,12 @@ struct SentenceRow: View {
                     Text("朗读：\(segment.textSpoken)").font(.system(size: 11.5)).foregroundStyle(p.text3).lineLimit(1)
                 }
                 if segment.status == .failed {
-                    Text("\(failureText) · 已自动重试 2 次")
+                    Text(CoreErrorText.failureReason(store.failureReasons[segment.id]))
                         .font(.system(size: 11.5)).foregroundStyle(p.red).lineLimit(2)
                 }
             }
             .padding(.vertical, 6)
         }
-    }
-
-    /// 核心给的原因可能已带“合成失败”前缀，避免重复。
-    private var failureText: String {
-        let reason = store.failureReasons[segment.id] ?? "原因未知"
-        return reason.hasPrefix("合成失败") ? reason : "合成失败：\(reason)"
     }
 
     private var trailing: some View {
