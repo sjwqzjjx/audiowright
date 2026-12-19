@@ -10,6 +10,7 @@ mod encoding;
 mod epub;
 mod error;
 mod headings;
+mod markdown;
 mod matter;
 mod model;
 mod stats;
@@ -44,7 +45,7 @@ fn read_source(path: &Path) -> Result<ImportedBook, ImportError> {
         .unwrap_or_default();
     match ext.as_str() {
         "txt" | "text" => txt::read(path, SourceFormat::Txt),
-        "md" | "markdown" => txt::read(path, SourceFormat::Markdown),
+        "md" | "markdown" => markdown::read(path),
         "epub" => epub::read(path),
         _ => Err(ImportError::UnsupportedFormat),
     }

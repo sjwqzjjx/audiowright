@@ -19,7 +19,7 @@ const DETECT_SAMPLE_CHARS: usize = 4000;
 /// 正文第一个标题之前的文字归到这个前置章。
 const PREFACE_TITLE: &str = "正文前";
 
-enum Item {
+pub(crate) enum Item {
     Heading(Level, String),
     Para(String),
 }
@@ -142,7 +142,7 @@ fn strip_markdown(line: &str, format: SourceFormat) -> String {
 }
 
 /// 有标题：识别出两级就建卷 → 章；只有一级就全当章。
-fn build_tree(builder: &mut BookBuilder, items: Vec<Item>) {
+pub(crate) fn build_tree(builder: &mut BookBuilder, items: Vec<Item>) {
     let has_vol = items
         .iter()
         .any(|i| matches!(i, Item::Heading(Level::Volume, _)));
@@ -193,7 +193,7 @@ fn close_chapter(
 }
 
 /// 没有任何标题：按段落边界每约 1 万字切一章。
-fn build_chunks(builder: &mut BookBuilder, items: Vec<Item>) {
+pub(crate) fn build_chunks(builder: &mut BookBuilder, items: Vec<Item>) {
     let mut paras = Vec::new();
     let mut chars = 0;
     let mut n = 0;

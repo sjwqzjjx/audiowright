@@ -33,6 +33,11 @@ static CHAPTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static PROLOGUE: LazyLock<Option<Regex>> =
     LazyLock::new(|| compile(r"^(?i:(prologue|epilogue|chapter\s+\w+)\b)"));
 
+/// 标题像卷（第X卷、Part N、Book N）。
+pub(crate) fn is_volume_heading(title: &str) -> bool {
+    VOLUME.as_ref().is_some_and(|r| r.is_match(title.trim()))
+}
+
 /// 标题像正文章节或卷（第X章、Chapter N、序章、楔子、Part N、Prologue）。
 pub(crate) fn is_body_heading(title: &str) -> bool {
     let t = title.trim();

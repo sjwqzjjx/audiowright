@@ -11,7 +11,7 @@ pub(crate) mod path;
 mod semantic;
 pub(crate) mod toc;
 pub(crate) mod xhtml;
-mod xml;
+pub(crate) mod xml;
 
 use std::fs::File;
 use std::io::Read;
