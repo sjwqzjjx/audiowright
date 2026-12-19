@@ -83,6 +83,10 @@ private actor WorkerCore {
         let id: String
         let token: UUID
         let task: Task<Void, Never>
+        /// 取消时等任务真正结束才回复（LLM）；false 则立即回复（TTS，沿用 M1）。
+        let replyCancelAfterStop: Bool
+        /// 已请求取消、正在等任务结束。
+        var cancelling = false
     }
 
     private let output: @Sendable (Data) -> Void
@@ -182,7 +186,8 @@ private actor WorkerCore {
     // MARK: - 执行
 
     /// 同一时间只执行一个任务；work 在独立任务里跑，完成后回到 actor 发结果。
-    private func start(_ id: String, work: @escaping @Sendable () async -> WorkerToSchedulerOutcome) -> Int32? {
+    private func start(_ id: String, replyCancelAfterStop: Bool = false,
+                       work: @escaping @Sendable () async -> WorkerToSchedulerOutcome) -> Int32? {
         if running != nil {
             return reportFailure(id, InferenceError(.invalidRequest, "工作进程正忙，不能同时执行两个任务"))
         }
@@ -191,7 +196,7 @@ private actor WorkerCore {
             let outcome = await work()
             self.finish(id: id, token: token, outcome: outcome)
         }
-        running = Running(id: id, token: token, task: task)
+        running = Running(id: id, token: token, task: task, replyCancelAfterStop: replyCancelAfterStop)
         return nil
     }
 
@@ -214,7 +219,7 @@ private actor WorkerCore {
 
     private func startCompletion(_ job: LlmJob, generator: any JsonGenerator, modelID: LlmModelID) -> Int32? {
         let clock = self.clock, peak = self.peakMemoryMB
-        return start(job.id) {
+        return start(job.id, replyCancelAfterStop: true) {
             let begin = clock.now
             do {
                 let generation = try await generator.generate(job)
@@ -228,9 +233,16 @@ private actor WorkerCore {
         }
     }
 
+    /// TTS：立即回复已取消（M1 行为）。LLM：只发取消信号，等生成真正停下（finish）再回复，
+    /// 这样调度者在此期间仍把进程当作忙，停不下来时由它的 cancelGrace 超时结束进程。
     private func cancel(_ id: String) -> Int32? {
-        guard let current = running, current.id == id else { return nil }
+        guard var current = running, current.id == id, !current.cancelling else { return nil }
         current.task.cancel()
+        if current.replyCancelAfterStop {
+            current.cancelling = true
+            running = current
+            return nil
+        }
         running = nil
         return reportFailure(id, InferenceError(.cancelled, "已取消"))
     }
@@ -239,6 +251,10 @@ private actor WorkerCore {
         // 已被取消、EOF 关闭或换了任务：结果作废，不再回复。
         guard !closed, let current = running, current.token == token else { return }
         running = nil
+        if current.cancelling {
+            if let code = reportFailure(id, InferenceError(.cancelled, "已取消")) { fatalCode = code }
+            return
+        }
         let code: Int32?
         switch outcome {
         case .success(let message, let payload):

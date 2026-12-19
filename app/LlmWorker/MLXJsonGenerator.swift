@@ -15,7 +15,8 @@ import AWWorkerProtocol
 ///
 /// - schema 原样交给 XGrammar（按书写顺序生成字段），这里不解析它；
 /// - 关闭思考（enable_thinking = false）；
-/// - 达到 maxTokens 仍未闭合时报 generationFailed，不返回半截 JSON。
+/// - 达到 maxTokens 仍未闭合时报 generationFailed，不返回半截 JSON；
+/// - 任务被取消时下一个 token 就停，抛 CancellationError。
 ///
 /// ModelContainer 自己串行化访问；WorkerLoop 也保证同一时间只有一个生成。
 final class MLXJsonGenerator: JsonGenerator, @unchecked Sendable {
@@ -33,9 +34,12 @@ final class MLXJsonGenerator: JsonGenerator, @unchecked Sendable {
         let container = try await loadModelContainer(from: directory, using: #huggingFaceTokenizerLoader())
         let grammarTokenizer = try await container.perform { context in
             let tokenizer = context.tokenizer
+            // 0 是真实存在的 token：没有 eos 时不能拿它兜底，直接判为加载失败
+            guard let eos = tokenizer.eosTokenId else {
+                throw InferenceError(.modelLoadFailed, "\(modelID.rawValue) 的分词器没有 eos token")
+            }
             let vocab = TokenizerVocabExtractor.extractForGrammar(from: tokenizer)
-            return try GrammarTokenizer(vocab: vocab.vocab, vocabType: vocab.vocabType,
-                                        eosTokenId: Int32(tokenizer.eosTokenId ?? 0))
+            return try GrammarTokenizer(vocab: vocab.vocab, vocabType: vocab.vocabType, eosTokenId: Int32(eos))
         }
         return MLXJsonGenerator(container: container, grammarTokenizer: grammarTokenizer)
     }
@@ -60,8 +64,10 @@ final class MLXJsonGenerator: JsonGenerator, @unchecked Sendable {
                     vocabSize: grammarTokenizer.vocabSize, logitSampler: sampler
                 ) { delta in
                     output += delta
-                    return true
+                    // run 是同步循环，只有回调返回 false 才会停；perform 的闭包跑在调用方任务里，能看到取消
+                    return !Task.isCancelled
                 }
+                try Task.checkCancellation()
                 return LlmGeneration(text: output, promptTokens: input.text.tokens.size, outputTokens: count)
             }
         } catch GuidedGenerationError.incompleteOutput {

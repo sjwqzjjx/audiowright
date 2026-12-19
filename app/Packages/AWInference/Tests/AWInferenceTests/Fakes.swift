@@ -392,7 +392,7 @@ final class OnceRecorder: @unchecked Sendable {
 }
 
 /// 假 JSON 生成器：返回 {"echo":<user 的字节数>}；user 含 FAIL 抛普通错误，含 TRUNC 抛 generationFailed，
-/// 含 SLOW 时每 10 ms 检查一次取消、共等 2 秒。
+/// 含 SLOW 时每 10 ms 检查一次取消、共等 2 秒；含 STUBBORN 时忙等 400 ms、不理会取消。
 struct FakeJsonGenerator: JsonGenerator {
     struct Failure: Error, CustomStringConvertible {
         var description: String { "假生成器按要求失败" }
@@ -401,6 +401,12 @@ struct FakeJsonGenerator: JsonGenerator {
     func generate(_ job: LlmJob) async throws -> LlmGeneration {
         if job.user.contains("FAIL") { throw Failure() }
         if job.user.contains("TRUNC") { throw InferenceError(.generationFailed, "输出达到 maxTokens 仍未结束") }
+        if job.user.contains("STUBBORN") {
+            // 模拟不检查取消的生成：忙等 400 ms，期间不理会 Task 取消
+            let deadline = ContinuousClock.now + .milliseconds(400)
+            while ContinuousClock.now < deadline { await Task.yield() }
+            return LlmGeneration(text: #"{"stubborn":true}"#, promptTokens: 7, outputTokens: 3)
+        }
         if job.user.contains("SLOW") {
             for _ in 0..<200 {
                 try Task.checkCancellation()

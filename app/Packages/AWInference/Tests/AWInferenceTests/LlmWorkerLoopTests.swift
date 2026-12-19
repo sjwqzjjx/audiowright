@@ -93,6 +93,26 @@ struct LlmWorkerLoopTests {
         #expect(!h.out.messages.contains { if case .completed("e", _) = $0 { true } else { false } })
     }
 
+    /// 生成器没停下之前不能回“已取消”：否则调度者以为进程空闲，cancelGrace 超时杀进程的兜底永远不触发。
+    @Test func llmCancelRepliesOnlyAfterGenerationStops() async throws {
+        let h = Harness()
+        try h.loadLlm()
+        #expect(await h.waitReady())
+        let clock = ContinuousClock()
+        let start = clock.now
+        try h.complete("f", "STUBBORN")
+        try await Task.sleep(for: .milliseconds(50))
+        try h.pipe.send(.cancel(id: "f"))
+        let error = await h.failure("f")
+        #expect(error?.kind == .cancelled)
+        #expect(clock.now - start >= .milliseconds(380), "生成停下之前就回了已取消")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!h.out.messages.contains { if case .completed("f", _) = $0 { true } else { false } })
+        // 回复之后马上能接下一个请求
+        try h.complete("g", "好")
+        #expect(await h.out.wait { if case .completed("g", _) = $0 { true } else { false } } != nil)
+    }
+
     @Test func llmLoadFailureReported() async throws {
         struct Boom: Error {}
         let h = Harness(llm: { _, _ in throw Boom() })
