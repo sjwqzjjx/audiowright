@@ -112,15 +112,21 @@ impl aw_cloud::SecretStore for Secrets {
 pub(crate) struct VolcSynth {
     client: aw_cloud::VolcTts,
     speed_ratio: f32,
+    /// 影响音色的固定参数（集群、语速），进缓存键：改了就不命中旧音频。
+    settings_key: String,
 }
 
 impl VolcSynth {
     fn new(config: &VolcTtsConfig, secrets: Arc<dyn SecretStore>) -> Result<Self, String> {
-        let client = aw_cloud::VolcTts::new(volc_core_config(config), Arc::new(Secrets(secrets)))
-            .map_err(|e| e.to_string())?;
+        let core = volc_core_config(config);
+        let speed_ratio = config.speed_ratio.clamp(0.2, 3.0);
+        let settings_key = format!("cl={};sr={speed_ratio:.2}", core.cluster);
+        let client =
+            aw_cloud::VolcTts::new(core, Arc::new(Secrets(secrets))).map_err(|e| e.to_string())?;
         Ok(Self {
             client,
-            speed_ratio: config.speed_ratio.clamp(0.2, 3.0),
+            speed_ratio,
+            settings_key,
         })
     }
 
@@ -174,9 +180,12 @@ impl aw_render::Synth for VolcSynth {
         self.call(&req).await
     }
 
+    /// 缓存键里的“风格”：集群、语速，加上实际发出的情绪参数（音色不支持情绪时不带）。
     fn style_key(&self, req: &aw_render::SynthRequest) -> Option<String> {
-        self.emotion(req)
-            .map(|(e, s)| format!("volc-emotion:{e}:{s}"))
+        let emotion = self
+            .emotion(req)
+            .map_or_else(String::new, |(e, s)| format!(";emo={e}:{s}"));
+        Some(format!("volc:{}{emotion}", self.settings_key))
     }
 }
 
@@ -211,6 +220,7 @@ impl TtsEngine for VolcPreview {
 }
 
 /// 火山引擎（试听声音用）。地址不合法时报 Failed。
+/// 试听不计入本书花费、也不受花费上限约束（每次只合成一小段）；“只用本机”时界面不应提供火山试听。
 #[uniffi::export]
 pub fn volc_tts_engine(
     config: VolcTtsConfig,
@@ -275,6 +285,8 @@ impl Project {
     }
 
     /// 整书还要花的云端费用。`voice_id_default` 同渲染器配置的默认声音。
+    /// 只按声音解析，不看“只用本机”和火山是否已配置：这两种情况下云端句不会合成也不会花钱，
+    /// 界面不要拿这个结果去弹费用确认。
     pub fn estimate_cloud_cost(
         &self,
         voice_id_default: String,
@@ -308,5 +320,65 @@ impl Project {
     /// 已花费清零。
     pub fn reset_cloud_spent(&self) -> Result<(), ProjectError> {
         Ok(self.lock()?.reset_cloud_spent()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aw_render::Synth;
+
+    struct NoSecrets;
+    impl SecretStore for NoSecrets {
+        fn get_secret(&self, _name: String) -> Option<String> {
+            None
+        }
+    }
+
+    fn synth(speed_ratio: f32, cluster: &str) -> VolcSynth {
+        let config = VolcTtsConfig {
+            endpoint: "http://127.0.0.1:9".into(),
+            cluster: cluster.into(),
+            app_id_secret_name: "volc.appid".into(),
+            token_secret_name: "volc.access_token".into(),
+            concurrency: 1,
+            timeout_ms: 0,
+            speed_ratio,
+        };
+        VolcSynth::new(&config, Arc::new(NoSecrets)).unwrap()
+    }
+
+    fn req(voice: &str, emotion: Option<aw_project::Emotion>) -> aw_render::SynthRequest {
+        aw_render::SynthRequest {
+            text: "你好".into(),
+            voice_id: voice.into(),
+            language: "chinese".into(),
+            seed: 1,
+            instruct: None,
+            emotion,
+            intensity: 0.5,
+        }
+    }
+
+    /// 语速、集群改了，缓存键里的风格也要变，不能命中旧音频；情绪仍按音色是否支持区分。
+    #[test]
+    fn style_key_covers_speed_and_cluster() {
+        let plain = req("volc:BV001_streaming", None);
+        let base = synth(1.0, "volcano_tts").style_key(&plain);
+        assert!(base.is_some());
+        assert_ne!(base, synth(1.2, "volcano_tts").style_key(&plain));
+        assert_ne!(base, synth(1.0, "other_cluster").style_key(&plain));
+        assert_eq!(base, synth(1.0, " volcano_tts ").style_key(&plain));
+        // 不支持情绪的音色：改情绪不改键；支持的音色：改情绪改键
+        let angry = req("volc:BV001_streaming", Some(aw_project::Emotion::Angry));
+        assert_eq!(base, synth(1.0, "volcano_tts").style_key(&angry));
+        let s = synth(1.0, "volcano_tts");
+        assert_ne!(
+            s.style_key(&req("volc:BV700_streaming", None)),
+            s.style_key(&req(
+                "volc:BV700_streaming",
+                Some(aw_project::Emotion::Angry)
+            ))
+        );
     }
 }

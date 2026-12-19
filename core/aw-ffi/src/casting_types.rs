@@ -135,6 +135,8 @@ fn to_ffi(v: &aw_casting::VoiceInfo) -> VoiceInfo {
 }
 
 /// 完整声音目录：Qwen3-TTS 内置音色在前，火山引擎音色（`volc:` 前缀，未经真实接口验证）在后。
+/// 给自动分配和按 id 查名字用；**界面上的声音下拉列表请用 `voice_catalog_for(local_only)`**，
+/// 否则“只用本机”时也会列出火山音色。
 #[uniffi::export]
 pub fn voice_catalog() -> Vec<VoiceInfo> {
     aw_casting::voice_catalog().iter().map(to_ffi).collect()
