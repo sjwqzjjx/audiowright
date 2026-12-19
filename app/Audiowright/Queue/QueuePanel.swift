@@ -61,7 +61,7 @@ struct QueuePanel: View {
             }
             Spacer()
             if let renderer, renderer.needsRetry {
-                Button("重试连接") { Task { await renderer.retryConnection() } }
+                Button(renderer.retryTitle) { Task { await renderer.retryConnection() } }
                     .buttonStyle(PrimaryButtonStyle()).help("推理服务或模型就绪后重新连接本机引擎")
             } else {
                 Button(renderer?.state == .paused ? "继续" : "暂停") {
@@ -84,8 +84,8 @@ struct QueuePanel: View {
             Text(profile.modelName).font(.system(size: 13, weight: .semibold))
             Hairline(vertical: true).frame(height: 16)
             Text("\(profile.lanes) 条通道").font(.system(size: 12.5)).foregroundStyle(p.text2)
-            if case .engineUnavailable(let message) = renderer?.state {
-                Text(CoreErrorText.engineUnavailable(message)).font(.system(size: 12)).foregroundStyle(p.red).lineLimit(1)
+            if let state = renderer?.state, state.isUnavailable, let text = RenderText.state(state) {
+                Text(text).font(.system(size: 12)).foregroundStyle(p.red).lineLimit(1)
             }
             Spacer()
             Button { model.showQueue = false; model.openSettings(.models) } label: {

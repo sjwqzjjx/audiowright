@@ -139,6 +139,7 @@ impl aw_render::RenderListener for ListenerAdapter {
                 failed_segments,
             },
             E::EngineUnavailable { message } => CoreEvent::EngineUnavailable { message },
+            E::StorageUnavailable { message } => CoreEvent::StorageUnavailable { message },
             E::Idle => CoreEvent::Idle,
         };
         self.0.on_event(event);

@@ -11,6 +11,11 @@ struct StudioView: View {
     var body: some View {
         VStack(spacing: 0) {
             StudioHeader(store: store)
+            if let renderer = model.renderer, case .storageUnavailable(let message) = renderer.state {
+                StorageBanner(text: message) { Task { await renderer.retryConnection() } }
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+                    .transition(.opacity)
+            }
             if let message = model.studioMessage {
                 NoticeBanner(text: message) { model.dismissStudioMessage() }
                     .padding(.horizontal, 18).padding(.bottom, 8)
@@ -60,7 +65,7 @@ private struct StudioStatusLine: View {
     private var dotColor: Color {
         switch model.renderer?.state {
         case .running: p.amber
-        case .engineUnavailable: p.red
+        case .engineUnavailable, .storageUnavailable: p.red
         case .idle: p.green
         default: p.text3
         }
@@ -74,14 +79,23 @@ enum RenderText {
         guard let renderer else { return "渲染器没有运行" }
         let chapter = store.selectedChapter?.displayTitle ?? ""
         let failed = renderer.failed > 0 ? "，\(renderer.failed) 句失败可重试" : ""
+        if let text = state(renderer.state) { return text }
         switch renderer.state {
-        case .stopped: return "渲染器已停止"
-        case .paused: return "已暂停：已合成的句子会保留，“继续渲染”接着做"
         case .idle: return "队列已空\(failed)"
-        case .engineUnavailable(let message): return CoreErrorText.engineUnavailable(message)
-        case .running:
+        default:
             let eta = store.chapterStatus[store.selectedChapterID ?? -1].map { "，\(Format.duration(ms: $0.estRemainingMs))" } ?? ""
             return "合成中：\(chapter) \(Format.percent(chapterFraction(store)))\(eta)\(failed)"
+        }
+    }
+
+    /// 不依赖进度的状态说明（合成中、队列已空返回 nil）。
+    static func state(_ state: RenderController.State) -> String? {
+        switch state {
+        case .stopped: "渲染器已停止"
+        case .paused: "已暂停：已合成的句子会保留，“继续渲染”接着做"
+        case .engineUnavailable(let message): CoreErrorText.engineUnavailable(message)
+        case .storageUnavailable(let message): message
+        case .running, .idle: nil
         }
     }
 
@@ -89,5 +103,25 @@ enum RenderText {
     static func chapterFraction(_ store: ProjectStore) -> Double {
         guard let id = store.selectedChapterID, let s = store.chapterStatus[id], s.total > 0 else { return 0 }
         return Double(s.ready) / Double(s.total)
+    }
+}
+
+/// 存放位置不可用（磁盘满、外置盘断开）：红色横幅，不能关，只能处理后点“重试”。
+struct StorageBanner: View {
+    @Environment(\.palette) private var p
+    let text: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AWIcon("status-failed", size: 15).foregroundStyle(p.red)
+            Text(text).font(.system(size: 12.5)).lineLimit(2).textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button("重试", action: onRetry).buttonStyle(GhostButtonStyle(height: 28))
+                .help("腾出空间或接好外置盘后，从暂停处继续合成")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(p.elevated))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.red.opacity(0.5)))
     }
 }

@@ -80,7 +80,7 @@ impl From<aw_project::ProjectError> for ProjectError {
             E::PermissionDenied => Self::PermissionDenied { message },
             E::SchemaTooNew => Self::SchemaTooNew { message },
             E::Corrupt(_) => Self::Corrupt { message },
-            E::Io(_) => Self::Io { message },
+            E::Io(_) | E::StorageFull | E::StorageUnavailable => Self::Io { message },
             E::Cancelled => Self::Cancelled { message },
             E::Invalid(_) => Self::Invalid { message },
             E::Busy(_) => Self::Busy { message },

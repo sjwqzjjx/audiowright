@@ -157,9 +157,23 @@ impl Scheduler {
 
     /// 数据库读写失败：暂停循环并告诉界面，等 `resume` 再试。
     pub fn halt(&mut self, e: &ProjectError) {
+        if e.is_storage() {
+            return self.storage_down(e);
+        }
         self.paused = true;
         self.emit(RenderEvent::EngineUnavailable {
             message: format!("渲染暂停：{e}"),
+        });
+    }
+
+    /// 存放位置不可用：暂停取句（和引擎不可用一样等 `resume`），只通知一次。
+    pub fn storage_down(&mut self, e: &ProjectError) {
+        if self.engine_down {
+            return;
+        }
+        self.engine_down = true;
+        self.emit(RenderEvent::StorageUnavailable {
+            message: e.to_string(),
         });
     }
 

@@ -131,7 +131,7 @@ impl Scheduler {
         let keys = self.project.referenced_render_keys()?;
         self.cache
             .gc(&keys)
-            .map_err(|e| RenderError::Io(e.to_string()))
+            .map_err(|e| RenderError::Io(aw_text::sys_error::io_message(&e)))
     }
 
     /// 停止：中止全部在飞请求并改回待合成，丢弃请求 future（引擎随之取消）、释放项目锁，

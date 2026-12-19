@@ -38,6 +38,9 @@ pub enum CoreEvent {
     },
     /// 渲染器：引擎不可用（或项目读写失败），循环已暂停，调 `resume()` 继续。
     EngineUnavailable { message: String },
+    /// 渲染器：存放位置不可用（磁盘满、外置盘断开、只读），循环已暂停，句子不计失败；
+    /// 用户处理后调 `resume()` 继续。`message` 是中文，可以直接显示。
+    StorageUnavailable { message: String },
     /// 渲染器：没有可做的事了。
     Idle,
 }

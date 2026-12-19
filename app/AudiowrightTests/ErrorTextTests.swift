@@ -67,4 +67,24 @@ final class ErrorTextTests: XCTestCase {
         XCTAssertEqual(CoreErrorText.engineUnavailable("推理服务连接失败：x"), "本机引擎不可用：推理服务连接失败：x")
         XCTAssertEqual(CoreErrorText.engineUnavailable("渲染暂停：数据库忙"), "渲染暂停：数据库忙")
     }
+
+    /// 跨段 I-2：系统错误（POSIX、Cocoa 文件错误）转中文，不出现 “os error” 和英文系统信息。
+    func testSystemErrorsAreChinese() {
+        let full = CoreErrorText.message(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)))
+        XCTAssertTrue(full.contains("磁盘空间不足"), full)
+        let gone = CoreErrorText.message(NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)))
+        XCTAssertTrue(gone.contains("存放位置不可用"), gone)
+        let cocoaFull = CoreErrorText.message(CocoaError(.fileWriteOutOfSpace))
+        XCTAssertTrue(cocoaFull.contains("磁盘空间不足"), cocoaFull)
+        let readOnly = CoreErrorText.message(CocoaError(.fileWriteVolumeReadOnly))
+        XCTAssertTrue(readOnly.contains("存放位置不可用"), readOnly)
+        let other = CoreErrorText.message(NSError(domain: NSPOSIXErrorDomain, code: Int(EMFILE)))
+        XCTAssertFalse(other.contains("os error"), other)
+        XCTAssertFalse(other.contains("Domain"), other)
+    }
+
+    func testStorageStateTextIsShownAsIs() {
+        let text = RenderText.state(.storageUnavailable("存放位置不可用（外置盘已断开？）：请确认"))
+        XCTAssertEqual(text, "存放位置不可用（外置盘已断开？）：请确认")
+    }
 }

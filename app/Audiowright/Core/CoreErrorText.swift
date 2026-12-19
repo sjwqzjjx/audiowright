@@ -35,7 +35,44 @@ enum CoreErrorText {
         case let e as InferenceError:
             return e.message.isEmpty ? XpcTtsEngine.phrase(e.kind) : e.message
         default:
-            return "出错了：\(error.localizedDescription)"
+            return systemMessage(error as NSError)
+        }
+    }
+
+    static let storageFull = "磁盘空间不足：存放位置所在的磁盘已满，请腾出空间后点“重试”"
+    static let storageUnavailable = "存放位置不可用（外置盘已断开？）：请确认磁盘已连接并且可以写入，然后点“重试”"
+
+    /// 系统错误（POSIX、Cocoa 文件错误）转中文；不认识的只给错误码，不带英文系统信息。
+    static func systemMessage(_ e: NSError) -> String {
+        if e.domain == NSPOSIXErrorDomain { return posixMessage(Int32(e.code)) }
+        if e.domain == NSCocoaErrorDomain {
+            if let underlying = e.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSPOSIXErrorDomain {
+                return posixMessage(Int32(underlying.code))
+            }
+            switch e.code {
+            case NSFileWriteOutOfSpaceError: return storageFull
+            case NSFileWriteVolumeReadOnlyError: return storageUnavailable
+            case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return "找不到文件（外置盘未连接？或者文件被移走了）"
+            case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: return "没有权限读写这个位置"
+            case NSFileWriteFileExistsError: return "文件已经存在"
+            default: return "文件读写失败（错误码 \(e.code)）"
+            }
+        }
+        if e.domain == NSOSStatusErrorDomain || e.domain == "com.apple.coreaudio.avfaudio" {
+            return "音频设备出错（错误码 \(e.code)），请检查输出设备后重试"
+        }
+        return "出错了（\(e.domain) 错误码 \(e.code)）"
+    }
+
+    private static func posixMessage(_ code: Int32) -> String {
+        switch code {
+        case ENOSPC, EDQUOT: storageFull
+        case EIO, ENXIO, ENODEV, EROFS, ESTALE: storageUnavailable
+        case ENOENT: "找不到文件（外置盘未连接？或者文件被移走了）"
+        case EACCES, EPERM: "没有权限读写这个位置"
+        case EMFILE, ENFILE: "同时打开的文件太多，请关闭一些程序后重试"
+        case ETIMEDOUT: "操作超时，请重试"
+        default: "系统错误（错误码 \(code)）"
         }
     }
 

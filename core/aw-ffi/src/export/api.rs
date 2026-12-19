@@ -213,7 +213,7 @@ impl From<aw_export::ExportError> for ExportError {
             aw_export::ExportError::TooLarge => Self::TooLarge {
                 message: format!("{message}{TOO_LARGE_HINT}"),
             },
-            aw_export::ExportError::Io(_) => Self::Io { message },
+            aw_export::ExportError::Io(io) => Self::from(io),
             _ => Self::Invalid { message },
         }
     }
@@ -222,7 +222,7 @@ impl From<aw_export::ExportError> for ExportError {
 impl From<std::io::Error> for ExportError {
     fn from(e: std::io::Error) -> Self {
         Self::Io {
-            message: format!("写文件失败：{e}"),
+            message: format!("写文件失败：{}", aw_text::sys_error::io_message(&e)),
         }
     }
 }

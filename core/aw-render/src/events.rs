@@ -35,6 +35,11 @@ pub enum RenderEvent {
     EngineUnavailable {
         message: String,
     },
+    /// 存放位置不可用（磁盘满、外置盘断开、只读）：循环已暂停，句子改回待合成、不计重试次数，
+    /// 用户处理后调 `resume()` 继续。`message` 是可以直接显示的中文。
+    StorageUnavailable {
+        message: String,
+    },
     /// 没有可做的事了。
     Idle,
 }

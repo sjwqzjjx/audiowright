@@ -22,6 +22,6 @@ pub enum ImportError {
 
 impl From<std::io::Error> for ImportError {
     fn from(e: std::io::Error) -> Self {
-        Self::Io(e.to_string())
+        Self::Io(aw_text::sys_error::io_message(&e))
     }
 }

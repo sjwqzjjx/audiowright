@@ -154,4 +154,31 @@ final class RenderControllerTests: XCTestCase {
         XCTAssertEqual(engine.callCount, firstPass, "档位没变却重做了")
         XCTAssertTrue(reopened.segments.allSatisfy { $0.status == .ready })
     }
+
+    /// 跨段 I-2：缓存目录不可写（外置盘只读 / 断开）时不白跑每句 3 次，暂停并显示中文提示，“重试”后继续。
+    func testUnwritableStoragePausesWithChineseMessage() async throws {
+        let engine = FakeEngine()
+        let url = try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 6))
+        let audio = url.appendingPathComponent("cache/audio", isDirectory: true)
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: audio.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: audio.path) }
+        let store = try await ProjectStore.open(url: url)
+        let c = RenderController(store: store, engine: engine, profile: profile)
+        controller = c
+        let started = await c.start()
+        XCTAssertTrue(started, c.lastError ?? "")
+        try await waitUntil("存放位置不可用") { if case .storageUnavailable = c.state { true } else { false } }
+        guard case .storageUnavailable(let message) = c.state else { return XCTFail("\(c.state)") }
+        XCTAssertTrue(message.contains("存放位置不可用"), message)
+        XCTAssertFalse(message.contains("os error"), message)
+        XCTAssertTrue(c.needsRetry)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertLessThanOrEqual(engine.callCount, profile.lanes, "写缓存失败后还在合成")
+        XCTAssertFalse(store.segments.contains { $0.status == .failed })
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: audio.path)
+        await c.retryConnection()
+        try await waitUntil("重试后合成完") { store.segments.allSatisfy { $0.status == .ready } }
+    }
 }

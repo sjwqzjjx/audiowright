@@ -22,7 +22,11 @@ struct VolumeQueueSummary: Identifiable, Equatable {
 @Observable
 @MainActor
 final class RenderController {
-    enum State: Equatable { case stopped, running, paused, idle, engineUnavailable(String) }
+    enum State: Equatable {
+        case stopped, running, paused, idle, engineUnavailable(String)
+        /// 存放位置不可用（磁盘满、外置盘断开、只读）：渲染已暂停，用户处理后点“重试”。
+        case storageUnavailable(String)
+    }
 
     let store: ProjectStore
     private(set) var profile: RenderProfile
@@ -78,7 +82,7 @@ final class RenderController {
         desiredProfile = profile
         let running = await serially { await self.reconcile() }
         // 设置改了（例如模型目录修好了）但档位没变：引擎不可用的渲染器要显式 resume 才会再试
-        if running, case .engineUnavailable = state { resume() }
+        if running, state.isUnavailable { resume() }
         return running
     }
 
@@ -212,9 +216,15 @@ final class RenderController {
         }
     }
 
+    /// “重试”按钮的文字：存放位置的问题不是“连接”。
+    var retryTitle: String {
+        if case .storageUnavailable = state { return "重试" }
+        return "重试连接"
+    }
+
     /// 需要用户点“重试连接”的状态：引擎不可用，或渲染器没启动起来。
     var needsRetry: Bool {
-        if case .engineUnavailable = state { return true }
+        if state.isUnavailable { return true }
         return state == .stopped && !closed
     }
 
@@ -258,6 +268,8 @@ final class RenderController {
                 if state == .running { state = .idle }
             case .engineUnavailable(let message):
                 state = .engineUnavailable(message)
+            case .storageUnavailable(let message):
+                state = .storageUnavailable(message)
             case .segmentStarted:
                 if state == .idle { state = .running }
             default:
@@ -311,6 +323,16 @@ final class RenderController {
             let items = buckets[key] ?? []
             return VolumeQueueSummary(id: key, title: key, ready: items.reduce(0) { $0 + $1.ready },
                                       total: items.reduce(0) { $0 + $1.total }, chapters: items)
+        }
+    }
+}
+
+extension RenderController.State {
+    /// 引擎或存放位置不可用：渲染循环已暂停，要用户处理后重试。
+    var isUnavailable: Bool {
+        switch self {
+        case .engineUnavailable, .storageUnavailable: true
+        default: false
         }
     }
 }

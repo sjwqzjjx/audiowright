@@ -6,6 +6,7 @@
 use std::time::{Duration, Instant};
 
 use aw_project::{JobState, ProjectError, ReadyInfo};
+use aw_text::sys_error::{io_message, storage_fault};
 
 use crate::engine::SynthError;
 use crate::events::RenderEvent;
@@ -48,7 +49,15 @@ impl Scheduler {
                         };
                         self.ready(job.id, job.chapter_id, job.rev, &info, false)
                     }
-                    Err(e) => self.failure(&job, &format!("写缓存失败：{e}")),
+                    Err(e) => match storage_fault(&e) {
+                        // 磁盘满、外置盘断开：不是这一句的问题，不计次，整体暂停
+                        Some(fault) => {
+                            self.project.mark_pending(job.id, job.rev)?;
+                            self.storage_down(&ProjectError::from(fault));
+                            Ok(())
+                        }
+                        None => self.failure(&job, &format!("写缓存失败：{}", io_message(&e))),
+                    },
                 }
             }
             Ok(Err(SynthError::Unavailable(message))) => {

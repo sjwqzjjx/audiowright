@@ -10,6 +10,7 @@ mod normalize;
 mod quote;
 mod segment;
 mod sentence;
+pub mod sys_error;
 
 pub use detect::detect_lang;
 pub use lang::Lang;
