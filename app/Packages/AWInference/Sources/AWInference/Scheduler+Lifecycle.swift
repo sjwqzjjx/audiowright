@@ -86,6 +86,7 @@ extension Scheduler {
     func handlePressure(_ level: MemoryPressureLevel) {
         let idle = workers.values.filter { $0.state == .idle }.map(\.id).sorted()
         for workerID in idle { stopWorker(workerID) }
+        stopIdleLlm(olderThan: nil)
         switch level {
         case .warning:
             schedulerLog.notice("内存压力 warning：结束 \(idle.count) 个空闲进程")
@@ -102,11 +103,13 @@ extension Scheduler {
         let instant = now()
         expireCancels(at: instant)
         expireEarlyCancels(at: instant)
+        expireLlmCancels(at: instant)
         if let until = pressureUntil, instant >= until {
             pressureUntil = nil
             schedulerLog.info("内存压力解除，恢复通道数 \(self.effectiveLanes)")
         }
         reapIdleWorkers(at: instant)
+        stopIdleLlm(olderThan: instant)
         dispatch()
     }
 

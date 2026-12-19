@@ -10,7 +10,7 @@ private let log = Logger(subsystem: "org.audiowright.inference", category: "Infe
 /// App 侧的推理服务客户端。
 ///
 /// - 连接懒创建，建好后先 configure；被中断（服务崩溃）或失效后，下次调用重建/重新 configure。
-/// - synthesize 遇到连接错误重试一次，仍失败则抛 serviceUnavailable；服务端报的错误（含 cancelled）不重试。
+/// - synthesize / completeJSON 遇到连接错误重试一次，仍失败则抛 serviceUnavailable；服务端报的错误（含 cancelled）不重试。
 /// - Swift 任务被取消时调用服务的 cancel(requestID:)。
 final class InferenceClient: @unchecked Sendable {
     private struct ConnectionLost: Error, @unchecked Sendable {
@@ -49,16 +49,21 @@ final class InferenceClient: @unchecked Sendable {
     }
 
     func synthesize(_ request: SynthesisRequest) async throws(InferenceError) -> SynthesisOutput {
-        do {
-            return try await withTaskCancellationHandler {
-                try await attempt(request)
-            } onCancel: {
-                self.sendCancel(request.id)
+        let payload = try Self.encode(request)
+        return try await perform(id: request.id) { service, done in
+            service.synthesize(payload) { pcm, metadata, error in
+                done(Self.decodeOutput(pcm: pcm, metadata: metadata, error: error))
             }
-        } catch let error as InferenceError {
-            throw error
-        } catch {
-            throw InferenceError(.serviceUnavailable, "推理服务连接失败：\(error)")
+        }
+    }
+
+    /// 本机 LLM 的一次 JSON 约束生成；连接、重试、取消规则与 synthesize 相同。
+    func completeJSON(_ request: LlmRequest) async throws(InferenceError) -> LlmOutput {
+        let payload = try Self.encode(request)
+        return try await perform(id: request.id) { service, done in
+            service.completeJSON(payload) { text, metadata, error in
+                done(Self.decodeLlmOutput(text: text, metadata: metadata, error: error))
+            }
         }
     }
 
@@ -76,39 +81,63 @@ final class InferenceClient: @unchecked Sendable {
         return status
     }
 
-    // MARK: - 合成
+    // MARK: - 一次带 id 的请求（合成或 LLM）
 
-    private func attempt(_ request: SynthesisRequest) async throws -> SynthesisOutput {
+    private typealias Invoke<Output> = @Sendable (
+        InferenceServiceXPC, @escaping @Sendable (Result<Output, Error>) -> Void
+    ) -> Void
+
+    private static func encode<T: Encodable>(_ request: T) throws(InferenceError) -> Data {
         do {
-            return try await callOnce(request)
+            return try JSONEncoder().encode(request)
+        } catch {
+            throw InferenceError(.invalidRequest, "请求无法编码：\(error)")
+        }
+    }
+
+    /// 任务被取消时给服务发 cancel；连接错误重试一次，仍失败抛 serviceUnavailable；服务端错误原样抛出。
+    private func perform<Output: Sendable>(id: String, _ invoke: @escaping Invoke<Output>) async throws(InferenceError) -> Output {
+        do {
+            return try await withTaskCancellationHandler {
+                try await attempt(id: id, invoke)
+            } onCancel: {
+                self.sendCancel(id)
+            }
+        } catch let error as InferenceError {
+            throw error
+        } catch {
+            throw InferenceError(.serviceUnavailable, "推理服务连接失败：\(error)")
+        }
+    }
+
+    private func attempt<Output: Sendable>(id: String, _ invoke: @escaping Invoke<Output>) async throws -> Output {
+        do {
+            return try await callOnce(id: id, invoke)
         } catch let lost as ConnectionLost {
             if Task.isCancelled { throw InferenceError(.cancelled, "已取消") }
             log.notice("连接错误，重试一次：\(lost.detail, privacy: .public)")
             lock.withLock { retries += 1 }
             resetConnection(lost.connection)
             do {
-                return try await callOnce(request)
+                return try await callOnce(id: id, invoke)
             } catch let again as ConnectionLost {
                 throw InferenceError(.serviceUnavailable, "推理服务连接失败：\(again.detail)")
             }
         }
     }
 
-    private func callOnce(_ request: SynthesisRequest) async throws -> SynthesisOutput {
+    private func callOnce<Output: Sendable>(id: String, _ invoke: @escaping Invoke<Output>) async throws -> Output {
         try Self.throwIfCancelled()
         let conn = currentConnection()
         try await ensureConfigured(conn)
-        // 取消可能发生在 configure 期间：此时 cancel 到服务会早于 synthesize，被当作未知 id 忽略，所以发送前必须再查
+        // 取消可能发生在 configure 期间：此时 cancel 到服务会早于请求，被当作未知 id 忽略，所以发送前必须再查
         try Self.throwIfCancelled()
-        let payload = try JSONEncoder().encode(request)
         return try await withCheckedThrowingContinuation { continuation in
             let once = ResumeOnce(continuation)
             guard let service = remote(conn, once) else { return }
-            service.synthesize(payload) { pcm, metadata, error in
-                once.resume(with: Self.decodeOutput(pcm: pcm, metadata: metadata, error: error))
-            }
-            // 取消处理器可能在 synthesize 送达前就跑过了（那时 cancel 会被服务忽略），发出后再查一次并补发
-            if Task.isCancelled { service.cancel(requestID: request.id) }
+            invoke(service) { once.resume(with: $0) }
+            // 取消处理器可能在请求送达前就跑过了（那时 cancel 会被服务忽略），发出后再查一次并补发
+            if Task.isCancelled { service.cancel(requestID: id) }
         }
     }
 
@@ -116,12 +145,22 @@ final class InferenceClient: @unchecked Sendable {
         if Task.isCancelled { throw InferenceError(.cancelled, "已取消") }
     }
 
-    private static func decodeOutput(pcm: Data?, metadata: Data?, error: Data?) -> Result<SynthesisOutput, Error> {
-        if let error {
-            let decoded = (try? JSONDecoder().decode(InferenceError.self, from: error))
-                ?? InferenceError(.synthesisFailed, "无法解析服务返回的错误")
-            return .failure(decoded)
+    /// fallback：服务返回的错误数据解析不了时用的 kind（合成 synthesisFailed、LLM generationFailed）。
+    private static func decodeError(_ error: Data, fallback: InferenceError.Kind) -> InferenceError {
+        (try? JSONDecoder().decode(InferenceError.self, from: error))
+            ?? InferenceError(fallback, "无法解析服务返回的错误")
+    }
+
+    private static func decodeLlmOutput(text: Data?, metadata: Data?, error: Data?) -> Result<LlmOutput, Error> {
+        if let error { return .failure(decodeError(error, fallback: .generationFailed)) }
+        guard let text, let metadata, let meta = try? JSONDecoder().decode(LlmMetadata.self, from: metadata) else {
+            return .failure(InferenceError(.generationFailed, "服务返回的数据不完整"))
         }
+        return .success(LlmOutput(text: String(decoding: text, as: UTF8.self), metadata: meta))
+    }
+
+    private static func decodeOutput(pcm: Data?, metadata: Data?, error: Data?) -> Result<SynthesisOutput, Error> {
+        if let error { return .failure(decodeError(error, fallback: .synthesisFailed)) }
         guard let pcm, let metadata, let meta = try? JSONDecoder().decode(SynthesisMetadata.self, from: metadata) else {
             return .failure(InferenceError(.synthesisFailed, "服务返回的数据不完整"))
         }

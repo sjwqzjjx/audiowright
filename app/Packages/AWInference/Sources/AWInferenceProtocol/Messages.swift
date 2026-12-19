@@ -111,13 +111,44 @@ public struct ServiceStatus: Codable, Sendable, Equatable {
     public var degradedReason: String?
     public var queued: Int
     public var workers: [WorkerStatus]
+    /// configure 按内存上限选定的 LLM 模型（找不到任何 LLM 模型时为 nil）。
+    public var llmModelID: LlmModelID?
+    public var llmDegradedReason: String?
+    public var llmQueued: Int
+    /// LLM 工作进程（最多一个）。
+    public var llmWorker: LlmWorkerStatus?
 
-    public init(configured: Bool, modelID: ModelID? = nil, lanes: Int = 0, degradedReason: String? = nil, queued: Int = 0, workers: [WorkerStatus] = []) {
+    public init(configured: Bool, modelID: ModelID? = nil, lanes: Int = 0, degradedReason: String? = nil, queued: Int = 0,
+                workers: [WorkerStatus] = [], llmModelID: LlmModelID? = nil, llmDegradedReason: String? = nil,
+                llmQueued: Int = 0, llmWorker: LlmWorkerStatus? = nil) {
         self.configured = configured
         self.modelID = modelID
         self.lanes = lanes
         self.degradedReason = degradedReason
         self.queued = queued
         self.workers = workers
+        self.llmModelID = llmModelID
+        self.llmDegradedReason = llmDegradedReason
+        self.llmQueued = llmQueued
+        self.llmWorker = llmWorker
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case configured, modelID, lanes, degradedReason, queued, workers, llmModelID, llmDegradedReason, llmQueued, llmWorker
+    }
+
+    /// M1 的状态 JSON 没有 llm 字段：解码为默认值。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = try c.decode(Bool.self, forKey: .configured)
+        modelID = try c.decodeIfPresent(ModelID.self, forKey: .modelID)
+        lanes = try c.decode(Int.self, forKey: .lanes)
+        degradedReason = try c.decodeIfPresent(String.self, forKey: .degradedReason)
+        queued = try c.decode(Int.self, forKey: .queued)
+        workers = try c.decode([WorkerStatus].self, forKey: .workers)
+        llmModelID = try c.decodeIfPresent(LlmModelID.self, forKey: .llmModelID)
+        llmDegradedReason = try c.decodeIfPresent(String.self, forKey: .llmDegradedReason)
+        llmQueued = try c.decodeIfPresent(Int.self, forKey: .llmQueued) ?? 0
+        llmWorker = try c.decodeIfPresent(LlmWorkerStatus.self, forKey: .llmWorker)
     }
 }

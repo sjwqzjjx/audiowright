@@ -126,6 +126,26 @@ struct ProcessWorkerHandleTests {
         #expect(reader.events.last == .exited(status: 0))
     }
 
+    @Test func realProcessCompletesLlm() async throws {
+        let handle = try Self.launch()
+        let reader = EventReader(handle.events)
+        handle.send(.loadLlm(modelDir: "/tmp/aw-fake-llm", modelID: .qwen3_1_7B))
+        guard case .message(.ready, _)? = await reader.wait(where: Self.isReady) else {
+            Issue.record("没有收到 ready：\(reader.events)"); handle.terminate(); return
+        }
+        handle.send(.complete(LlmJob(id: "l1", system: "s", user: "你好", schemaJSON: #"{"type":"object"}"#,
+                                     maxTokens: 10, temperature: 0.3, seed: 1)))
+        let done = await reader.wait { if case .message(.completed, _) = $0 { return true } else { return false } }
+        guard case .message(.completed(let id, let meta), let payload)? = done else {
+            Issue.record("没有收到 completed：\(reader.events)"); handle.terminate(); return
+        }
+        #expect(id == "l1")
+        #expect(meta.modelID == .qwen3_1_7B)
+        #expect(String(decoding: payload, as: UTF8.self) == #"{"echo":6}"#)
+        handle.send(.shutdown)
+        #expect(await reader.wait(where: Self.isExit) == .exited(status: 0))
+    }
+
     @Test func crashIsReportedAsExit() async throws {
         let dir = try Self.makeModelDir()
         defer { try? FileManager.default.removeItem(at: dir) }

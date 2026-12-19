@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
-// 调度者（XPC 服务）：不链接 MLX；按需启动包内的 aw-tts-worker 子进程。
+// 调度者（XPC 服务）：不链接 MLX；按需启动包内的 aw-tts-worker、aw-llm-worker 子进程。
 
 import Dispatch
 import Foundation
@@ -25,13 +25,16 @@ final class ServiceDelegate: NSObject, NSXPCListenerDelegate {
     }
 }
 
-/// 找不到工作进程时返回 nil：所有合成请求都回 modelLoadFailed。
+/// 找不到 TTS 工作进程时返回 nil：所有请求都回错误。缺 aw-llm-worker 只影响 LLM 请求。
 private func makeScheduler() -> Scheduler? {
     guard let worker = Bundle.main.url(forAuxiliaryExecutable: "aw-tts-worker") else {
         log.fault("找不到 aw-tts-worker：\(Bundle.main.bundlePath, privacy: .public)")
         return nil
     }
-    return Scheduler(launcher: ProcessWorkerLauncher(executable: worker))
+    let llmWorker = Bundle.main.url(forAuxiliaryExecutable: "aw-llm-worker")
+    if llmWorker == nil { log.fault("找不到 aw-llm-worker：\(Bundle.main.bundlePath, privacy: .public)") }
+    return Scheduler(launcher: ProcessWorkerLauncher(executable: worker),
+                     llmLauncher: llmWorker.map { ProcessWorkerLauncher(executable: $0) })
 }
 
 /// 每秒一次：取消超时、压力恢复、空闲回收。
