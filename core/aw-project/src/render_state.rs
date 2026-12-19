@@ -11,10 +11,10 @@ use aw_text::Lang;
 use rusqlite::{Row, params};
 
 use crate::create::now_secs;
-use crate::{JobState, Project, ProjectError, SegmentKind, SegmentStatus};
+use crate::{Emotion, JobState, Project, ProjectError, SegmentKind, SegmentStatus};
 
 /// 调度一句需要的全部输入。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderCandidate {
     pub id: i64,
     pub chapter_id: i64,
@@ -29,9 +29,19 @@ pub struct RenderCandidate {
     pub render_key: Option<String>,
     /// 说话人的声音（M1 旁白未设置时为空）。
     pub character_voice: Option<String>,
+    /// 说话人是旁白角色（旁白句用书的默认声音）。没有说话人时也按旁白处理。
+    pub is_narrator: bool,
+    /// 单句换声音（最优先）。
+    pub voice_override: Option<String>,
+    /// 台词的情绪与强度（没选角过为空，按平静）。
+    pub emotion: Option<Emotion>,
+    pub intensity: Option<f32>,
     /// 内容版本号：改字、改词典、换一版都会 + 1。写回结果时比对它。
     pub rev: i64,
 }
+
+/// 火山引擎合成的句子记录的“档位”（不随本机模型档位变化）。
+pub const CLOUD_PROFILE_VOLC: &str = "volc";
 
 /// 一句合成完成后写回的信息。Pause 句和空白句没有 `render_key`。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,11 +55,12 @@ pub struct ReadyInfo {
 }
 
 const CANDIDATE_SELECT: &str = "SELECT s.id, s.chapter_id, s.idx, s.kind, s.text_spoken, s.lang, \
-     s.pause_ms, s.nonce, s.status, s.render_key, k.voice_id, s.rev \
+     s.pause_ms, s.nonce, s.status, s.render_key, k.voice_id, s.rev, \
+     COALESCE(k.is_narrator, 1), s.voice_override, s.emotion, s.intensity \
      FROM segment s JOIN chapter c ON c.id = s.chapter_id \
      LEFT JOIN character k ON k.id = s.character_id";
 
-type RawCandidate = (RenderCandidate, String, String, String);
+type RawCandidate = (RenderCandidate, String, String, String, Option<String>);
 
 fn candidate_from_row(r: &Row<'_>) -> rusqlite::Result<RawCandidate> {
     let c = RenderCandidate {
@@ -65,12 +76,17 @@ fn candidate_from_row(r: &Row<'_>) -> rusqlite::Result<RawCandidate> {
         render_key: r.get(9)?,
         character_voice: r.get(10)?,
         rev: r.get(11)?,
+        is_narrator: r.get(12)?,
+        voice_override: r.get(13)?,
+        emotion: None,
+        intensity: r.get::<_, Option<f64>>(15)?.map(|v| v as f32),
     };
-    Ok((c, r.get(3)?, r.get(5)?, r.get(8)?))
+    Ok((c, r.get(3)?, r.get(5)?, r.get(8)?, r.get(14)?))
 }
 
-fn finish((c, kind, lang, status): RawCandidate) -> Result<RenderCandidate, ProjectError> {
+fn finish((c, kind, lang, status, emotion): RawCandidate) -> Result<RenderCandidate, ProjectError> {
     Ok(RenderCandidate {
+        emotion: emotion.as_deref().map(Emotion::parse).transpose()?,
         kind: SegmentKind::parse(&kind)?,
         lang: Lang::from_code(&lang).unwrap_or(Lang::Zh),
         status: SegmentStatus::parse(&status)?,
@@ -341,12 +357,13 @@ impl Project {
     /// 用户换了模型档位：不是用这个档位合成的就绪句置 Stale（rev + 1）。返回句数。
     /// 按档位而不是实际模型比较：服务因内存回退到小模型时，档位不变就不重做，避免反复命中同一键。
     /// 停顿句、空白句没有缓存键，不受影响；v4 之前合成的句子没有档位，一律置过时。
+    /// 云端合成的句子（档位 [`CLOUD_PROFILE_VOLC`]）与本机档位无关，不置过时、不重复付费。
     pub fn mark_stale_unless_profile(&self, model_profile: &str) -> Result<u32, ProjectError> {
         let n = self.conn.execute(
             "UPDATE segment SET status = 'Stale', rev = rev + 1 \
              WHERE status = 'Ready' AND render_key IS NOT NULL \
-             AND (model_profile IS NULL OR model_profile != ?1)",
-            [model_profile],
+             AND (model_profile IS NULL OR (model_profile != ?1 AND model_profile != ?2))",
+            params![model_profile, CLOUD_PROFILE_VOLC],
         )?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }

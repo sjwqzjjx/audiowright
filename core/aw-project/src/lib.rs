@@ -7,6 +7,7 @@ mod book_voice;
 mod casting_apply;
 mod casting_store;
 mod characters;
+mod cloud;
 mod create;
 mod error;
 mod lexicon;
@@ -24,6 +25,7 @@ pub use casting_apply::{
 };
 pub use casting_store::{CastingJobRow, DraftCharacter, DraftLine};
 pub use characters::CharacterInfo;
+pub use cloud::{CloudSpend, VoiceRow};
 pub use create::{NARRATOR, create_project};
 pub use error::ProjectError;
 pub use lexicon::LexiconEntry;
@@ -37,5 +39,5 @@ pub use render_query::{
     AUDIO_CACHE_DIR, AssemblyDigest, AssemblySegment, ChapterProgress, QueuedChapter, RenderStatus,
     aggregate_scans, cache_file,
 };
-pub use render_state::{ReadyInfo, RenderCandidate};
+pub use render_state::{CLOUD_PROFILE_VOLC, ReadyInfo, RenderCandidate};
 pub use schema::SCHEMA_VERSION;

@@ -136,6 +136,9 @@ pub struct SegmentInfo {
     pub confidence: f32,
     /// 手动改过说话人：选角和批量改跳过它。
     pub speaker_locked: bool,
+    /// 单句换声音（优先于角色和书的声音）；nil 表示没设。
+    #[uniffi(default = None)]
+    pub voice_override: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -189,6 +192,7 @@ fn segment(s: aw_project::SegmentInfo) -> SegmentInfo {
         intensity: s.intensity,
         confidence: s.confidence,
         speaker_locked: s.speaker_locked,
+        voice_override: s.voice_override,
     }
 }
 

@@ -28,6 +28,8 @@ fn downgrade_to_v4(path: &std::path::Path) {
          ALTER TABLE character DROP COLUMN aliases_json; ALTER TABLE character DROP COLUMN gender;
          ALTER TABLE character DROP COLUMN age; ALTER TABLE character DROP COLUMN description;
          ALTER TABLE character DROP COLUMN is_narrator;
+         ALTER TABLE segment DROP COLUMN voice_override;
+         ALTER TABLE book DROP COLUMN cloud_spent_micro; ALTER TABLE book DROP COLUMN cloud_limit_micro;
          UPDATE schema_version SET version = 4;",
     )
     .unwrap();
@@ -43,7 +45,7 @@ fn migrate_v4_to_v5() {
     let v: u32 = conn
         .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, aw_project::SCHEMA_VERSION);
     let seg = columns(&conn, "segment");
     for c in ["emotion", "intensity", "speaker_locked"] {
         assert!(seg.contains(&c.to_string()), "segment 缺 {c}");
