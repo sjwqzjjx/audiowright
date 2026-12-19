@@ -15,7 +15,7 @@ use reqwest::StatusCode;
 
 use crate::{LlmEngine, LlmError, LlmJsonRequest, SecretStore, runtime};
 
-pub use body::extract_json;
+pub use body::{TRUNCATED_MESSAGE, extract_json};
 
 /// 服务端建议的等待时间最多认这么久。
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);

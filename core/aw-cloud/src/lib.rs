@@ -8,4 +8,4 @@ mod openai;
 mod runtime;
 
 pub use llm::{LlmEngine, LlmError, LlmJsonRequest, SecretStore, StaticSecrets};
-pub use openai::{JsonMode, OpenAiCompatEngine, OpenAiConfig, extract_json};
+pub use openai::{JsonMode, OpenAiCompatEngine, OpenAiConfig, TRUNCATED_MESSAGE, extract_json};

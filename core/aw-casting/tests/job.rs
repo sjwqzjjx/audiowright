@@ -216,7 +216,8 @@ fn stale_running_reads_as_paused() {
     let dir = tempfile::tempdir().unwrap();
     let path = make_book(dir.path(), 1, 3);
     let p = Project::open(&path).unwrap();
-    p.create_casting_job("fake", "{}").unwrap();
+    let scope = serde_json::to_string(&CastingScope::Book).unwrap();
+    p.create_casting_job("fake", &scope).unwrap();
     // 没有任务线程持锁：读成已暂停，可以续跑
     assert_eq!(job_status(&p).unwrap().unwrap().state, CastingState::Paused);
     let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["林舟", "苏晴"])));
@@ -399,4 +400,25 @@ fn mutual_alias_suggestion_survives_persistence() {
         r.merge_suggestions.len(),
         "事件计数与审核一致"
     );
+}
+
+#[test]
+fn corrupt_scope_is_not_widened_to_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 1, 3);
+    let p = Project::open(&path).unwrap();
+    p.create_casting_job("fake", "{}").unwrap();
+    let llm = Arc::new(FakeLlm::scripted(vec![]));
+    let (listener, _rx) = events();
+    let Err(err) = CastingRunner::resume(&path, llm.clone(), listener, SMALL) else {
+        panic!("范围损坏时应报错");
+    };
+    assert!(
+        matches!(
+            err,
+            CastingError::Project(aw_project::ProjectError::Invalid(_))
+        ),
+        "{err:?}"
+    );
+    assert!(llm.requests().is_empty(), "不能静默扩大成整本书去跑");
 }

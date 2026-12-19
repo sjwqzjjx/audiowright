@@ -80,6 +80,11 @@ pub async fn cast_batch(
         ROSTER_MAX_TOKENS,
     );
     let mut found = ask(engine, lang, req, parse_roster).await?;
+    // 第 1 步给出“未知”“旁白”这类保留名时丢弃：否则 enum 里出现重复值、应用时会建第二个旁白
+    found.retain(|f| !crate::prompt::is_reserved_name(&f.name));
+    for f in &mut found {
+        f.aliases.retain(|a| !crate::prompt::is_reserved_name(a));
+    }
     for f in &mut found {
         f.first_seen_segment = first_dialogue;
     }
@@ -170,7 +175,13 @@ async fn ask<T>(
                 Ok(v) => return Ok(v),
                 Err(e) => last = e,
             },
-            Err(LlmError::InvalidOutput(e)) => last = e,
+            Err(LlmError::InvalidOutput(e)) => {
+                // 被截断时同样的上限重试基本还会截断：加倍
+                if e == aw_cloud::TRUNCATED_MESSAGE {
+                    req.max_tokens = req.max_tokens.saturating_mul(2);
+                }
+                last = e;
+            }
             Err(e) => return Err(StepError::Llm(e)),
         }
         req.user = match lang {

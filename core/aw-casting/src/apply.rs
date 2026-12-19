@@ -40,6 +40,25 @@ pub fn apply_review(
     Ok(project.apply_casting(&plan, &|c| assign_voices(c, ctx))?)
 }
 
+/// 用户同时接受了 A→B 和 B→A（或更长的环）：拒绝应用，否则这些角色都会从计划里消失。
+fn reject_cycles(merged: &HashMap<String, String>) -> Result<(), ProjectError> {
+    for start in merged.keys() {
+        let mut n = start;
+        for _ in 0..merged.len() {
+            match merged.get(n) {
+                Some(next) if next == start => {
+                    return Err(ProjectError::Invalid(format!(
+                        "合并成了环（{start} → {next} → … → {start}），请只保留一个方向"
+                    )));
+                }
+                Some(next) => n = next,
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Ruling：没有台词的新角色不建（第 1 步列了但第 2 步一句也没判给它）。
 fn build_plan(project: &Project, decision: &ReviewDecision) -> Result<ApplyPlan, ProjectError> {
     let roster = project_roster(project)?;
@@ -53,6 +72,7 @@ fn build_plan(project: &Project, decision: &ReviewDecision) -> Result<ApplyPlan,
             merged.insert(f, i);
         }
     }
+    reject_cycles(&merged)?;
     let target = |name: String| {
         let mut n = name;
         for _ in 0..=merged.len() {
@@ -95,6 +115,7 @@ fn build_plan(project: &Project, decision: &ReviewDecision) -> Result<ApplyPlan,
         .iter()
         .filter(|e| !merged.contains_key(&e.name))
         .filter(|e| e.existing_id.is_some() || used.contains_key(&e.name))
+        .filter(|e| e.existing_id.is_some() || !crate::prompt::is_reserved_name(&e.name))
         .map(|e| {
             let mut aliases = e.aliases.clone();
             for (from, into) in &merged {

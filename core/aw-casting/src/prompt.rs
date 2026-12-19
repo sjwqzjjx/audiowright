@@ -16,6 +16,15 @@ pub fn unknown_speaker(lang: Lang) -> &'static str {
     }
 }
 
+/// 不能当角色名的保留名（规范化后比较）：“未知”说话人和旁白。
+const RESERVED_NAMES: &[&str] = &["未知", "unknown", "旁白", "narrator", "叙述者"];
+
+/// LLM 给出的角色名是否是保留名（这种角色丢弃，不进角色表）。
+pub fn is_reserved_name(name: &str) -> bool {
+    let n = crate::normalize_name(name);
+    RESERVED_NAMES.iter().any(|r| crate::normalize_name(r) == n)
+}
+
 struct Texts {
     roster_system: &'static str,
     lines_system: &'static str,

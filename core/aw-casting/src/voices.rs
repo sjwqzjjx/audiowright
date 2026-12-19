@@ -151,13 +151,22 @@ fn distance(a: &VoiceInfo, b: &VoiceInfo) -> f32 {
     age + style + gender
 }
 
+/// 目录里可以分给角色的声音：会书的语言、符合“只用本机”、不是旁白的声音。
+fn eligible<'a>(ctx: &'a AssignContext<'a>) -> impl Iterator<Item = &'a VoiceInfo> + 'a {
+    let code = ctx.lang.as_code();
+    ctx.catalog
+        .iter()
+        .filter(move |v| v.languages.contains(&code))
+        .filter(|v| !ctx.local_only || v.engine == VoiceEngineKind::Local)
+        .filter(|v| Some(v.id) != ctx.narrator_voice)
+}
+
 fn native(v: &VoiceInfo, lang: Lang) -> bool {
     v.languages.first() == Some(&lang.as_code())
 }
 
 /// 返回 (角色 id, 声音 id)，只含 `voice_id` 为空的角色。
 pub fn assign_voices(chars: &[VoiceCandidate], ctx: &AssignContext<'_>) -> Vec<(i64, String)> {
-    let code = ctx.lang.as_code();
     let used: HashSet<&str> = chars.iter().filter_map(|c| c.voice_id.as_deref()).collect();
     let find = |id: &str| ctx.catalog.iter().find(|v| v.id == id);
     let mut assigned: Vec<&VoiceInfo> = ctx
@@ -166,13 +175,7 @@ pub fn assign_voices(chars: &[VoiceCandidate], ctx: &AssignContext<'_>) -> Vec<(
         .chain(used.iter().copied())
         .filter_map(find)
         .collect();
-    let mut free: Vec<&VoiceInfo> = ctx
-        .catalog
-        .iter()
-        .filter(|v| v.languages.contains(&code))
-        .filter(|v| !ctx.local_only || v.engine == VoiceEngineKind::Local)
-        .filter(|v| Some(v.id) != ctx.narrator_voice && !used.contains(v.id))
-        .collect();
+    let mut free: Vec<&VoiceInfo> = eligible(ctx).filter(|v| !used.contains(v.id)).collect();
     let mut todo: Vec<&VoiceCandidate> = chars.iter().filter(|c| c.voice_id.is_none()).collect();
     todo.sort_by_key(|c| std::cmp::Reverse(c.line_count));
 
@@ -205,18 +208,18 @@ pub fn assign_voices(chars: &[VoiceCandidate], ctx: &AssignContext<'_>) -> Vec<(
             Gender::Unknown => majority_gender(&minors),
             g => g,
         };
-        let pool = match gender {
-            Gender::Female => pool_female.or(pool_male),
-            _ => pool_male.or(pool_female),
+        let (same_pool, other_pool) = match gender {
+            Gender::Female => (pool_female, pool_male),
+            _ => (pool_male, pool_female),
         };
-        let voice = pool
+        // 先同性别（路人池 → 已分给别人的 → 空闲 → 目录里合格的），都没有才用异性
+        let voice = same_pool
             .or_else(|| last_assigned(&out, ctx.catalog, gender))
+            .or_else(|| free.iter().copied().find(|v| v.gender == gender))
+            .or_else(|| eligible(ctx).find(|v| v.gender == gender))
+            .or(other_pool)
             .or_else(|| free.first().copied())
-            .or_else(|| {
-                ctx.catalog
-                    .iter()
-                    .find(|v| v.gender == gender && Some(v.id) != ctx.narrator_voice)
-            });
+            .or_else(|| eligible(ctx).next());
         if let Some(v) = voice {
             out.push((c.id, v.id.to_string()));
         }

@@ -162,3 +162,57 @@ fn more_mains_than_voices_fall_back() {
     u.dedup();
     assert_eq!(u.len(), first4.len(), "前几个主要角色互不相同");
 }
+
+fn v(id: &'static str, engine: VoiceEngineKind, gender: Gender) -> VoiceInfo {
+    VoiceInfo {
+        id,
+        engine,
+        display_name: id,
+        gender,
+        age: AgeGroup::Adult,
+        languages: &["zh"],
+        style: "平和",
+    }
+}
+
+#[test]
+fn minor_fallback_respects_local_only() {
+    // 本机只有一个女声（给旁白）和一个男声；云端还有女声。只用本机时次要女角色不能分到云端声音。
+    let catalog: &'static [VoiceInfo] = Box::leak(Box::new([
+        v("local:f", VoiceEngineKind::Local, Gender::Female),
+        v("local:m", VoiceEngineKind::Local, Gender::Male),
+        v("volc:f", VoiceEngineKind::Volc, Gender::Female),
+    ]));
+    let ctx = AssignContext {
+        lang: Lang::Zh,
+        narrator_voice: Some("local:f"),
+        local_only: true,
+        catalog,
+    };
+    let out = assign_voices(&[c(1, Gender::Female, AgeGroup::Young, 1)], &ctx);
+    assert_ne!(voice_of(&out, 1), Some("volc:f"), "{out:?}");
+}
+
+#[test]
+fn minor_prefers_same_gender_assigned_over_other_pool() {
+    // 男声只够主角用；次要男角色应共用主角的男声，而不是用路人女声。
+    let catalog: &'static [VoiceInfo] = Box::leak(Box::new([
+        v("local:m", VoiceEngineKind::Local, Gender::Male),
+        v("local:f1", VoiceEngineKind::Local, Gender::Female),
+        v("local:f2", VoiceEngineKind::Local, Gender::Female),
+        v("local:f3", VoiceEngineKind::Local, Gender::Female),
+    ]));
+    let ctx = AssignContext {
+        lang: Lang::Zh,
+        narrator_voice: None,
+        local_only: false,
+        catalog,
+    };
+    let chars = [
+        c(1, Gender::Male, AgeGroup::Young, 50),
+        c(2, Gender::Male, AgeGroup::Young, 1),
+        c(3, Gender::Female, AgeGroup::Young, 1),
+    ];
+    let out = assign_voices(&chars, &ctx);
+    assert_eq!(voice_of(&out, 2), Some("local:m"), "{out:?}");
+}

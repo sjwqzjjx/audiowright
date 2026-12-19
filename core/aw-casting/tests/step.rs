@@ -283,3 +283,24 @@ async fn retelling_does_not_override_explicit_tag() {
     let got = speakers_of(&lines, &["Pip", "Joe"], &["Pip", "Joe"]).await;
     assert_eq!(got, vec![Some("Pip".into()), Some("Joe".into())]);
 }
+
+#[tokio::test]
+async fn truncated_output_retries_with_more_tokens() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒"])),
+        Err(LlmError::InvalidOutput(aw_cloud::TRUNCATED_MESSAGE.into())),
+        Ok(lines_json(&["萧寒", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    let reqs = llm.requests();
+    assert_eq!(
+        reqs[2].max_tokens,
+        reqs[1].max_tokens * 2,
+        "截断后加大上限重试"
+    );
+}
