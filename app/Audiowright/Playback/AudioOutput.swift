@@ -41,6 +41,9 @@ final class AudioOutput {
     private var offlineBuffer: AVAudioPCMBuffer?
     private(set) var sampleRate: Double = 24_000
     private var lastPlayed: Int64 = 0
+    private var observer: NSObjectProtocol?
+    /// 音频设备或格式变了（拔耳机、换输出设备）：系统已停掉引擎，已排的块作废。
+    var onConfigurationChange: (@MainActor () -> Void)?
 
     var rate: Float {
         get { pitch.rate }
@@ -64,6 +67,12 @@ final class AudioOutput {
             offlineBuffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 8_192)
         }
         engine.prepare()
+        guard !offline else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onConfigurationChange?() }
+        }
     }
 
     var isPlaying: Bool { player.isPlaying }
@@ -102,6 +111,8 @@ final class AudioOutput {
     func shutdown() {
         reset()
         engine.stop()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
     }
 
     var playedFrames: Int64 {

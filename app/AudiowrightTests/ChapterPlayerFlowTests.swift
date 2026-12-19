@@ -149,6 +149,25 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertEqual(log.changed, [ids[2]], "最后一章播完就停")
     }
 
+    /// 音频设备切换（拔耳机等）后引擎会停：播放器从原位置重开，保持播放。
+    func testRouteChangeReopensAtPosition() async throws {
+        let (store, _) = try await open(Self.chapterText, engine: ToneEngine())
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready == $0.total }
+        let ids = try await timeline(store, chapter).entries.map(\.segmentId)
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.run { $0.currentSegmentID == ids[2] }
+        let before = player.positionMs
+        await player.routeChanged()
+        XCTAssertEqual(player.positionMs, before, "从原位置重开")
+        XCTAssertEqual(player.currentSegmentID, ids[2])
+        try await driver.run { $0.state == .stopped }
+        XCTAssertEqual(driver.highlights, ids, "重开后接着播完")
+    }
+
     func testRateMenuValues() async throws {
         let (store, _) = try await open(Self.chapterText, engine: ToneEngine())
         let log = HookLog()

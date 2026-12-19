@@ -77,6 +77,16 @@ final class ChapterPlayer {
         self.output = output
         self.hooks = hooks
         self.ticking = ticking
+        output.onConfigurationChange = { [weak self] in
+            guard let self else { return }
+            Task { await self.routeChanged() }
+        }
+    }
+
+    /// 音频设备切换后：引擎已被系统停掉，从当前位置重开流（保持播放 / 暂停）。
+    func routeChanged() async {
+        guard let chapter = chapterID, state != .stopped else { return }
+        await open(chapter: chapter, start: .ms(positionMs))
     }
 
     var isActive: Bool { state != .stopped }
