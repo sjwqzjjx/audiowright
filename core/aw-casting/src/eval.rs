@@ -194,21 +194,26 @@ pub fn strict_names(gold: &Gold, name: &str) -> Vec<String> {
 pub enum Scoring {
     /// 规范化后与 gold 规范名或非代称别名完全相同。
     Exact,
-    /// 另认名字变体（Ruling）：预测名包含 gold 名字的全部词（英文按词，`Jo March` ⊇ `Jo`）
-    /// 或互为子串（中文，至少 2 字，`史密斯` ⊂ `史密斯先生`），且只对应 gold 里唯一一个角色。
-    /// 代称别名仍不算。
+    /// 参考口径（不用于验收）：另认名字变体——英文按词包含（`Jo March` ⊇ `Jo`，
+    /// 区分性别的称谓要对得上，`Mrs. Wilson` ≠ `Jabez Wilson`）；中文只认名字加称谓后缀
+    /// （`史密斯` ~ `史密斯先生`）。必须只对应 gold 里唯一一个角色；代称别名仍不算。
     Variant,
 }
 
-/// 按词比较名字变体时忽略的称谓（规范化后）。
-const HONORIFICS: &[&str] = &[
-    "mr", "mrs", "ms", "miss", "dr", "sir", "lady", "lord", "monsieur", "madame",
+/// 英文按词比较时可以忽略的称谓：不区分性别、不区分人（`Mr`/`Mrs`/`Miss`/`Lady` 这类保留）。
+const NEUTRAL_HONORIFICS: &[&str] = &["dr", "doctor", "captain", "professor"];
+
+/// 中文名字变体里多出来的部分只能是这些称谓（`史密斯` ~ `史密斯先生`）；
+/// 多出亲属称谓、“的X”等说明是另一个人（`陆小鱼妈妈` ≠ `陆小鱼`）。
+const ZH_TITLE_SUFFIXES: &[&str] = &[
+    "先生", "女士", "小姐", "同学", "老师", "师傅", "大人", "公子", "姑娘", "医生", "大夫", "教授",
+    "警官",
 ];
 
 fn tokens(s: &str) -> Vec<String> {
     s.split_whitespace()
         .map(normalize_name)
-        .filter(|t| !t.is_empty())
+        .filter(|t| !t.is_empty() && !NEUTRAL_HONORIFICS.contains(&t.as_str()))
         .collect()
 }
 
@@ -220,25 +225,25 @@ fn variant_of(pred: &str, name: &str) -> bool {
     if p == n {
         return true;
     }
-    let ascii = pred.is_ascii() && name.is_ascii();
-    if ascii {
-        // 去掉称谓后按词比较，短的一方的词全部出现在长的一方里
-        let strip = |v: Vec<String>| -> Vec<String> {
-            v.into_iter()
-                .filter(|t| !HONORIFICS.contains(&t.as_str()))
-                .collect()
-        };
-        let (pt, nt) = (strip(tokens(pred)), strip(tokens(name)));
+    if pred.is_ascii() && name.is_ascii() {
+        // 按词比较：短的一方的词全部出现在长的一方里（区分性别的称谓也算词，必须对得上）
+        let (pt, nt) = (tokens(pred), tokens(name));
         let (short, long) = if pt.len() <= nt.len() {
             (&pt, &nt)
         } else {
             (&nt, &pt)
         };
-        !short.is_empty() && short.iter().all(|t| long.contains(t))
-    } else {
-        let short = p.chars().count().min(n.chars().count());
-        short >= 2 && (p.contains(&n) || n.contains(&p))
+        return !short.is_empty() && short.iter().all(|t| long.contains(t));
     }
+    let (short, long) = if p.chars().count() <= n.chars().count() {
+        (&p, &n)
+    } else {
+        (&n, &p)
+    };
+    short.chars().count() >= 2
+        && long
+            .strip_prefix(short.as_str())
+            .is_some_and(|rest| ZH_TITLE_SUFFIXES.contains(&rest))
 }
 
 /// 预测名对应的 gold 角色（Variant 口径下必须唯一）。
@@ -431,6 +436,29 @@ mod tests {
         let en08 = all.iter().find(|f| f.id == "en-08").unwrap();
         assert_eq!(
             matched_character(&en08.gold, "the man", Scoring::Variant),
+            None
+        );
+        // 区分性别的称谓不能去掉：Mrs. Wilson 是另一个人
+        assert_eq!(
+            matched_character(&f05.gold, "Mrs. Wilson", Scoring::Variant),
+            None
+        );
+        assert_eq!(
+            matched_character(&f05.gold, "Wilson", Scoring::Variant),
+            Some("Jabez Wilson")
+        );
+        assert_eq!(
+            matched_character(&f09.gold, "Defarge", Scoring::Variant),
+            Some("Monsieur Defarge")
+        );
+        // 中文：多出来的部分只能是称谓（先生、同学……），亲属称谓说明是另一个人
+        let z05 = all.iter().find(|f| f.id == "zh-05").unwrap();
+        assert_eq!(
+            matched_character(&z05.gold, "陆小鱼妈妈", Scoring::Variant),
+            None
+        );
+        assert_eq!(
+            matched_character(&z05.gold, "陆小鱼的同桌", Scoring::Variant),
             None
         );
     }
