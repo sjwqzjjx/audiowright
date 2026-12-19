@@ -112,6 +112,20 @@ enum TestModels {
         if incomplete { try Data().write(to: blobs.appendingPathComponent("abc.incomplete")) }
         return repo
     }
+
+    /// 造一个 LLM 模型的 HF 缓存仓库（config.json 只要存在即可）。
+    @discardableResult
+    static func installLlm(_ id: LlmModelID, in root: URL, incomplete: Bool = false) throws -> URL {
+        let fm = FileManager.default
+        let repo = root.appendingPathComponent("models--" + id.huggingFaceRepo.replacingOccurrences(of: "/", with: "--"))
+        let dir = repo.appendingPathComponent("snapshots/s1")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"qwen3"}"#.utf8).write(to: dir.appendingPathComponent("config.json"))
+        let blobs = repo.appendingPathComponent("blobs")
+        try fm.createDirectory(at: blobs, withIntermediateDirectories: true)
+        if incomplete { try Data().write(to: blobs.appendingPathComponent("x.incomplete")) }
+        return repo
+    }
 }
 
 /// 可等待的共享值：每次 update 后唤醒条件已满足的等待者；等待有超时（不轮询）。
