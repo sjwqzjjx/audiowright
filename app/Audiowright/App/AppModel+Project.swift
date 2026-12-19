@@ -36,7 +36,8 @@ extension AppModel {
     private func startRenderer(for store: ProjectStore) async {
         let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile)
         renderer = controller
-        if !(await controller.start()) { banner = controller.lastError }
+        // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
+        await controller.start()
     }
 
     /// 关闭当前项目：停渲染器，把进度记回书架。
@@ -83,7 +84,11 @@ extension AppModel {
     func applyRenderSettings() async {
         configBox.value = settings.serviceConfig
         if let client {
-            _ = try? await client.reconfigure()
+            do {
+                _ = try await client.reconfigure()
+            } catch {
+                banner = "推理服务没有接受新设置：\(CoreErrorText.message(error))"
+            }
             await engine.refresh(client: client)
         }
         // 连续改设置时渲染器只按最后一次的值重启（RenderController 串行合并）

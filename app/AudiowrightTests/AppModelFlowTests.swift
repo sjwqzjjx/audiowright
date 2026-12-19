@@ -194,4 +194,25 @@ final class AppModelFlowTests: XCTestCase {
         m.afterEdit()
         try await waitUntil("改过的句子重新合成") { engine.requests.contains { $0.text == "改过的一句话。" } }
     }
+
+    // MARK: - I5 错误在制作页显示
+
+    func testProjectErrorShowsInStudioBannerAndCanBeDismissed() async throws {
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 3), engine: FakeEngine())
+        let ok = await store.updateText(store.segments[1].id, "   ")
+        XCTAssertFalse(ok)
+        let message = try XCTUnwrap(m.studioMessage, "改字失败没有提示")
+        XCTAssertFalse(message.isEmpty)
+        m.dismissStudioMessage()
+        XCTAssertNil(m.studioMessage)
+    }
+
+    func testEnqueueAfterRendererStoppedShowsMessage() async throws {
+        let (m, _) = try await openBook(TestBooks.big(chapters: 1, sentences: 3), engine: FakeEngine())
+        let r = try XCTUnwrap(m.renderer)
+        await r.shutdown()
+        await r.enqueueBook()
+        XCTAssertNotNil(r.lastError, "渲染器停了之后入队没有任何提示")
+        XCTAssertEqual(m.studioMessage, r.lastError)
+    }
 }

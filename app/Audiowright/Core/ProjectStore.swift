@@ -111,10 +111,13 @@ final class ProjectStore {
         guard let chapter = selectedChapterID else { return }
         let count = UInt32(max(segments.count, Int(Self.pageSize)))
         let project = project
-        let task = Task.detached { try project.segments(chapterId: chapter, offset: 0, limit: count) }
-        if let page = try? await task.value, selectedChapterID == chapter {
+        do {
+            let page = try await Task.detached { try project.segments(chapterId: chapter, offset: 0, limit: count) }.value
+            guard selectedChapterID == chapter else { return }
             segments = page
             hasMore = page.count == Int(count)
+        } catch {
+            banner = CoreErrorText.message(error)
         }
     }
 

@@ -48,10 +48,15 @@ extension ProjectStore {
     func refreshAllStatuses() async {
         let project = project
         let ids = chapters.map(\.id)
-        let result = try? await Task.detached {
-            (try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }, try project.bookRenderStatus())
-        }.value
-        guard let result else { return }
+        let result: ([(Int64, RenderStatus)], RenderStatus)
+        do {
+            result = try await Task.detached {
+                (try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }, try project.bookRenderStatus())
+            }.value
+        } catch {
+            banner = "读取渲染进度失败：\(CoreErrorText.message(error))"
+            return
+        }
         chapterStatus = Dictionary(uniqueKeysWithValues: result.0)
         bookStatus = result.1
     }
@@ -68,10 +73,14 @@ extension ProjectStore {
         while !pendingChapterRefresh.isEmpty {
             let ids = Array(pendingChapterRefresh)
             pendingChapterRefresh = []
-            let fresh = try? await Task.detached {
-                try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }
-            }.value
-            for (id, status) in fresh ?? [] { chapterStatus[id] = status }
+            do {
+                let fresh = try await Task.detached {
+                    try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }
+                }.value
+                for (id, status) in fresh { chapterStatus[id] = status }
+            } catch {
+                banner = "读取章节进度失败：\(CoreErrorText.message(error))"
+            }
         }
         refreshingChapters = false
     }
@@ -87,8 +96,11 @@ extension ProjectStore {
         let project = project
         while bookRefreshQueued {
             bookRefreshQueued = false
-            let task = Task.detached { try project.bookRenderStatus() }
-            if let s = try? await task.value { bookStatus = s }
+            do {
+                bookStatus = try await Task.detached { try project.bookRenderStatus() }.value
+            } catch {
+                banner = "读取全书进度失败：\(CoreErrorText.message(error))"
+            }
         }
         refreshingBook = false
     }

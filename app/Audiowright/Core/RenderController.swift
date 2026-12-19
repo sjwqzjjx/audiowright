@@ -213,7 +213,10 @@ final class RenderController {
     }
 
     private func blocking(_ call: @escaping @Sendable (Renderer) throws -> some Sendable) async {
-        guard let r = renderer else { return }
+        guard let r = renderer else {
+            lastError = closed ? "项目已经关闭" : "渲染器没有在运行，请先点“重试连接”"
+            return
+        }
         do {
             _ = try await Task.detached { try call(r) }.value
             // 只把“队列已空”改回合成中；暂停、引擎不可用要等用户继续 / 重试
@@ -259,10 +262,14 @@ final class RenderController {
         let project = store.project
         while queueRefreshQueued {
             queueRefreshQueued = false
-            let task = Task.detached { try project.queue() }
-            if let fresh = try? await task.value, fresh != queue {
-                queue = fresh
-                volumeSummaries = Self.group(fresh)
+            do {
+                let fresh = try await Task.detached { try project.queue() }.value
+                if fresh != queue {
+                    queue = fresh
+                    volumeSummaries = Self.group(fresh)
+                }
+            } catch {
+                lastError = "读取渲染队列失败：\(CoreErrorText.message(error))"
             }
         }
         refreshingQueue = false

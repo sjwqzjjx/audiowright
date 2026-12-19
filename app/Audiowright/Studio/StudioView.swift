@@ -11,6 +11,11 @@ struct StudioView: View {
     var body: some View {
         VStack(spacing: 0) {
             StudioHeader(store: store)
+            if let message = model.studioMessage {
+                NoticeBanner(text: message) { model.dismissStudioMessage() }
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+                    .transition(.opacity)
+            }
             if store.chapters.isEmpty {
                 EmptyProjectView(message: "这个项目里还没有章节。")
             } else {

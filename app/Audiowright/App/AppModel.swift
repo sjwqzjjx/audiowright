@@ -67,6 +67,14 @@ final class AppModel {
                         client: client, configBox: box, makeEngine: { XpcTtsEngine(client: client) })
     }
 
+    /// 制作页顶部横幅：项目操作（改字、分页、换声音…）和渲染器（入队、换一版、启动…）的错误。
+    var studioMessage: String? { project?.banner ?? renderer?.lastError }
+
+    func dismissStudioMessage() {
+        project?.banner = nil
+        renderer?.lastError = nil
+    }
+
     var palette: Palette { settings.palette }
     var hasProject: Bool { project != nil }
 

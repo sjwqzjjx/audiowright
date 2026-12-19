@@ -64,18 +64,9 @@ struct RootView: View {
 
     @ViewBuilder private var banner: some View {
         if let text = model.banner {
-            HStack(spacing: 10) {
-                AWIcon("status-needs-review", size: 15).foregroundStyle(p.amber)
-                Text(text).font(.system(size: 12.5)).lineLimit(2)
-                Spacer(minLength: 8)
-                Button { model.banner = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
-                    .buttonStyle(.plain).foregroundStyle(p.text3).help("关闭提示")
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 10).fill(p.elevated))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.amber.opacity(0.4)))
-            .shadow(color: .black.opacity(p.isDark ? 0.4 : 0.1), radius: 12, y: 4)
-            .frame(maxWidth: 640)
+            NoticeBanner(text: text) { model.banner = nil }
+                .shadow(color: .black.opacity(p.isDark ? 0.4 : 0.1), radius: 12, y: 4)
+                .frame(maxWidth: 640)
             .padding(.top, Metrics.headerHeight + 4)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -116,5 +107,25 @@ struct BackdropGlow: View {
             }
         }
         .ignoresSafeArea()
+    }
+}
+
+/// 中文提示横幅（窗口顶部、制作页顶部共用），右侧可关闭。
+struct NoticeBanner: View {
+    @Environment(\.palette) private var p
+    let text: String
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AWIcon("status-needs-review", size: 15).foregroundStyle(p.amber)
+            Text(text).font(.system(size: 12.5)).lineLimit(2).textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
+                .buttonStyle(.plain).foregroundStyle(p.text3).help("关闭提示")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(p.elevated))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.amber.opacity(0.4)))
     }
 }
