@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 计划变了以后，把章内样本位置按“句子 + 句内偏移”换算到新计划。
+//!
+//! 每个有声句占一段 `[前导停顿起点, 音频终点)`。位置落在某句这一段里时记“这句 + 段内偏移”；
+//! 落在最后一句之后（前缀末尾的停顿句、从未就绪处打开）时记“这句音频终点之后多少样本”。
+//! 前面的句子换了一版、长度变了，续播位置跟着那一句走，不会跳字或重复。
+
+use crate::assemble::Planned;
+
+/// 位置相对某一句的描述。
+enum Anchor {
+    /// 在这句的段内（前导停顿或音频里），偏移从段起点算。
+    Within { id: i64, offset: u64 },
+    /// 在这句音频结束之后。
+    After { id: i64, past: u64 },
+}
+
+/// 每个有声句：（句子 id，段起点，音频终点）。
+fn spans(planned: &Planned) -> impl Iterator<Item = (i64, u64, u64)> + '_ {
+    let mut cursor = 0u64;
+    planned.plan.items.iter().map(move |item| {
+        let start = cursor;
+        cursor += item.lead_silence + item.audio_len;
+        (planned.segments[item.segment_index].id, start, cursor)
+    })
+}
+
+fn anchor(planned: &Planned, pos: u64) -> Option<Anchor> {
+    let (id, start, end) = spans(planned)
+        .take_while(|&(_, start, _)| start <= pos)
+        .last()?;
+    Some(if pos < end {
+        Anchor::Within {
+            id,
+            offset: pos - start,
+        }
+    } else {
+        Anchor::After {
+            id,
+            past: pos - end,
+        }
+    })
+}
+
+/// `pos` 在 `old` 里对应的句子，在 `new` 里的位置。那一句不在新计划里时位置不变。
+pub(crate) fn remap(old: &Planned, new: &Planned, pos: u64) -> u64 {
+    let Some(a) = anchor(old, pos) else {
+        return pos;
+    };
+    let id = match a {
+        Anchor::Within { id, .. } | Anchor::After { id, .. } => id,
+    };
+    let Some((_, start, end)) = spans(new).find(|&(sid, _, _)| sid == id) else {
+        return pos;
+    };
+    match a {
+        Anchor::Within { offset, .. } => start + offset.min(end - start),
+        Anchor::After { past, .. } => end + past,
+    }
+}

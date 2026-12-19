@@ -120,3 +120,79 @@ fn open_unknown_chapter_is_invalid() {
         Err(aw_ffi::AudioError::Invalid { .. })
     ));
 }
+
+/// 第一个明显不为 0 的样本下标。
+fn onset(pcm: &[f32]) -> usize {
+    pcm.iter().position(|v| v.abs() > 1e-3).expect("有声音")
+}
+
+#[test]
+fn replaying_played_segment_does_not_block_and_remaps() {
+    let f = create();
+    let ch = narrated(&f)[0].id;
+    ready_chapter(&f, ch, &[2]);
+    let ids = segment_ids(&f, ch);
+    let s = ChapterStream::open(f.project.clone(), ch, 0).expect("打开");
+    let (_, last) = pull(&s, 500);
+    assert_eq!(
+        last.state,
+        BlockState::WaitingForRender { segment_id: ids[2] }
+    );
+    // 已经播过的第 0 句被“换一版”，又一次失败：都不应让播放去等它
+    let p = aw_project::Project::open(&f.path).unwrap();
+    p.bump_nonce(ids[0]).unwrap();
+    let again = s.next_block(500).unwrap();
+    assert_eq!(
+        again.state,
+        BlockState::WaitingForRender { segment_id: ids[2] }
+    );
+    assert_eq!(again.start_ms, last.start_ms);
+    let rev = p.candidate(ids[0]).unwrap().rev;
+    assert!(p.mark_failed(ids[0], rev, "坏了").unwrap());
+    let again = s.next_block(500).unwrap();
+    assert_eq!(
+        again.state,
+        BlockState::WaitingForRender { segment_id: ids[2] }
+    );
+    // 第 0 句以不同长度就绪，第 2 句也就绪：从新计划里第 2 句的起点（第 1 句之后）接着播
+    p.bump_nonce(ids[0]).unwrap();
+    make_ready(&f.path, ids[0], 1);
+    make_ready(&f.path, ids[2], 0);
+    let full = f.project.chapter_timeline(ch).unwrap();
+    assert!(full.complete);
+    let e1 = full.entries[1];
+    let e2 = full.entries[2];
+    assert_eq!(e1.segment_id, ids[1]);
+    let (rest, end) = pull(&s, 500);
+    assert_eq!(end.state, BlockState::End);
+    let first = rest.len() as u64 * 1000 / u64::from(SR);
+    assert!(
+        (first as i64 - (full.duration_ms - e1.end_ms) as i64).abs() <= 1,
+        "续播长度 {first} ms，应为 {} ms",
+        full.duration_ms - e1.end_ms
+    );
+    let lead = (e2.start_ms - e1.end_ms) as usize * SR as usize / 1000;
+    let at = onset(&rest);
+    assert!(
+        at.abs_diff(lead) <= (SR / 500) as usize,
+        "第 2 句在 {at}，应在 {lead}"
+    );
+}
+
+#[test]
+fn remapped_start_reports_new_timeline_position() {
+    let f = create();
+    let ch = narrated(&f)[0].id;
+    ready_chapter(&f, ch, &[2]);
+    let ids = segment_ids(&f, ch);
+    let s = ChapterStream::open(f.project.clone(), ch, 0).expect("打开");
+    pull(&s, 500);
+    let p = aw_project::Project::open(&f.path).unwrap();
+    p.bump_nonce(ids[1]).unwrap();
+    make_ready(&f.path, ids[1], 3);
+    make_ready(&f.path, ids[2], 0);
+    let full = f.project.chapter_timeline(ch).unwrap();
+    let b = s.next_block(500).unwrap();
+    assert_eq!(b.state, BlockState::Audio);
+    assert_eq!(b.start_ms, full.entries[1].end_ms, "起点按新时间线换算");
+}

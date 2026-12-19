@@ -5,8 +5,12 @@
 //!
 //! 每次恢复只读新就绪的句子（外加一条聚合 SQL 核对已读部分有没有变），句子分析按句子 id
 //! 记在本流里（未命中再查全局缓存），重做计划不读旧句子的音频。
+//!
+//! 已经播过的句子（在上一份计划里）变成未就绪（重新生成、改文字、失败）时不阻塞播放：
+//! 沿用上一份计划里它的缓存文件（内容寻址，旧文件还在）；旧文件也没了就从计划里去掉。
+//! 它重新就绪后换成新音频，播放位置由流按句子重新对齐。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -55,7 +59,10 @@ impl StreamSource {
             waiting: None,
             analyses: HashMap::new(),
         };
-        source.refresh(project)?;
+        let (_, rows) = project
+            .lock()?
+            .assembly_segments_until(chapter_id, 0, &mut |s| kept(s) && unready(s))?;
+        source.absorb(rows);
         Ok(source)
     }
 
@@ -63,9 +70,10 @@ impl StreamSource {
         self.waiting
     }
 
-    /// 从上次停下的地方往后读。已读部分变了（重新生成、改文字、增删句子）时从头重读。
+    /// 从上次停下的地方往后读。已读部分变了（重新生成、改文字、增删句子）时重读整章，
+    /// `played`（上一份计划，里面的句子都已播过）里的句子不会让播放去等它。
     /// 返回可用前缀有没有变化。
-    pub fn refresh(&mut self, project: &Project) -> Result<bool, AudioError> {
+    pub fn refresh(&mut self, project: &Project, played: &Planned) -> Result<bool, AudioError> {
         let guard = project.lock()?;
         let (digest, rows) =
             guard.assembly_segments_until(self.chapter_id, self.next_idx, &mut |s| {
@@ -76,13 +84,55 @@ impl StreamSource {
             self.absorb(rows);
             return Ok((self.segments.len(), self.waiting) != before);
         }
-        let (_, rows) =
-            guard.assembly_segments_until(self.chapter_id, 0, &mut |s| kept(s) && unready(s))?;
+        let (_, rows) = guard.assembly_segments_until(self.chapter_id, 0, &mut |_| false)?;
+        drop(guard);
+        self.rebuild(rows, played);
+        Ok(true)
+    }
+
+    /// 从头重建前缀。已播区（到最后一句还在的已播句为止）里的未就绪句沿用旧文件或去掉。
+    fn rebuild(&mut self, rows: Vec<AssemblySegment>, played: &Planned) {
+        let frozen: HashMap<i64, &std::path::Path> = played
+            .segments
+            .iter()
+            .filter_map(|s| s.source.as_ref().map(|src| (s.id, src.path.as_path())))
+            .collect();
+        let played_ids: HashSet<i64> = played.segments.iter().map(|s| s.id).collect();
+        let last_played = rows.iter().rposition(|s| played_ids.contains(&s.id));
         self.segments.clear();
         self.next_idx = 0;
         self.digest = AssemblyDigest::default();
-        self.absorb(rows);
-        Ok(true)
+        self.waiting = None;
+        for (i, s) in rows.into_iter().enumerate() {
+            if !(kept(&s) && unready(&s)) {
+                self.take(s);
+                continue;
+            }
+            if last_played.is_none_or(|l| i > l) {
+                self.waiting = Some(s.id);
+                self.next_idx = s.idx;
+                return;
+            }
+            let substitute = frozen
+                .get(&s.id)
+                .filter(|p| p.is_file())
+                .map(|p| AssemblySegment {
+                    audio_path: Some(p.to_path_buf()),
+                    ..s.clone()
+                });
+            self.digest = self.digest.with(&s);
+            self.next_idx = s.idx + 1;
+            self.segments.extend(substitute);
+        }
+    }
+
+    /// 收下一句已就绪（或不需要音频）的句子。
+    fn take(&mut self, s: AssemblySegment) {
+        self.digest = self.digest.with(&s);
+        self.next_idx = s.idx + 1;
+        if kept(&s) {
+            self.segments.push(s);
+        }
     }
 
     /// 接上新读到的句子：最后一句若是未就绪的有声句，就停在它那里。
@@ -94,11 +144,7 @@ impl StreamSource {
                 self.next_idx = s.idx;
                 return;
             }
-            self.digest = self.digest.with(&s);
-            self.next_idx = s.idx + 1;
-            if kept(&s) {
-                self.segments.push(s);
-            }
+            self.take(s);
         }
     }
 

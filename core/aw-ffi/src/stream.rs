@@ -10,6 +10,9 @@
 //! 章增益：打开时整章已就绪，用整章精确测量（与导出逐位一致）；否则用增量响度计估计
 //! “已就绪部分”的积分响度，前缀每延长一次只喂新增的样本，恢复开销与新增句数成正比
 //! （句级分析有全局缓存，重做计划不读旧句子）。中途补齐后继续沿用增量估计，不再整章重测。
+//!
+//! 已经播过的句子重新生成、改文字或失败时不阻塞播放（见 `stream_source`）；计划变了以后
+//! 播放位置按“句子 + 句内偏移”换算到新计划（见 `stream_map`），落在句中时 10 ms 淡入。
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -18,6 +21,7 @@ use aw_dsp::{ChapterMeter, MasteredStream, WavSource};
 use crate::assemble::Planned;
 use crate::audio_errors::AudioError;
 use crate::project::Project;
+use crate::stream_map::remap;
 use crate::stream_source::StreamSource;
 
 /// `next_block` 的默认最大块长（毫秒）。
@@ -97,15 +101,20 @@ impl State {
         })
     }
 
-    /// 换成新计划（位置不变）。
+    /// 换成新计划：播放位置和已测响度的位置都按句子换算到新计划（句中起播会淡入）。
     fn replan(&mut self, planned: Arc<Planned>) -> Result<(), AudioError> {
+        let position = remap(&self.planned, &planned, self.position);
         let mut meter = match self.meter.take() {
-            Some(m) => Some(m),
+            Some(mut m) => {
+                m.set_fed(remap(&self.planned, &planned, m.fed()).min(planned.limit));
+                Some(m)
+            }
             None => Some(ChapterMeter::new(planned.sample_rate())?),
         };
-        self.stream = master(&planned, self.position, &mut meter)?;
+        self.stream = master(&planned, position, &mut meter)?;
         self.meter = meter;
         self.planned = planned;
+        self.position = position;
         Ok(())
     }
 
@@ -148,7 +157,7 @@ impl ChapterStream {
     /// 到了当前前缀的末尾：从上次停下的地方往后读项目。前缀变了就换新流（只补喂新增部分的
     /// 响度）；还是没就绪返回那一句。
     fn refresh(&self, state: &mut State) -> Result<Option<i64>, AudioError> {
-        if state.source.refresh(&self.project)? {
+        if state.source.refresh(&self.project, &state.planned)? {
             let planned = state.source.planned()?;
             if !Arc::ptr_eq(&planned, &state.planned) && !state.same_plan(&planned) {
                 state.replan(planned)?;
@@ -187,12 +196,15 @@ impl ChapterStream {
         } else {
             max_ms
         };
-        let start = state.position;
         if state.position >= state.planned.limit {
             if state.planned.complete {
+                let start = state.position;
                 return Ok(state.block(Vec::new(), start, BlockState::End));
             }
-            if let Some(segment_id) = self.refresh(&mut state)? {
+            // 刷新可能按句子重新对齐播放位置，块的起点用对齐后的位置
+            let refreshed = self.refresh(&mut state)?;
+            let start = state.position;
+            if let Some(segment_id) = refreshed {
                 return Ok(state.block(
                     Vec::new(),
                     start,
@@ -203,6 +215,7 @@ impl ChapterStream {
                 return Ok(state.block(Vec::new(), start, BlockState::End));
             }
         }
+        let start = state.position;
         let max = (u64::from(state.planned.sample_rate()) * u64::from(max_ms) / 1000).max(1);
         let want = max.min(state.planned.limit - state.position);
         let pcm = state.stream.next_block(want as usize)?.unwrap_or_default();
