@@ -8,6 +8,7 @@ use crate::DspError;
 use crate::held::Held;
 use crate::loudness::{db_to_linear, loudness_err, meter};
 use crate::plan::{ChapterPlan, PlanItem, Segment, load_segment};
+use crate::preset::ChapterLevels;
 use crate::source::SegmentSource;
 use crate::trim::ms_to_samples;
 
@@ -204,7 +205,26 @@ pub fn measure_chapter_cancellable<S: SegmentSource>(
     segments: &[Segment<S>],
     stop: &dyn Fn() -> bool,
 ) -> Result<f64, DspError> {
+    Ok(measure_chapter_levels_cancellable(plan, segments, stop)?.lufs)
+}
+
+/// 第一遍：一次流式走完整章，同时测积分响度和 RMS（所有响度预设通用）。
+pub fn measure_chapter_levels<S: SegmentSource>(
+    plan: &ChapterPlan,
+    segments: &[Segment<S>],
+) -> Result<ChapterLevels, DspError> {
+    measure_chapter_levels_cancellable(plan, segments, &|| false)
+}
+
+/// 同 [`measure_chapter_levels`]，可取消。
+pub fn measure_chapter_levels_cancellable<S: SegmentSource>(
+    plan: &ChapterPlan,
+    segments: &[Segment<S>],
+    stop: &dyn Fn() -> bool,
+) -> Result<ChapterLevels, DspError> {
     let mut m = meter(plan.sample_rate)?;
+    let mut sum_sq = 0f64;
+    let mut count = 0u64;
     let mut stream = PreMasterStream::new(plan, segments);
     loop {
         if stop() {
@@ -214,8 +234,21 @@ pub fn measure_chapter_cancellable<S: SegmentSource>(
             break;
         };
         m.add_frames_f32(&block).map_err(loudness_err)?;
+        sum_sq += block
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>();
+        count += block.len() as u64;
     }
-    m.loudness_global().map_err(loudness_err)
+    let rms_db = if count == 0 || sum_sq == 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        10.0 * (sum_sq / count as f64).log10()
+    };
+    Ok(ChapterLevels {
+        lufs: m.loudness_global().map_err(loudness_err)?,
+        rms_db,
+    })
 }
 
 /// 增量整章响度计：按章内样本位置往后喂，已经喂过的部分不再读。

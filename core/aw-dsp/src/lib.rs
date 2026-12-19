@@ -9,12 +9,15 @@ mod held;
 mod limiter;
 mod loudness;
 mod master;
+mod out_meter;
 mod pause;
 mod plan;
+mod preset;
 mod render;
 mod resample;
 mod source;
 mod trim;
+mod truepeak;
 
 pub use limiter::{LIMITER_CEILING_DBFS, LIMITER_LOOKAHEAD_MS, Limiter};
 pub use loudness::{
@@ -24,19 +27,27 @@ pub use loudness::{
 pub use master::{
     CHAPTER_GAIN_LIMIT_DB, CHAPTER_TARGET_LUFS, MasteredStream, chapter_gain_db, master_chapter,
 };
+pub use out_meter::{NOISE_WINDOW_MS, OutputMeter, OutputStats};
 pub use pause::{PauseRules, SegmentKind};
 pub use plan::{
     Analyzer, AudioPlan, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS, PlanItem, Segment,
     SegmentAnalysis, TimelineEntry, analyze_segment, chapter_rate, plan_chapter, plan_chapter_with,
 };
+pub use preset::{
+    ACX_NOISE_FLOOR_MAX_DB, ACX_PEAK_DBFS, ACX_RMS_MAX_DB, ACX_RMS_MIN_DB, ACX_TARGET_RMS_DB,
+    ChapterLevels, LevelMeasure, LoudnessPreset, MasterSpec, PODCAST_TARGET_LUFS,
+    PODCAST_TRUE_PEAK_DBTP,
+};
 pub use render::{
     ChapterMeter, FADE_MS, PreMasterStream, measure_chapter, measure_chapter_cancellable,
+    measure_chapter_levels, measure_chapter_levels_cancellable,
 };
 pub use resample::resample_linear;
 pub use source::{
     MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource, read_all,
 };
 pub use trim::{TRIM_MARGIN_MS, TRIM_THRESHOLD_DBFS, TRIM_WINDOW_MS, trim_range};
+pub use truepeak::TruePeakEstimator;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DspError {
