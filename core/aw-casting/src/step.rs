@@ -80,6 +80,11 @@ pub async fn cast_batch(
         ROSTER_MAX_TOKENS,
     );
     let mut found = ask(engine, lang, req, parse_roster).await?;
+    // 第 1 步给出“未知”“旁白”这类保留名时丢弃：否则 enum 里出现重复值、应用时会建第二个旁白
+    found.retain(|f| !crate::prompt::is_reserved_name(&f.name));
+    for f in &mut found {
+        f.aliases.retain(|a| !crate::prompt::is_reserved_name(a));
+    }
     for f in &mut found {
         f.first_seen_segment = first_dialogue;
     }
@@ -117,37 +122,9 @@ pub async fn cast_batch(
         })
         .collect();
     Ok(BatchOutcome {
-        lines: retelling_follows_teller(batch, lines),
+        lines: crate::retelling::retelling_follows_teller(batch, hints, lines),
         found,
     })
-}
-
-/// 整句以“‘开头的是某人在复述往事（引号里套引号）：说话人沿用本批前一句非复述台词的说话人
-/// （Ruling：模型常把它判给被复述的人；按标注约定应归正在讲的人）。本批开头就是复述句时不动。
-fn retelling_follows_teller(
-    batch: &Batch,
-    mut lines: Vec<Option<LineCast>>,
-) -> Vec<Option<LineCast>> {
-    let mut teller: Option<Option<String>> = None;
-    for (l, cast) in batch.lines.iter().zip(lines.iter_mut()) {
-        let Some(cast) = cast else { continue };
-        if is_retelling(&l.text) {
-            if let Some(t) = &teller {
-                cast.speaker = t.clone();
-            }
-        } else {
-            teller = Some(cast.speaker.clone());
-        }
-    }
-    lines
-}
-
-fn is_retelling(text: &str) -> bool {
-    let mut it = text.trim_start().chars();
-    matches!(
-        (it.next(), it.next()),
-        (Some('“' | '"' | '「'), Some('‘' | '\'' | '『'))
-    )
 }
 
 /// 第 2 步可选的角色：本批第 1 步给出的（换成角色表里的规范名）在前，其余已知角色在后。
@@ -198,7 +175,13 @@ async fn ask<T>(
                 Ok(v) => return Ok(v),
                 Err(e) => last = e,
             },
-            Err(LlmError::InvalidOutput(e)) => last = e,
+            Err(LlmError::InvalidOutput(e)) => {
+                // 被截断时同样的上限重试基本还会截断：加倍
+                if e == aw_cloud::TRUNCATED_MESSAGE {
+                    req.max_tokens = req.max_tokens.saturating_mul(2);
+                }
+                last = e;
+            }
             Err(e) => return Err(StepError::Llm(e)),
         }
         req.user = match lang {

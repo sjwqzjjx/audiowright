@@ -47,6 +47,8 @@ pub struct DraftCharacter {
     pub age: AgeGroup,
     pub description: String,
     pub first_seen_segment: Option<i64>,
+    /// LLM 给出的“互为别名”：建议把这个角色并进这些角色（名字）。
+    pub merge_into: Vec<String>,
 }
 
 pub(crate) fn aliases_to_json(aliases: &[String]) -> String {
@@ -171,8 +173,8 @@ impl Project {
             }
             let mut ch = tx.prepare_cached(
                 "INSERT OR REPLACE INTO casting_draft_character \
-                 (name, aliases_json, gender, age, description, first_seen_segment) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (name, aliases_json, gender, age, description, first_seen_segment, \
+                 merge_into_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for c in characters {
                 ch.execute(params![
@@ -181,7 +183,8 @@ impl Project {
                     c.gender.as_str(),
                     c.age.as_str(),
                     c.description,
-                    c.first_seen_segment
+                    c.first_seen_segment,
+                    aliases_to_json(&c.merge_into)
                 ])?;
             }
         }
@@ -235,8 +238,8 @@ impl Project {
 
     pub fn casting_draft_characters(&self) -> Result<Vec<DraftCharacter>, ProjectError> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, aliases_json, gender, age, description, first_seen_segment \
-             FROM casting_draft_character ORDER BY COALESCE(first_seen_segment, 0), name",
+            "SELECT name, aliases_json, gender, age, description, first_seen_segment, \
+             merge_into_json FROM casting_draft_character ORDER BY COALESCE(first_seen_segment, 0), name",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -246,10 +249,11 @@ impl Project {
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, Option<i64>>(5)?,
+                r.get::<_, String>(6)?,
             ))
         })?;
         rows.map(|row| {
-            let (name, aliases, gender, age, description, first_seen_segment) = row?;
+            let (name, aliases, gender, age, description, first_seen_segment, merge_into) = row?;
             Ok(DraftCharacter {
                 name,
                 aliases: aliases_from_json(&aliases),
@@ -257,6 +261,7 @@ impl Project {
                 age: AgeGroup::parse(&age)?,
                 description,
                 first_seen_segment,
+                merge_into: aliases_from_json(&merge_into),
             })
         })
         .collect()

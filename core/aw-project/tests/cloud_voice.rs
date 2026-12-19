@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 表结构 v6：单句换声音、云端花费；渲染候选带上声音解析与情绪需要的字段。
+//! 表结构 v7：单句换声音、云端花费；渲染候选带上声音解析与情绪需要的字段。
 
 mod common;
 
@@ -45,31 +45,117 @@ fn ready(p: &Project, id: i64, profile: &str) {
     assert!(p.mark_ready(id, rev, &info).unwrap());
 }
 
-#[test]
-fn migrate_v5_to_v6() {
-    let dir = tempfile::tempdir().unwrap();
-    let (path, _) = common::create(dir.path(), common::SAMPLE);
-    {
-        let conn = Connection::open(path.join("project.sqlite")).unwrap();
+/// 旧版本已有的数据：句子（含 v5 的情绪、强度、锁定）、角色、草稿角色。
+type Snapshot = (
+    Vec<(i64, String, i64, String, Option<String>, Option<f64>, i64)>,
+    Vec<(i64, String, Option<String>)>,
+    Vec<(String, String)>,
+);
+
+fn snapshot(conn: &Connection, with_merge: bool) -> Snapshot {
+    let segs = conn
+        .prepare(
+            "SELECT id, text_raw, rev, status, emotion, intensity, speaker_locked
+             FROM segment ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let chars = conn
+        .prepare("SELECT id, name, voice_id FROM character ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let merge = if with_merge {
+        "merge_into_json"
+    } else {
+        "'[]'"
+    };
+    let drafts = conn
+        .prepare(&format!(
+            "SELECT name, {merge} FROM casting_draft_character ORDER BY name"
+        ))
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    (segs, chars, drafts)
+}
+
+/// 新建项目，写入一些 v5/v6 就有的数据，再退回到 `version` 的样子。
+fn downgrade(path: &std::path::Path, version: u32) -> Snapshot {
+    let conn = Connection::open(path.join("project.sqlite")).unwrap();
+    conn.execute_batch(
+        "UPDATE segment SET emotion = 'angry', intensity = 0.9, speaker_locked = 1
+           WHERE id = (SELECT MIN(id) FROM segment);
+         UPDATE character SET voice_id = 'qwen3:ryan';
+         INSERT INTO casting_draft_character (name, gender, age, merge_into_json)
+           VALUES ('张三', 'male', 'adult', '[\"三哥\"]');
+         ALTER TABLE segment DROP COLUMN voice_override;
+         ALTER TABLE book DROP COLUMN cloud_spent_micro;
+         ALTER TABLE book DROP COLUMN cloud_limit_micro;",
+    )
+    .unwrap();
+    if version < 6 {
         conn.execute_batch(
-            "ALTER TABLE segment DROP COLUMN voice_override;
-             ALTER TABLE book DROP COLUMN cloud_spent_micro;
-             ALTER TABLE book DROP COLUMN cloud_limit_micro;
-             UPDATE schema_version SET version = 5;",
+            "UPDATE casting_draft_character SET merge_into_json = '[]';
+             ALTER TABLE casting_draft_character DROP COLUMN merge_into_json;",
         )
         .unwrap();
     }
-    drop(Project::open(&path).unwrap());
-    let conn = Connection::open(path.join("project.sqlite")).unwrap();
-    let v: u32 = conn
-        .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
+    conn.execute("UPDATE schema_version SET version = ?1", [version])
         .unwrap();
-    assert_eq!(SCHEMA_VERSION, 6);
-    assert_eq!(v, 6);
-    assert!(columns(&conn, "segment").contains(&"voice_override".to_string()));
-    let book = columns(&conn, "book");
-    assert!(book.contains(&"cloud_spent_micro".to_string()));
-    assert!(book.contains(&"cloud_limit_micro".to_string()));
+    snapshot(&conn, version >= 6)
+}
+
+#[test]
+fn migrate_v5_and_v6_to_v7_keep_data() {
+    assert_eq!(SCHEMA_VERSION, 7);
+    for from in [5, 6] {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = common::create(dir.path(), common::SAMPLE);
+        let before = downgrade(&path, from);
+        assert!(!before.0.is_empty() && !before.2.is_empty());
+        drop(Project::open(&path).unwrap());
+        let conn = Connection::open(path.join("project.sqlite")).unwrap();
+        let v: u32 = conn
+            .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 7, "从 v{from} 升级");
+        assert_eq!(snapshot(&conn, true), before, "从 v{from} 升级不丢数据");
+        assert!(columns(&conn, "segment").contains(&"voice_override".to_string()));
+        let (spent, limit): (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT cloud_spent_micro, cloud_limit_micro FROM book",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((spent, limit), (0, None));
+        let overrides: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM segment WHERE voice_override IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(overrides, 0);
+    }
 }
 
 #[test]

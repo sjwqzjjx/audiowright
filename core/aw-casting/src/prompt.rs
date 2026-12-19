@@ -16,6 +16,15 @@ pub fn unknown_speaker(lang: Lang) -> &'static str {
     }
 }
 
+/// 不能当角色名的保留名（规范化后比较）：“未知”说话人和旁白。
+const RESERVED_NAMES: &[&str] = &["未知", "unknown", "旁白", "narrator", "叙述者"];
+
+/// LLM 给出的角色名是否是保留名（这种角色丢弃，不进角色表）。
+pub fn is_reserved_name(name: &str) -> bool {
+    let n = crate::normalize_name(name);
+    RESERVED_NAMES.iter().any(|r| crate::normalize_name(r) == n)
+}
+
 struct Texts {
     roster_system: &'static str,
     lines_system: &'static str,
@@ -34,8 +43,8 @@ struct Texts {
 const ZH: Texts = Texts {
     roster_system: "你是有声书的选角助手。阅读下面的小说片段，列出【本批】里开口说话的角色（已知角色也要列出）。\n\
 要求：\n\
-1. name 用书中最常用来称呼这个角色的人名（不要自己补全书里没用过的姓或名），人名优先；不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
-2. 第一人称叙述者“我”说话时，如果文中或你熟悉的原著能看出“我”的名字，就用名字。\n\
+1. name 照抄文中出现过的人名写法，人名优先；文中有全名就用全名；文中只用“姓+称谓”称呼他（如“史密斯先生”）时保留称谓，不要截短，也不要自己补全书里没用过的姓或名。不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
+2. 每个开口的人都要列出，包括文中没提名字的人：文中没有名字、但你认得出原著时，用原著里的名字（第一人称叙述者“我”也一样）；否则用简短的称呼（如“老道士”）。\n\
 3. aliases 列出文中对这个角色的其他称呼（昵称、头衔、亲属称谓、外文名等）。\n\
 4. 只被提到、没有开口的人不要列。\n\
 5. gender 取 male / female / unknown；age 取 child / young / adult / elder / unknown；description 用一句话（20 字以内）说明身份。",
@@ -65,8 +74,8 @@ const ZH: Texts = Texts {
 const EN: Texts = Texts {
     roster_system: "You are the casting assistant for an audiobook. Read the novel excerpt and list every character who SPEAKS in the [Batch] section (include known characters who speak).\n\
 Rules:\n\
-1. name: the name the book most often uses for this character (e.g. \"Jo\", not \"Jo March\"; do not add surnames or first names the text does not use); prefer proper names. Never use pronouns or descriptions (he, she, I, the man, his wife) as name. Known characters must keep the name from the known-character list.\n\
-2. If a first-person narrator (\"I\") speaks and the text or the original work you recognize reveals the narrator's name, use that name.\n\
+1. name: copy a proper name exactly as the text writes it, keeping any title the text uses with it (\"Mr. Wilson\", \"Monsieur Defarge\", \"Mrs. Heathcliff\"); if the text uses both a short and a fuller form, use the fuller one; never add surnames, first names or titles the text does not use (\"Jo\", not \"Jo March\"). Never use pronouns or descriptions (he, she, I, the man, his wife) as name. Known characters must keep the name from the known-character list.\n\
+2. Every speaker must be listed, even one the excerpt never names. If the text gives no name but you recognize the original work, use the character's name from that work (this includes a first-person narrator \"I\"); otherwise use a short description such as \"the convict\".\n\
 3. aliases: other ways the text refers to this character (nicknames, titles, relations).\n\
 4. Do not list people who are only mentioned and never speak.\n\
 5. gender: male / female / unknown; age: child / young / adult / elder / unknown; description: one short phrase about who they are.",

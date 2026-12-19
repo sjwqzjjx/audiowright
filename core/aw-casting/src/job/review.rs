@@ -50,19 +50,27 @@ pub(crate) fn project_roster(project: &Project) -> Result<Roster, ProjectError> 
             existing_id: Some(c.id),
             first_seen_segment: None,
         });
-    let drafts = project
-        .casting_draft_characters()?
-        .into_iter()
-        .map(|d| RosterEntry {
-            name: d.name,
-            aliases: d.aliases,
-            gender: d.gender,
-            age: d.age,
-            description: d.description,
-            existing_id: None,
-            first_seen_segment: d.first_seen_segment,
-        });
-    Ok(Roster::new(existing.chain(drafts).collect()))
+    let draft_rows = project.casting_draft_characters()?;
+    let mutual: Vec<(String, String)> = draft_rows
+        .iter()
+        .flat_map(|d| {
+            d.merge_into
+                .iter()
+                .map(|into| (d.name.clone(), into.clone()))
+        })
+        .collect();
+    let drafts = draft_rows.into_iter().map(|d| RosterEntry {
+        name: d.name,
+        aliases: d.aliases,
+        gender: d.gender,
+        age: d.age,
+        description: d.description,
+        existing_id: None,
+        first_seen_segment: d.first_seen_segment,
+    });
+    let mut roster = Roster::new(existing.chain(drafts).collect());
+    roster.restore_mutual(mutual);
+    Ok(roster)
 }
 
 pub fn review(project: &Project) -> Result<CastingReview, ProjectError> {

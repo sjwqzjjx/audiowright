@@ -230,4 +230,77 @@ async fn retelling_inherits_outer_speaker() {
         .map(|c| c.as_ref().unwrap().speaker.clone())
         .collect();
     assert_eq!(speakers, vec![Some("Wilson".into()); 3]);
+    let conf: Vec<f32> = out
+        .lines
+        .iter()
+        .map(|c| c.as_ref().unwrap().confidence)
+        .collect();
+    assert!(conf[1] < 0.8, "后处理改判的句子降置信度：{conf:?}");
+    assert!(conf[2] >= 0.8, "没改判的不降：{conf:?}");
+}
+
+async fn speakers_of(lines: &[Line], names: &[&str], said: &[&str]) -> Vec<Option<String>> {
+    let b = make_batches(1, lines, 40, 10).remove(0);
+    let hints = rule_hints(lines, Lang::En);
+    let llm = FakeLlm::scripted(vec![Ok(roster_json(names)), Ok(lines_json(said))]);
+    let mut roster = Roster::new(vec![]);
+    cast_batch(&llm, Lang::En, &b, &hints, &mut roster)
+        .await
+        .unwrap()
+        .lines
+        .into_iter()
+        .flatten()
+        .map(|c| c.speaker)
+        .collect()
+}
+
+#[tokio::test]
+async fn apostrophe_contraction_is_not_retelling() {
+    let lines = vec![
+        l('D', 1, "\"Where are you going?\"", 1),
+        l('D', 2, "\"'Tis none of your business,\"", 2),
+        l('D', 3, "\"'Ere, you! Come back!\"", 3),
+    ];
+    let got = speakers_of(&lines, &["Pip", "Joe"], &["Pip", "Joe", "Pip"]).await;
+    assert_eq!(
+        got,
+        vec![Some("Pip".into()), Some("Joe".into()), Some("Pip".into())]
+    );
+}
+
+#[tokio::test]
+async fn retelling_does_not_override_explicit_tag() {
+    let lines = vec![
+        l('D', 1, "“Listen to me.”", 1),
+        l('D', 2, "“‘Run!’ they told me,”", 2),
+        l('N', 2, "said Joe.", 3),
+    ];
+    let hints = rule_hints(&lines, Lang::En);
+    assert!(
+        hints[1].as_ref().and_then(|h| h.candidate.as_deref()) == Some("Joe"),
+        "前提：规则从标签认出 Joe：{hints:?}"
+    );
+    let got = speakers_of(&lines, &["Pip", "Joe"], &["Pip", "Joe"]).await;
+    assert_eq!(got, vec![Some("Pip".into()), Some("Joe".into())]);
+}
+
+#[tokio::test]
+async fn truncated_output_retries_with_more_tokens() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒"])),
+        Err(LlmError::InvalidOutput(aw_cloud::TRUNCATED_MESSAGE.into())),
+        Ok(lines_json(&["萧寒", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    let reqs = llm.requests();
+    assert_eq!(
+        reqs[2].max_tokens,
+        reqs[1].max_tokens * 2,
+        "截断后加大上限重试"
+    );
 }

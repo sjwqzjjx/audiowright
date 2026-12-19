@@ -10,7 +10,7 @@ mod runtime;
 mod volc;
 
 pub use llm::{LlmEngine, LlmError, LlmJsonRequest, SecretStore, StaticSecrets};
-pub use openai::{JsonMode, OpenAiCompatEngine, OpenAiConfig, extract_json};
+pub use openai::{JsonMode, OpenAiCompatEngine, OpenAiConfig, TRUNCATED_MESSAGE, extract_json};
 pub use volc::{
     VOLC_MAX_TEXT_BYTES, VOLC_SAMPLE_RATE, VolcAudio, VolcConfig, VolcError, VolcRequest, VolcTts,
     volc_emotion, volc_emotion_scale,

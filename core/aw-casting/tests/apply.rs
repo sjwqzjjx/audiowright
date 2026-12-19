@@ -19,10 +19,22 @@ use common::{FakeLlm, events, wait_terminal};
 /// 8 句台词按“林舟、苏晴、小林、苏晴”循环判定；“小林”是林舟的别名却单独成角，
 /// “路人”第 1 步列了但从不说话。
 fn cast(dir: &std::path::Path) -> std::path::PathBuf {
+    cast_with(
+        dir,
+        &["林舟", "苏晴", "小林", "路人"],
+        &["林舟", "苏晴", "小林", "苏晴"],
+    )
+}
+
+fn cast_with(
+    dir: &std::path::Path,
+    roster: &'static [&'static str],
+    said: &'static [&'static str],
+) -> std::path::PathBuf {
     let path = common::make_book(dir, 1, 8);
-    let llm = FakeLlm::scripted(vec![]).with_fallback(Box::new(|req: &LlmJsonRequest| {
+    let llm = FakeLlm::scripted(vec![]).with_fallback(Box::new(move |req: &LlmJsonRequest| {
         if req.schema_json.contains("\"characters\"") {
-            return Ok(common::roster_json(&["林舟", "苏晴", "小林", "路人"]));
+            return Ok(common::roster_json(roster));
         }
         let n = req
             .schema_json
@@ -31,12 +43,7 @@ fn cast(dir: &std::path::Path) -> std::path::PathBuf {
             .and_then(|s| s.split(',').next())
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let names: Vec<&str> = ["林舟", "苏晴", "小林", "苏晴"]
-            .iter()
-            .copied()
-            .cycle()
-            .take(n)
-            .collect();
+        let names: Vec<&str> = said.iter().copied().cycle().take(n).collect();
         Ok(common::lines_json(&names))
     }));
     let (listener, rx) = events();
@@ -155,4 +162,51 @@ fn rule_pattern_helpers() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn cyclic_merges_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cast(dir.path());
+    let p = Project::open(&path).unwrap();
+    let decision = ReviewDecision {
+        rejected_characters: vec![],
+        accepted_merges: vec![
+            ("小林".into(), "林舟".into()),
+            ("林舟".into(), "小林".into()),
+        ],
+    };
+    let err = apply_review(&p, &decision, &ctx()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CastingError::Project(aw_project::ProjectError::Invalid(_))
+        ),
+        "{err:?}"
+    );
+    assert!(p.casting_job().unwrap().is_some(), "没有应用，任务还在");
+}
+
+#[test]
+fn reserved_names_from_llm_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cast_with(dir.path(), &["林舟", "旁白", "未知"], &["林舟", "未知"]);
+    let p = Project::open(&path).unwrap();
+    let review = aw_casting::review(&p).unwrap();
+    assert!(
+        review
+            .characters
+            .iter()
+            .all(|c| c.name != "旁白" && c.name != "未知"),
+        "{:?}",
+        review.characters
+    );
+    apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
+    let narrators = p
+        .characters()
+        .unwrap()
+        .iter()
+        .filter(|c| c.name == "旁白")
+        .count();
+    assert_eq!(narrators, 1, "不建第二个旁白");
 }

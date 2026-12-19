@@ -107,13 +107,16 @@ pub fn request_body(
     serde_json::to_string(&body).map_err(|e| LlmError::Other(e.to_string()))
 }
 
+/// `finish_reason = length` 时 InvalidOutput 的文案（调用方据此加大 max_tokens 重试）。
+pub const TRUNCATED_MESSAGE: &str = "输出超过长度上限被截断";
+
 /// 从 chat/completions 响应里取第一条回答的文字，再抽出 JSON。
 pub fn parse_response(text: &str) -> Result<String, LlmError> {
     let v: serde_json::Value = serde_json::from_str(text)
         .map_err(|_| LlmError::Other("服务返回的不是 JSON 响应".into()))?;
     let choice = &v["choices"][0];
     if choice["finish_reason"] == "length" {
-        return Err(LlmError::InvalidOutput("输出超过长度上限被截断".into()));
+        return Err(LlmError::InvalidOutput(TRUNCATED_MESSAGE.into()));
     }
     let content = choice["message"]["content"]
         .as_str()

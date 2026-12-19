@@ -118,17 +118,22 @@ fn report_mismatches(f: &Fixture, pred: &[Option<String>]) {
     for g in f.gold.segments.iter().filter(|g| g.kind == "dialogue") {
         let Some(gold) = &g.speaker else { continue };
         let p = pred.get(g.index).cloned().flatten();
-        // 只留这一行的预测，按名字变体口径评分
+        // 只留这一行的预测，按严格口径评分；参考口径认的标 ~
         let mut only = vec![None; f.lines.len()];
         only[g.index] = p.clone();
-        let ok = score_with(f, &only, Scoring::Variant).0 == 1;
-        if !ok {
-            let text: String = f.lines[g.index].text.chars().take(40).collect();
-            println!(
-                "    ✗ {}[{}] gold={gold} pred={:?}  {text}",
-                f.id, g.index, p
-            );
+        if score(f, &only).0 == 1 {
+            continue;
         }
+        let mark = if score_with(f, &only, Scoring::Variant).0 == 1 {
+            "~"
+        } else {
+            "✗"
+        };
+        let text: String = f.lines[g.index].text.chars().take(40).collect();
+        println!(
+            "    {mark} {}[{}] gold={gold} pred={:?}  {text}",
+            f.id, g.index, p
+        );
     }
 }
 
@@ -181,7 +186,9 @@ async fn main() {
         (e, _) => e,
     };
     let started = Instant::now();
-    let (mut hits, mut total, mut failed, mut vhits) = (0u32, 0u32, 0u32, 0u32);
+    // 按语言（fixture id 前缀）累计：(严格命中, 参考命中, 台词数)
+    let mut tally: std::collections::BTreeMap<String, (u32, u32, u32)> = Default::default();
+    let mut failed = 0u32;
     for run in 0..args.runs {
         let results: Vec<(usize, Prediction)> = futures::stream::iter(fixtures.iter().enumerate())
             .map(|(i, f)| {
@@ -205,29 +212,47 @@ async fn main() {
                 Ok(pred) => {
                     let (h, t) = score(f, &pred);
                     let (vh, _) = score_with(f, &pred, Scoring::Variant);
-                    hits += h;
-                    vhits += vh;
-                    total += t;
-                    println!("run{run} {}  全等 {h}/{t}  变体 {vh}/{t}", f.id);
+                    let e = tally.entry(lang_of(&f.id)).or_default();
+                    *e = (e.0 + h, e.1 + vh, e.2 + t);
+                    println!("run{run} {}  严格 {h}/{t}  参考 {vh}/{t}", f.id);
                     if args.verbose {
                         report_mismatches(f, &pred);
                     }
                 }
                 Err(e) => {
                     let (_, t) = score(f, &[]);
-                    total += t;
+                    tally.entry(lang_of(&f.id)).or_default().2 += t;
                     failed += 1;
                     println!("run{run} {}  失败：{e}", f.id);
                 }
             }
         }
     }
-    let pct = |h: u32| 100.0 * f64::from(h) / f64::from(total.max(1));
+    let pct = |h: u32, t: u32| 100.0 * f64::from(h) / f64::from(t.max(1));
+    let all = tally
+        .values()
+        .fold((0, 0, 0), |a, v| (a.0 + v.0, a.1 + v.1, a.2 + v.2));
+    for (lang, (h, v, t)) in &tally {
+        println!(
+            "  {lang}：严格 {h}/{t} = {:.1}%，参考 {v}/{t} = {:.1}%",
+            pct(*h, *t),
+            pct(*v, *t)
+        );
+    }
     println!(
-        "总计 engine={} 台词说话人准确率：全等 {hits}/{total} = {:.1}%，名字变体 {vhits}/{total} = {:.1}%（失败段 {failed}，用时 {:.0} s）",
+        "总计 engine={} 台词说话人准确率：严格（正式，别名严格匹配）{}/{} = {:.1}%，参考（名字变体）{}/{} = {:.1}%（失败段 {failed}，用时 {:.0} s）",
         args.engine,
-        pct(hits),
-        pct(vhits),
+        all.0,
+        all.2,
+        pct(all.0, all.2),
+        all.1,
+        all.2,
+        pct(all.1, all.2),
         started.elapsed().as_secs_f64()
     );
+}
+
+/// fixture id 的语言前缀（`zh-01` → `zh`）。
+fn lang_of(id: &str) -> String {
+    id.split('-').next().unwrap_or(id).to_string()
 }

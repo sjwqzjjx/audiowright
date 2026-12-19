@@ -112,8 +112,10 @@ impl CastingRunner {
         if !matches!(job.state, CastingState::Running | CastingState::Paused) {
             return Err(CastingError::NothingToResume);
         }
-        let scope: CastingScope =
-            serde_json::from_str(&job.scope_json).unwrap_or(CastingScope::Book);
+        // 记录坏了不能静默扩大成整本书（可能多花很多 LLM 费用）
+        let scope: CastingScope = serde_json::from_str(&job.scope_json).map_err(|_| {
+            ProjectError::Invalid("选角任务的范围记录损坏，请放弃这个任务后重新开始".into())
+        })?;
         project.update_casting_job(CastingState::Running, None, None)?;
         Self::spawn(Worker::new(project, lock, scope, engine, listener, config))
     }
@@ -137,11 +139,13 @@ impl CastingRunner {
     }
 
     /// 暂停：丢弃在飞请求，任务记为已暂停。
+    /// 任务线程已经结束（已推送过 Paused / ReadyForReview / Cancelled）时什么都不做、也不再推送事件。
     pub fn pause(&self) {
         let _ = self.tx.send(Command::Pause);
     }
 
     /// 取消：丢弃在飞请求，清空草稿和任务。
+    /// 任务线程已经结束时什么都不做、不推送事件：要清掉已暂停或待审核的任务请用 `discard_casting`。
     pub fn cancel(&self) {
         let _ = self.tx.send(Command::Cancel);
     }

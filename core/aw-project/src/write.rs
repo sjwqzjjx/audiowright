@@ -17,7 +17,7 @@ const QUOTES: &[char] = &['“', '”', '「', '」', '『', '』', '‘', '’'
 
 impl Project {
     /// 改一句的原文并重新规范化。重新分出多句时把这一句替换成多句、重新编号本章（一个事务）；
-    /// 新句继承原句的段落序号和说话人。返回新句子。
+    /// 新句继承原句的段落序号、说话人、说话人锁定、情绪与强度。返回新句子。
     pub fn update_segment_text(
         &self,
         id: i64,
@@ -30,11 +30,7 @@ impl Project {
             ));
         }
         let old = self.segment(id)?;
-        let character: Option<i64> = self.conn.query_row(
-            "SELECT character_id FROM segment WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
+        let character = old.character_id;
         let new = self.resegment(&old, text)?;
         let n = u32::try_from(new.len()).unwrap_or(u32::MAX);
         let tx = self.conn.unchecked_transaction()?;
@@ -62,6 +58,20 @@ impl Project {
         tx.execute(
             "UPDATE segment SET rev = ?1 WHERE chapter_id = ?2 AND idx >= ?3 AND idx < ?4",
             params![next_rev, old.chapter_id, old.idx, old.idx + n],
+        )?;
+        // 人工锁定、情绪与选角置信度随文字一起继承（否则锁定的说话人之后会被选角覆盖）
+        tx.execute(
+            "UPDATE segment SET speaker_locked = ?1, emotion = ?2, intensity = ?3, confidence = ?4 \
+             WHERE chapter_id = ?5 AND idx >= ?6 AND idx < ?7 AND kind IN ('Narration', 'Dialogue')",
+            params![
+                old.speaker_locked,
+                old.emotion.map(|e| e.as_str()),
+                old.intensity.map(f64::from),
+                f64::from(old.confidence),
+                old.chapter_id,
+                old.idx,
+                old.idx + n
+            ],
         )?;
         if old.kind == SegmentKind::Heading {
             tx.execute(

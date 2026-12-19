@@ -183,12 +183,13 @@ impl CastingRunner {
         Ok(Arc::new(Self { inner }))
     }
 
-    /// 暂停：丢弃在飞请求，推送 `Paused`。
+    /// 暂停：丢弃在飞请求，推送 `Paused`。任务已结束（已收到终态事件）时什么都不做、不推送。
     pub fn pause(&self) {
         self.inner.pause();
     }
 
-    /// 取消：丢弃在飞请求，清空草稿，推送 `Cancelled`。
+    /// 取消：丢弃在飞请求，清空草稿，推送 `Cancelled`。任务已结束时什么都不做、不推送：
+    /// 要清掉已暂停或待审核的任务请用 `Project.discard_casting`。
     pub fn cancel(&self) {
         self.inner.cancel();
     }

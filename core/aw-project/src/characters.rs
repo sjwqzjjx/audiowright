@@ -4,7 +4,7 @@
 //! 角色：列表、加角色、设声音；改说话人与批量改；改情绪（设计 §3.6）。
 //! 改了说话人 / 情绪 / 声音的句子置 Stale、rev + 1；批量改跳过 `speaker_locked`，改完的句子也锁定。
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::casting_store::{aliases_from_json, aliases_to_json};
 use crate::{AgeGroup, Gender, Project, ProjectError};
@@ -190,7 +190,8 @@ impl Project {
         Ok(count(changed))
     }
 
-    /// 改一句的情绪与强度（0–1）。情绪或强度档位变了才置过时。不锁定说话人。
+    /// 改一句台词的情绪与强度（0–1）。情绪或强度档位变了才置过时。不锁定说话人。
+    /// 旁白、标题等非台词句报 Invalid（设计：旁白固定中性）。
     pub fn set_segment_emotion(
         &self,
         id: i64,
@@ -200,11 +201,22 @@ impl Project {
         if !(0.0..=1.0).contains(&intensity) {
             return Err(ProjectError::Invalid("情绪强度要在 0 到 1 之间".into()));
         }
-        let (old_e, old_i): (Option<String>, Option<f64>) = self.conn.query_row(
-            "SELECT emotion, intensity FROM segment WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let row: Option<(String, Option<String>, Option<f64>)> = self
+            .conn
+            .query_row(
+                "SELECT kind, emotion, intensity FROM segment WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((kind, old_e, old_i)) = row else {
+            return Err(ProjectError::Invalid("找不到这一句".into()));
+        };
+        if kind != crate::SegmentKind::Dialogue.as_str() {
+            return Err(ProjectError::Invalid(
+                "只有台词可以设置情绪，旁白固定为中性".into(),
+            ));
+        }
         let same = old_e.as_deref() == Some(emotion.as_str())
             && old_i.is_some_and(|v| {
                 crate::intensity_tier(v as f32) == crate::intensity_tier(intensity)

@@ -216,7 +216,8 @@ fn stale_running_reads_as_paused() {
     let dir = tempfile::tempdir().unwrap();
     let path = make_book(dir.path(), 1, 3);
     let p = Project::open(&path).unwrap();
-    p.create_casting_job("fake", "{}").unwrap();
+    let scope = serde_json::to_string(&CastingScope::Book).unwrap();
+    p.create_casting_job("fake", &scope).unwrap();
     // 没有任务线程持锁：读成已暂停，可以续跑
     assert_eq!(job_status(&p).unwrap().unwrap().state, CastingState::Paused);
     let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["林舟", "苏晴"])));
@@ -350,4 +351,74 @@ fn lock_is_released_before_terminal_event() {
     let project = Project::open(&path).unwrap();
     aw_casting::discard_casting(&project).expect("收到待审核事件就能放弃");
     drop(runner);
+}
+
+#[test]
+fn mutual_alias_suggestion_survives_persistence() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 1, 8); // 2 批
+    let rosters = AtomicUsize::new(0);
+    let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(Box::new(
+        move |req: &aw_cloud::LlmJsonRequest| {
+            if req.schema_json.contains("\"characters\"") {
+                // 第 2 批：LLM 说林舟又叫苏晴 → 两个已有条目都命中，进合并建议
+                return Ok(if rosters.fetch_add(1, Ordering::SeqCst) == 0 {
+                    common::roster_json(&["林舟", "苏晴"])
+                } else {
+                    r#"{"characters":[{"name":"林舟","aliases":["苏晴"],"gender":"male","age":"adult","description":""}]}"#.to_string()
+                });
+            }
+            let n: usize = req
+                .schema_json
+                .split("\"minItems\":")
+                .nth(1)
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            Ok(common::lines_json(&vec!["林舟"; n]))
+        },
+    )));
+    let (listener, rx) = events();
+    let _r = CastingRunner::start(&path, CastingScope::Book, llm, "fake", listener, SMALL).unwrap();
+    let Some(CastingEvent::ReadyForReview {
+        merge_suggestions, ..
+    }) = wait_terminal(&rx).last().cloned()
+    else {
+        panic!("没有跑到待审核");
+    };
+    let p = Project::open(&path).unwrap();
+    let r = aw_casting::review(&p).unwrap();
+    let pair = ("苏晴".to_string(), "林舟".to_string());
+    assert!(
+        r.merge_suggestions.contains(&pair),
+        "{:?}",
+        r.merge_suggestions
+    );
+    assert_eq!(
+        merge_suggestions as usize,
+        r.merge_suggestions.len(),
+        "事件计数与审核一致"
+    );
+}
+
+#[test]
+fn corrupt_scope_is_not_widened_to_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 1, 3);
+    let p = Project::open(&path).unwrap();
+    p.create_casting_job("fake", "{}").unwrap();
+    let llm = Arc::new(FakeLlm::scripted(vec![]));
+    let (listener, _rx) = events();
+    let Err(err) = CastingRunner::resume(&path, llm.clone(), listener, SMALL) else {
+        panic!("范围损坏时应报错");
+    };
+    assert!(
+        matches!(
+            err,
+            CastingError::Project(aw_project::ProjectError::Invalid(_))
+        ),
+        "{err:?}"
+    );
+    assert!(llm.requests().is_empty(), "不能静默扩大成整本书去跑");
 }
