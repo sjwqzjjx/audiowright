@@ -334,7 +334,7 @@ impl Project {
             lang,
             narrator_voice: narrator.as_deref(),
             local_only: options.local_only,
-            catalog: aw_casting::builtin_voices(),
+            catalog: aw_casting::voice_catalog(),
         };
         let decision = aw_casting::ReviewDecision {
             rejected_characters: decision.rejected_characters,

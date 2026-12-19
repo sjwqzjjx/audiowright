@@ -162,3 +162,64 @@ fn more_mains_than_voices_fall_back() {
     u.dedup();
     assert_eq!(u.len(), first4.len(), "前几个主要角色互不相同");
 }
+
+#[test]
+fn catalog_merges_volc_voices() {
+    use aw_casting::{catalog_for, voice_catalog, volc_supports_emotion, volc_voices};
+    let volc = volc_voices();
+    assert!(volc.len() >= 6);
+    assert!(
+        volc.iter()
+            .all(|v| v.id.starts_with("volc:") && v.engine == VoiceEngineKind::Volc)
+    );
+    for lang in ["zh", "en"] {
+        for g in [Gender::Male, Gender::Female] {
+            assert!(
+                volc.iter()
+                    .any(|v| v.languages.first() == Some(&lang) && v.gender == g),
+                "缺 {lang} {g:?} 的火山音色"
+            );
+        }
+    }
+    let all = voice_catalog();
+    assert_eq!(all.len(), builtin_voices().len() + volc.len());
+    let mut ids: Vec<_> = all.iter().map(|v| v.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all.len(), "声音 id 不能重复");
+    assert_eq!(catalog_for(false).len(), all.len());
+    let local = catalog_for(true);
+    assert_eq!(local.len(), builtin_voices().len());
+    assert!(local.iter().all(|v| v.engine == VoiceEngineKind::Local));
+    assert!(volc_supports_emotion("volc:BV700_streaming"));
+    assert!(!volc_supports_emotion("volc:BV001_streaming"));
+    assert!(!volc_supports_emotion("qwen3:vivian"));
+    assert!(!volc_supports_emotion("volc:nope"));
+}
+
+#[test]
+fn local_only_never_assigns_volc_even_when_voices_run_out() {
+    let chars: Vec<_> = (1..=12)
+        .map(|i| {
+            c(
+                i,
+                Gender::Male,
+                AgeGroup::Adult,
+                if i <= 8 { 50 } else { 1 },
+            )
+        })
+        .chain((13..=16).map(|i| c(i, Gender::Unknown, AgeGroup::Unknown, 1)))
+        .collect();
+    let mut cx = ctx(Lang::Zh, Some("qwen3:vivian"));
+    cx.catalog = aw_casting::voice_catalog();
+    cx.local_only = true;
+    let out = assign_voices(&chars, &cx);
+    assert_eq!(out.len(), chars.len());
+    assert!(out.iter().all(|(_, v)| v.starts_with("qwen3:")), "{out:?}");
+    cx.local_only = false;
+    let out = assign_voices(&chars, &cx);
+    assert!(
+        out.iter().any(|(_, v)| v.starts_with("volc:")),
+        "关掉只用本机时可以分到火山音色"
+    );
+}

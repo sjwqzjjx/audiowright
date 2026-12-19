@@ -35,7 +35,7 @@ pub use casting::{
 };
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
-    voice_catalog,
+    voice_catalog, voice_catalog_for,
 };
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
