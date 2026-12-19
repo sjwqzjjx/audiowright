@@ -6,7 +6,7 @@
 mod cache;
 mod key;
 
-pub use cache::{AudioCache, GcStats};
+pub use cache::{AudioCache, CacheUsage, GcStats};
 pub use key::{
     KEY_VERSION, VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed,
 };

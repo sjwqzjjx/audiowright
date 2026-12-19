@@ -26,8 +26,57 @@ struct StorageSettings: View {
                 .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(p.accent)
             }
         }
-        SettingsSection(title: "缓存", note: "已合成的句子按内容存放在各项目文件夹的 cache 里，改了哪句只重合成哪句。") {
-            Text("缓存跟着项目走：删除项目文件夹即可释放空间。").font(.system(size: 12.5)).foregroundStyle(p.text2)
+        SettingsSection(title: "缓存", note: "已合成的句子按内容存放在各项目文件夹的 cache 里，改了哪句只重合成哪句。"
+                        + "换模型档位、换声音、换一版、改字之后，旧的录音不再被用到，可以在这里清理。") {
+            CacheCleanupView(cleanup: model.cacheCleanup)
         }
+    }
+}
+
+/// 当前项目的缓存占用、可回收大小和“清理缓存”（确认后后台清理）。
+private struct CacheCleanupView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.palette) private var p
+    let cleanup: CacheCleanup
+
+    var body: some View {
+        if let store = model.project {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Text("《\(store.summary.title)》").font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                    if cleanup.isBusy { ProgressView().controlSize(.small) }
+                    Text(CacheCleanup.summary(cleanup.phase)).font(.system(size: 12.5).monospacedDigit())
+                        .foregroundStyle(failed ? p.red : p.text2).lineLimit(2)
+                    Spacer(minLength: 8)
+                    Button("重新统计") { Task { await cleanup.measure(store: store) } }
+                        .buttonStyle(GhostButtonStyle(height: 28)).disabled(cleanup.isBusy)
+                    Button("清理缓存…") { cleanup.askConfirm() }
+                        .buttonStyle(GhostButtonStyle(height: 28)).disabled(!canClean)
+                }
+                if cleanup.confirming, case .measured(let u) = cleanup.phase {
+                    HStack(spacing: 10) {
+                        Text("将删除 \(u.reclaimableFiles) 个不再使用的缓存文件，释放 \(CacheCleanup.bytes(u.reclaimableBytes))。"
+                             + "已合成的句子不受影响，删除后不能恢复。")
+                            .font(.system(size: 12.5)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("取消") { cleanup.cancelConfirm() }.buttonStyle(GhostButtonStyle(height: 28))
+                        Button("确认清理") { Task { await cleanup.clean(store: store, renderer: model.renderer) } }
+                            .buttonStyle(PrimaryButtonStyle(height: 28))
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(p.amber.opacity(0.1)))
+                }
+            }
+            .task(id: store.url) { if cleanup.phase == .idle { await cleanup.measure(store: store) } }
+        } else {
+            Text("打开一个项目后，可以在这里查看并清理它的缓存。").font(.system(size: 12.5)).foregroundStyle(p.text2)
+        }
+    }
+
+    private var failed: Bool { if case .failed = cleanup.phase { true } else { false } }
+
+    private var canClean: Bool {
+        guard case .measured(let u) = cleanup.phase else { return false }
+        return u.reclaimableBytes > 0 && !cleanup.confirming
     }
 }

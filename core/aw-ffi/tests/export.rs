@@ -708,3 +708,20 @@ async fn already_cancelled_token_stops_before_anything() {
     .await;
     assert!(matches!(r, Err(ExportError::Cancelled { .. })), "{r:?}");
 }
+
+/// 跨段 I-4：项目的缓存占用（界面“清理缓存”用），不需要渲染器在跑。
+#[test]
+fn project_cache_usage_counts_orphans() {
+    let f = create();
+    ready_all(&f);
+    let before = f.project.cache_usage().unwrap();
+    assert!(before.total_bytes > 0);
+    assert_eq!(before.reclaimable_bytes, 0);
+    let orphan = aw_project::cache_file(&f.path, &"ef".repeat(32));
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    std::fs::write(&orphan, vec![0u8; 1000]).unwrap();
+    let after = f.project.cache_usage().unwrap();
+    assert_eq!(after.reclaimable_bytes, 1000);
+    assert_eq!(after.reclaimable_files, 1);
+    assert_eq!(after.total_bytes, before.total_bytes + 1000);
+}

@@ -56,6 +56,8 @@ extension AppModel {
         project = nil
         currentRecentID = nil
         showQueue = false
+        // 只清掉显示的统计；关闭项目时不自动清理缓存
+        cacheCleanup.reset()
     }
 
     /// 切到某章：读第一页，告诉渲染器当前章（只聚焦，不入队）。

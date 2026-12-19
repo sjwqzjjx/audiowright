@@ -187,6 +187,12 @@ final class RenderController {
         await blocking { try $0.regenerate(segmentId: segmentID) }
     }
 
+    /// 删掉不被任何句子引用的缓存文件，在渲染线程上做（不会和正在写的文件冲突）。
+    func gcCache() async throws -> CacheGcStats {
+        guard let r = renderer else { throw RendererError.Stopped(message: "渲染器没有在运行") }
+        return try await Task.detached { try r.gcCache() }.value
+    }
+
     /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
     func hintPlayback(_ segmentID: Int64) {
         renderer?.hintPlayback(segmentId: segmentID)

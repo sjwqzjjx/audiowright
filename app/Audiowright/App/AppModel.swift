@@ -42,6 +42,8 @@ final class AppModel {
     var importStore: ImportStore?
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?
+    /// 设置 → 存放位置 → 清理缓存（针对当前打开的项目）。
+    @ObservationIgnored let cacheCleanup = CacheCleanup()
     var currentRecentID: UUID?
     var isOpening = false
     /// 窗口顶部的中文提示横幅（打开失败、渲染出错等），不弹系统 alert。

@@ -20,6 +20,23 @@ pub struct GcStats {
     pub removed_bytes: u64,
 }
 
+/// 缓存占用：全部文件，和其中不被任何句子引用、可以清理掉的部分（含写了一半的临时文件）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CacheUsage {
+    pub total_files: u32,
+    pub total_bytes: u64,
+    pub reclaimable_files: u32,
+    pub reclaimable_bytes: u64,
+}
+
+/// 缓存目录里的一个文件。
+struct Entry {
+    path: PathBuf,
+    len: u64,
+    /// 被句子引用的正式文件；否则可以删。
+    keep: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct AudioCache {
     project_dir: PathBuf,
@@ -80,11 +97,43 @@ impl AudioCache {
 
     /// 删掉不被任何句子引用的缓存文件和所有临时文件。
     pub fn gc(&self, referenced: &HashSet<String>) -> io::Result<GcStats> {
-        let root = self.project_dir.join(AUDIO_CACHE_DIR);
         let mut stats = GcStats::default();
+        self.walk(referenced, &mut |e| {
+            if !e.keep {
+                std::fs::remove_file(&e.path)?;
+                stats.removed_files += 1;
+                stats.removed_bytes += e.len;
+            }
+            Ok(())
+        })?;
+        Ok(stats)
+    }
+
+    /// 只统计不删除：当前占用和 `gc` 能回收的大小。
+    pub fn usage(&self, referenced: &HashSet<String>) -> io::Result<CacheUsage> {
+        let mut u = CacheUsage::default();
+        self.walk(referenced, &mut |e| {
+            u.total_files += 1;
+            u.total_bytes += e.len;
+            if !e.keep {
+                u.reclaimable_files += 1;
+                u.reclaimable_bytes += e.len;
+            }
+            Ok(())
+        })?;
+        Ok(u)
+    }
+
+    /// 逐个访问缓存目录里的普通文件。没有缓存目录时什么也不做。
+    fn walk(
+        &self,
+        referenced: &HashSet<String>,
+        visit: &mut dyn FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let root = self.project_dir.join(AUDIO_CACHE_DIR);
         let dirs = match std::fs::read_dir(&root) {
             Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(stats),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
         for dir in dirs {
@@ -94,21 +143,22 @@ impl AudioCache {
             }
             for entry in std::fs::read_dir(dir.path())? {
                 let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let keep = !name.contains(TMP_MARK)
                     && name
                         .strip_suffix(".wav")
                         .is_some_and(|k| referenced.contains(k));
-                if keep || !entry.file_type()?.is_file() {
-                    continue;
-                }
-                let len = entry.metadata()?.len();
-                std::fs::remove_file(entry.path())?;
-                stats.removed_files += 1;
-                stats.removed_bytes += len;
+                visit(Entry {
+                    path: entry.path(),
+                    len: entry.metadata()?.len(),
+                    keep,
+                })?;
             }
         }
-        Ok(stats)
+        Ok(())
     }
 }
 

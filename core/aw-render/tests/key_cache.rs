@@ -139,3 +139,39 @@ fn gc_removes_unreferenced_and_temp_files() {
         0
     );
 }
+
+/// 跨段 I-4：清理前先算占用与可回收大小（不删任何文件），清理后可回收归零。
+#[test]
+fn usage_reports_total_and_reclaimable_without_deleting() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = AudioCache::new(dir.path());
+    let keep = "ab".repeat(32);
+    let drop = "cd".repeat(32);
+    cache.write(&keep, 24_000, &pcm(&[0.1; 2400])).unwrap();
+    cache.write(&drop, 24_000, &pcm(&[0.1; 4800])).unwrap();
+    let tmp = cache
+        .path(&keep)
+        .with_file_name(format!("{keep}.wav.tmp-1-1"));
+    std::fs::write(&tmp, b"half").unwrap();
+    let keep_len = std::fs::metadata(cache.path(&keep)).unwrap().len();
+    let drop_len = std::fs::metadata(cache.path(&drop)).unwrap().len();
+    let referenced: HashSet<String> = [keep.clone()].into_iter().collect();
+
+    let u = cache.usage(&referenced).unwrap();
+    assert_eq!(u.total_files, 3);
+    assert_eq!(u.total_bytes, keep_len + drop_len + 4);
+    assert_eq!(u.reclaimable_files, 2);
+    assert_eq!(u.reclaimable_bytes, drop_len + 4);
+    assert!(cache.path(&drop).exists(), "算占用不能删文件");
+
+    let stats = cache.gc(&referenced).unwrap();
+    assert_eq!(stats.removed_bytes, u.reclaimable_bytes);
+    let after = cache.usage(&referenced).unwrap();
+    assert_eq!((after.total_bytes, after.reclaimable_bytes), (keep_len, 0));
+    // 没有缓存目录时全是 0
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        AudioCache::new(empty.path()).usage(&referenced).unwrap(),
+        aw_render::CacheUsage::default()
+    );
+}

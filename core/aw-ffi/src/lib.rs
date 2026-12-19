@@ -5,6 +5,7 @@
 
 mod assemble;
 mod audio_errors;
+mod cache;
 mod engine;
 mod errors;
 mod events;
@@ -21,6 +22,7 @@ mod stream_source;
 
 pub use assemble::{ChapterTimeline, TimelineEntry};
 pub use audio_errors::AudioError;
+pub use cache::CacheUsage;
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};

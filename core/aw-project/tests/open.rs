@@ -171,5 +171,8 @@ fn read_only_connection_reads_and_checks_chapters() {
     let first = chapters[0].id;
     assert!(ro.has_chapter(first).expect("查章"));
     assert!(!ro.has_chapter(9_999).expect("查章"));
-    assert!(ro.set_default_voice_id(Some("x")).is_err(), "只读连接不该能写");
+    assert!(
+        ro.set_default_voice_id(Some("x")).is_err(),
+        "只读连接不该能写"
+    );
 }
