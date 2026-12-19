@@ -27,11 +27,19 @@ impl Scheduler {
         if !current {
             return Ok(());
         }
+        self.starved = false;
         self.in_flight.remove(&job.id);
         self.release(job.cost);
-        if matches!(outcome, Ok(Ok(_))) {
-            self.charge(job.cost)?;
+        let charged = matches!(outcome, Ok(Ok(_))).then_some(job.cost);
+        let result = self.apply(job, outcome);
+        // 先写缓存、改状态，再记账：记账失败不会让句子卡在“合成中”、音频也不会丢
+        if let Some(cost) = charged {
+            self.charge(cost);
         }
+        result
+    }
+
+    fn apply(&mut self, job: Job, outcome: Outcome) -> Result<(), ProjectError> {
         match outcome {
             // 中止的请求在取消时已经处理过；走到这里说明是丢失的竞态，按待合成处理
             Err(_aborted) => self.project.mark_pending(job.id, job.rev).map(drop),

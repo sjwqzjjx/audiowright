@@ -161,6 +161,9 @@ impl aw_render::RenderListener for ListenerAdapter {
                 limit_micro_yuan: limit_micro,
                 message,
             },
+            E::CloudVoiceBlocked { segments, message } => {
+                CoreEvent::CloudVoiceBlocked { segments, message }
+            }
             E::Idle => CoreEvent::Idle,
         };
         self.0.on_event(event);
@@ -183,6 +186,9 @@ impl Renderer {
     ///
     /// 监听器在渲染线程上被持有到线程退出：监听器若强引用 Renderer 会形成循环，
     /// 请弱引用，或显式调用 `shutdown()` 停止。
+    ///
+    /// 书的默认声音只在启动时读一次：改了书默认声音之后要重启渲染器，否则过时的句子会按旧声音重做。
+    /// （单句换声音、角色声音每句都重新解析，不用重启。）
     #[uniffi::constructor]
     pub fn start(
         project: Arc<Project>,

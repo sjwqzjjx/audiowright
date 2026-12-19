@@ -11,6 +11,8 @@ use crate::scheduler::{Hint, Scheduler};
 
 impl Scheduler {
     pub fn handle(&mut self, cmd: Command) {
+        // 命令可能带来新的活（排队、换一版、提示、继续）：下一轮重新扫描
+        self.starved = false;
         match cmd {
             Command::Enqueue(target, reply) => {
                 let r = self.enqueue(target).map_err(RenderError::from);

@@ -100,6 +100,12 @@ pub(crate) struct Scheduler {
     pub reserved_micro: u64,
     /// 因花费上限暂停，已通知过。
     pub spend_halted: bool,
+    /// 已花但还没写进库的云端费用（记账写库失败时留着，下次补写）。
+    pub unbilled_micro: u64,
+    /// 因云端声音被设置拦下而暂停，已通知过。
+    pub cloud_block_halted: bool,
+    /// 上一轮取句因引擎满落空：引擎腾出空位（有句子做完）或来了命令之前不再扫描。
+    pub starved: bool,
 }
 
 impl Scheduler {
@@ -139,6 +145,9 @@ impl Scheduler {
             last_progress: None,
             reserved_micro: 0,
             spend_halted: false,
+            unbilled_micro: 0,
+            cloud_block_halted: false,
+            starved: false,
         })
     }
 
@@ -207,10 +216,18 @@ impl Scheduler {
         self.busy(kind) < self.engines.limit(kind)
     }
 
+    /// 可以取句：没暂停、上一轮没因引擎满落空、某个可用的引擎有空位（用不了的云端上限为 0）。
     fn can_take(&self) -> bool {
         !self.paused
             && !self.engine_down
+            && !self.starved
             && (self.has_room(EngineKind::Local) || self.has_room(EngineKind::Volc))
+    }
+
+    /// 有引擎满了（取句落空可能只是因为它满了）。
+    fn some_engine_full(&self) -> bool {
+        !self.has_room(EngineKind::Local)
+            || (self.engines.cloud_usable() && !self.has_room(EngineKind::Volc))
     }
 
     /// 这一句用的声音与引擎。
@@ -234,7 +251,11 @@ impl Scheduler {
             if budget == 0 {
                 return Ok(true);
             }
-            let Some(c) = self.pick()? else { break };
+            let Some(c) = self.pick()? else {
+                // 只是引擎满了才落空：等句子做完或来命令再扫，免得每个事件都把排队章扫一遍
+                self.starved = self.some_engine_full();
+                break;
+            };
             self.idle_sent = false;
             if !self.begin(c)? {
                 budget -= 1;
@@ -250,11 +271,13 @@ impl Scheduler {
     }
 
     /// 待合成、不在飞、所属引擎有空位（停顿句、空白句不占引擎）。
+    /// 云端声音被设置拦下的句子也算：交给 `begin` 去暂停并说明原因。
     fn renderable(&self, c: &RenderCandidate) -> bool {
         self.unready(c)
-            && (c.kind == SegmentKind::Pause
-                || c.text_spoken.trim().is_empty()
-                || self.has_room(self.route(c).1))
+            && (c.kind == SegmentKind::Pause || c.text_spoken.trim().is_empty() || {
+                let kind = self.route(c).1;
+                self.engines.blocked(kind) || self.has_room(kind)
+            })
     }
 
     fn first_renderable(&self, list: Vec<RenderCandidate>) -> Option<RenderCandidate> {
@@ -263,12 +286,18 @@ impl Scheduler {
 
     /// 选下一句：换一版 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
     fn pick(&mut self) -> Result<Option<RenderCandidate>, ProjectError> {
-        while let Some((id, _)) = self.regen.pop_front() {
-            // 换一版之后句子被删掉了：跳过
-            if let Some(c) = self.project.find_candidate(id)?
-                && self.renderable(&c)
-            {
-                return Ok(Some(c));
+        // 换一版：能做的取出；已删除、已不待合成的丢掉；只是引擎满了的留在队列里
+        let mut i = 0;
+        while let Some(&(id, _)) = self.regen.get(i) {
+            match self.project.find_candidate(id)? {
+                Some(c) if self.renderable(&c) => {
+                    self.regen.remove(i);
+                    return Ok(Some(c));
+                }
+                Some(c) if self.unready(&c) => i += 1,
+                _ => {
+                    self.regen.remove(i);
+                }
             }
         }
         if let Some(list) = self.hint_window()?
@@ -336,18 +365,9 @@ impl Scheduler {
                 .map(|()| false);
         };
         let (voice, kind) = self.route(&c);
-        let engine = match (
-            self.engines.engine(kind),
-            self.engines.cloud_blocked(&voice),
-        ) {
-            (Some(e), _) if kind == EngineKind::Local => Arc::clone(e),
-            (Some(e), None) => Arc::clone(e),
-            (_, blocked) => {
-                let message = blocked.unwrap_or_default();
-                return self
-                    .give_up(c.id, c.chapter_id, c.rev, &message)
-                    .map(|()| false);
-            }
+        let engine = match self.engines.engine(kind) {
+            Some(e) if !self.engines.blocked(kind) => Arc::clone(e),
+            _ => return self.cloud_voice_blocked().map(|()| false),
         };
         let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
         let req = self.request(&c, voice, language, seed);
@@ -383,9 +403,13 @@ impl Scheduler {
                 cloud_cost_micro(billable_chars(&c.text_spoken), self.engines.price)
             }
         };
-        if kind == EngineKind::Volc && self.over_limit(cost) {
-            self.spend_limit_hit();
-            return Ok(false);
+        if kind == EngineKind::Volc {
+            // 每次都从库里读上限和已花（界面可能刚改过上限或清零）
+            self.refresh_spend()?;
+            if self.over_limit(cost) {
+                self.spend_limit_hit();
+                return Ok(false);
+            }
         }
         if !self.project.mark_rendering(c.id, c.rev)? {
             // 选中之后被另一条连接改过或删掉：下一轮重新选

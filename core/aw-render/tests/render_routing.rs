@@ -2,7 +2,7 @@
 // Copyright 2026 The Audiowright Authors
 
 //! 多引擎路由（设计 §4）：按声音前缀分给本机 / 火山引擎，各自并发上限；情绪指令只给台词；
-//! 只用本机、没配云端时云端句直接失败并给中文原因；取消对云端句同样生效。
+//! 只用本机、没配云端时整体暂停一次并给中文原因；取消对云端句同样生效。
 
 mod common;
 
@@ -247,8 +247,25 @@ fn failed_messages(rec: &Recorder) -> Vec<String> {
         .collect()
 }
 
+fn blocked_events(rec: &Recorder) -> Vec<(u32, String)> {
+    rec.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            RenderEvent::CloudVoiceBlocked { segments, message } => Some((segments, message)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wait_blocked(rec: &Recorder) {
+    rec.wait("云端声音被拦下", |e| {
+        e.iter()
+            .any(|e| matches!(e, RenderEvent::CloudVoiceBlocked { .. }))
+    });
+}
+
 #[test]
-fn cloud_voice_without_engine_fails_with_reason() {
+fn cloud_voice_without_engine_pauses_once_with_reason() {
     let dir = tempfile::tempdir().unwrap();
     let path = common::make_project(dir.path(), 1, 4);
     let ch = common::chapter_ids(&path)[0];
@@ -257,20 +274,38 @@ fn cloud_voice_without_engine_fails_with_reason() {
     let rec = Arc::new(Recorder::default());
     let r = start_routed(&path, setup(&local, None), &rec);
     r.enqueue_chapter(ch).unwrap();
-    rec.wait_idle_after(1);
-    common::shutdown(r);
-    let msgs = failed_messages(&rec);
-    assert_eq!(msgs.len(), cloud_texts.len());
-    assert!(msgs.iter().all(|m| m.contains("火山引擎")), "{msgs:?}");
-    assert_eq!(
-        rec.count(|e| matches!(e, RenderEvent::EngineUnavailable { .. })),
-        0
+    wait_blocked(&rec);
+    std::thread::sleep(Duration::from_millis(100));
+    let blocked = blocked_events(&rec);
+    assert_eq!(blocked.len(), 1, "只暂停、通知一次：{blocked:?}");
+    let (n, msg) = &blocked[0];
+    assert_eq!(*n as usize, cloud_texts.len());
+    assert!(
+        msg.contains("未配置火山引擎") && msg.contains(&n.to_string()) && msg.contains("暂停"),
+        "{msg}"
     );
+    assert!(failed_messages(&rec).is_empty(), "不逐句标失败");
     assert!(local.texts().iter().all(|t| !cloud_texts.contains(t)));
+    let segs = common::segments(&path, ch);
+    assert!(
+        segs.iter()
+            .filter(|s| cloud_texts.contains(&s.text_spoken))
+            .all(|s| matches!(s.status, SegmentStatus::Pending | SegmentStatus::Stale)),
+        "云端句留在待合成"
+    );
+    // 换成本机声音后继续，整章做完
+    let p = Project::open(&path).unwrap();
+    for s in &segs {
+        p.set_segment_voice_override(s.id, None).unwrap();
+    }
+    r.resume();
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    assert!(common::all_ready(&path, ch));
 }
 
 #[test]
-fn local_only_blocks_cloud_engine() {
+fn local_only_pauses_once_instead_of_failing() {
     let dir = tempfile::tempdir().unwrap();
     let path = common::make_project(dir.path(), 1, 4);
     let ch = common::chapter_ids(&path)[0];
@@ -284,12 +319,56 @@ fn local_only_blocks_cloud_engine() {
     };
     let r = start_routed(&path, s, &rec);
     r.enqueue_chapter(ch).unwrap();
-    rec.wait_idle_after(1);
+    wait_blocked(&rec);
+    std::thread::sleep(Duration::from_millis(100));
     common::shutdown(r);
     assert_eq!(cloud.calls(), 0);
-    let msgs = failed_messages(&rec);
-    assert!(!msgs.is_empty());
-    assert!(msgs.iter().all(|m| m.contains("只用本机")), "{msgs:?}");
+    assert!(failed_messages(&rec).is_empty());
+    let blocked = blocked_events(&rec);
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].1.contains("只用本机"), "{}", blocked[0].1);
+}
+
+/// 云端通道占满、本机空闲时点“换一版”云端句：留在队列里，云端空出来后照样重做。
+#[test]
+fn regen_while_cloud_busy_is_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 2, 3);
+    let ch = common::chapter_ids(&path);
+    let p = Project::open(&path).unwrap();
+    for c in &ch {
+        for s in p.segments(*c, 0, 100).unwrap() {
+            p.set_segment_voice_override(s.id, Some(VOLC)).unwrap();
+        }
+    }
+    let local = Arc::new(FakeEngine::new(1));
+    let cloud = Arc::new(FakeEngine::new(1));
+    let rec = Arc::new(Recorder::default());
+    let s = Setup {
+        cloud_lanes: 1,
+        ..setup(&local, Some(&cloud))
+    };
+    let r = start_routed(&path, s, &rec);
+    r.enqueue_chapter(ch[0]).unwrap();
+    rec.wait_chapter(ch[0]);
+    let seg = common::segments(&path, ch[0])[1].id;
+    let held = common::segments(&path, ch[1])[0].clone();
+    cloud.hold(&held.text_spoken);
+    rec.clear();
+    r.enqueue_chapter(ch[1]).unwrap();
+    rec.wait("开始卡住句", |e| {
+        e.iter().any(|x| {
+            matches!(x, RenderEvent::SegmentStarted { segment_id, .. } if *segment_id == held.id)
+        })
+    });
+    r.regenerate(seg).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    cloud.release();
+    rec.wait_chapter(ch[1]);
+    std::thread::sleep(Duration::from_millis(300));
+    common::shutdown(r);
+    let st = common::segments(&path, ch[0])[1].status;
+    assert_eq!(st, SegmentStatus::Ready, "换一版的云端句被丢下：{st:?}");
 }
 
 #[test]

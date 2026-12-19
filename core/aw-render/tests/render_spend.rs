@@ -156,6 +156,93 @@ fn limit_pauses_rendering_until_raised() {
     assert_eq!(p.cloud_spend().unwrap().spent_micro, total);
 }
 
+/// 记账写库失败：句子照样就绪、音频留在缓存，渲染暂停；恢复后补记，花费一分不少。
+#[test]
+fn charge_failure_keeps_audio_and_bills_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 3);
+    let ch = common::chapter_ids(&path)[0];
+    let chars = all_cloud(&path, ch);
+    let total: u64 = chars.iter().sum();
+    let db = rusqlite::Connection::open(path.join("project.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_spend BEFORE UPDATE OF cloud_spent_micro ON book
+         BEGIN SELECT RAISE(ABORT, 'spend write refused'); END;",
+    )
+    .unwrap();
+    let local = Arc::new(FakeEngine::new(1));
+    let cloud = Arc::new(FakeEngine::new(1));
+    let rec = Arc::new(Recorder::default());
+    let opts = CloudOptions {
+        engine: Some(cloud.clone() as Arc<dyn Synth>),
+        concurrency: 1,
+        local_only: false,
+        price_micro_per_10k_chars: PRICE,
+    };
+    let r = Renderer::start_with_cloud(&path, local.clone(), opts, rec.clone(), common::config(1))
+        .unwrap();
+    r.enqueue_chapter(ch).unwrap();
+    rec.wait("记账失败暂停", |e| {
+        e.iter()
+            .any(|e| matches!(e, RenderEvent::EngineUnavailable { .. }))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let segs = common::segments(&path, ch);
+    let ready = segs
+        .iter()
+        .filter(|s| s.status == aw_project::SegmentStatus::Ready)
+        .count();
+    assert_eq!(ready, 1, "合成好的那句照样就绪：{segs:?}");
+    assert!(
+        segs.iter()
+            .all(|s| s.status != aw_project::SegmentStatus::Rendering),
+        "不能卡在合成中"
+    );
+    db.execute_batch("DROP TRIGGER no_spend;").unwrap();
+    r.resume();
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    assert_eq!(cloud.calls(), chars.len() as u32);
+    let p = Project::open(&path).unwrap();
+    assert_eq!(p.cloud_spend().unwrap().spent_micro, total, "补记后不少记");
+}
+
+/// 渲染中途在界面上下调上限：下一句云端句提交前就生效，不必先 resume。
+#[test]
+fn lowered_limit_applies_without_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 3);
+    let ch = common::chapter_ids(&path)[0];
+    all_cloud(&path, ch);
+    let first = common::segments(&path, ch)[0].text_spoken.clone();
+    let local = Arc::new(FakeEngine::new(1));
+    let cloud = Arc::new(FakeEngine::new(1));
+    cloud.hold(&first);
+    let rec = Arc::new(Recorder::default());
+    let opts = CloudOptions {
+        engine: Some(cloud.clone() as Arc<dyn Synth>),
+        concurrency: 1,
+        local_only: false,
+        price_micro_per_10k_chars: PRICE,
+    };
+    let r = Renderer::start_with_cloud(&path, local.clone(), opts, rec.clone(), common::config(1))
+        .unwrap();
+    r.enqueue_chapter(ch).unwrap();
+    rec.wait("第一句开始", |e| {
+        e.iter()
+            .any(|e| matches!(e, RenderEvent::SegmentStarted { .. }))
+    });
+    let p = Project::open(&path).unwrap();
+    p.set_cloud_spend_limit(Some(1)).unwrap();
+    cloud.release();
+    rec.wait("花费上限", |e| {
+        e.iter()
+            .any(|e| matches!(e, RenderEvent::CloudSpendLimitReached { .. }))
+    });
+    common::shutdown(r);
+    assert_eq!(cloud.calls(), 1, "下调上限后不再提交");
+}
+
 #[test]
 fn estimate_counts_unready_cloud_segments_only() {
     use aw_render::{EstimateOptions, estimate_cloud_cost};

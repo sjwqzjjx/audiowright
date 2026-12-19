@@ -49,6 +49,10 @@ pub enum CoreEvent {
         limit_micro_yuan: u64,
         message: String,
     },
+    /// 渲染器：有句子要用云端声音，但“只用本机”已打开或没配置火山引擎。渲染已暂停（只通知一次），
+    /// 句子留在待合成；`segments` 是本书待合成的云端句数，`message` 是可以直接显示的中文。
+    /// 换成本机声音后 `resume()`；改“只用本机”或火山配置要用新配置重启渲染器。
+    CloudVoiceBlocked { segments: u32, message: String },
     /// 渲染器：没有可做的事了。
     Idle,
 }
