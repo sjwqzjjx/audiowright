@@ -15,7 +15,7 @@ use aw_project::{BookInfo, SegmentKind};
 
 use super::api::{
     AacFrameEncoder, ExportError, ExportFileKind, ExportListener, ExportOptions, ExportPhase,
-    ExportProgress, ExportedChapter, ExportedFile, UnreadySegment,
+    ExportProgress, ExportedChapter, ExportedFile, TOO_LARGE_HINT, UnreadySegment,
 };
 use super::layout::{FileChapter, FilePlan, plan_files};
 use super::naming::{Reserved, reserve_base};
@@ -28,6 +28,22 @@ const DEFAULT_BITRATE_KBPS: u32 = 64;
 /// 未就绪报错时最多列出几句。
 const UNREADY_LIST_LIMIT: usize = 10;
 const CHANNELS: u32 = 1;
+/// 按码率预估文件大小时留的余量（AAC 实际码率会略有波动，另有容器开销）。
+const SIZE_MARGIN: f64 = 1.05;
+
+/// 按码率预估 `ms` 毫秒音频的字节数（含余量）。
+fn estimated_bytes(ms: u64, bitrate_kbps: u32) -> u64 {
+    (ms as f64 * f64::from(bitrate_kbps) / 8.0 * SIZE_MARGIN) as u64
+}
+
+fn too_large(name: &str, bytes: u64) -> ExportError {
+    let gb = bytes as f64 / 1024f64.powi(3);
+    ExportError::TooLarge {
+        message: format!(
+            "「{name}」预计约 {gb:.1} GB，超过 M4B 单个文件 4 GB 的上限{TOO_LARGE_HINT}"
+        ),
+    }
+}
 
 /// 导出要用的全部项目数据（在项目锁里一次读完）。
 struct Context {
@@ -38,6 +54,8 @@ struct Context {
     files: Vec<FilePlan>,
     inputs: HashMap<i64, ChapterInput>,
     titles: HashMap<i64, String>,
+    /// 各章按文字估计的时长（毫秒），开始编码前预估文件大小用。
+    est_ms: HashMap<i64, u64>,
     warnings: Vec<String>,
     bitrate_kbps: u32,
     srt: bool,
@@ -91,6 +109,7 @@ impl Context {
             cover,
             files,
             inputs,
+            est_ms: chapters.iter().map(|c| (c.id, c.est_duration_ms)).collect(),
             titles: chapters
                 .into_iter()
                 .map(|c| (c.id, c.display_title))
@@ -103,6 +122,22 @@ impl Context {
             },
             srt: opts.srt,
         })
+    }
+
+    /// 开始写任何文件之前，按各章估计时长和码率预估每个文件的大小，超过上限就报错。
+    fn check_sizes(&self) -> Result<(), ExportError> {
+        for f in &self.files {
+            let ms: u64 = f
+                .chapters
+                .iter()
+                .map(|c| self.est_ms.get(&c.chapter_id).copied().unwrap_or(0))
+                .sum();
+            let bytes = estimated_bytes(ms, self.bitrate_kbps);
+            if bytes > aw_export::MAX_AUDIO_BYTES {
+                return Err(too_large(&f.base_name, bytes));
+            }
+        }
+        Ok(())
     }
 
     fn chapter_total(&self) -> u32 {
@@ -328,6 +363,11 @@ fn write_file(
                 ),
             });
         }
+        let chapter_ms = planned.samples_to_ms(planned.plan.total_samples);
+        let projected = e.writer.audio_bytes() + estimated_bytes(chapter_ms, job.ctx.bitrate_kbps);
+        if projected > aw_export::MAX_AUDIO_BYTES {
+            return Err(too_large(&plan.base_name, projected));
+        }
         tracker.emit(ExportPhase::Encoding);
         let start_ms = e.pcm_samples * 1000 / u64::from(e.sample_rate);
         chapters.push(ExportedChapter {
@@ -421,6 +461,7 @@ pub(crate) fn export(
 ) -> Result<Vec<ExportedFile>, ExportError> {
     let ctx = Context::load(project, opts)?;
     ctx.check_ready()?;
+    ctx.check_sizes()?;
     let job = Job {
         ctx: &ctx,
         project,

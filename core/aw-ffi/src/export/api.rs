@@ -118,6 +118,10 @@ pub enum ExportError {
     /// 没有要导出的章。
     #[error("{message}")]
     Nothing { message: String },
+    /// 一个文件会超过 4 GB（M4B 的上限），文案里有拆分或降低码率的建议。编码前能预估到时
+    /// 一个文件都不写就报。
+    #[error("{message}")]
+    TooLarge { message: String },
     #[error("{message}")]
     Encoder { message: String },
     /// 读缓存音频或拼接出错；和某一句有关时带上句子 id。
@@ -135,6 +139,9 @@ pub enum ExportError {
     #[error("{message}")]
     Project { message: String },
 }
+
+/// 文件太大时的建议。
+pub(crate) const TOO_LARGE_HINT: &str = "；请改用每卷一个文件或每章一个文件，或者降低码率";
 
 impl ExportError {
     pub(crate) fn cancelled() -> Self {
@@ -203,6 +210,9 @@ impl From<aw_export::ExportError> for ExportError {
         let message = e.to_string();
         match e {
             aw_export::ExportError::TooManyChapters { .. } => Self::TooManyChapters { message },
+            aw_export::ExportError::TooLarge => Self::TooLarge {
+                message: format!("{message}{TOO_LARGE_HINT}"),
+            },
             aw_export::ExportError::Io(_) => Self::Io { message },
             _ => Self::Invalid { message },
         }

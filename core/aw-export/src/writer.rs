@@ -84,7 +84,7 @@ impl M4bWriter {
         for frame in frames {
             let size = u32::try_from(frame.len()).map_err(|_| ExportError::TooLarge)?;
             self.audio_bytes += u64::from(size);
-            if self.audio_bytes > u64::from(u32::MAX) {
+            if self.audio_bytes > crate::MAX_AUDIO_BYTES {
                 return Err(ExportError::TooLarge);
             }
             mdat.write_all(frame)?;
@@ -97,6 +97,11 @@ impl M4bWriter {
     /// 电影、音频轨、章节轨的时长都改按有效样本换算。不调用时输出和以前逐字节相同。
     pub fn set_gapless(&mut self, gapless: Gapless) {
         self.gapless = Some(gapless);
+    }
+
+    /// 已写入的音频数据字节数。
+    pub fn audio_bytes(&self) -> u64 {
+        self.audio_bytes
     }
 
     pub fn frame_count(&self) -> u64 {

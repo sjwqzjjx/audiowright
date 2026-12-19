@@ -19,6 +19,9 @@ pub use writer::{FileKind, M4bWriter};
 
 const CHAPTER_TRACK_ID: u32 = 2;
 
+/// 一个文件里音频数据的上限（字节）：`mdat`、`stco` 用 32 位偏移，超过就写不了。
+pub const MAX_AUDIO_BYTES: u64 = u32::MAX as u64;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chapter {
     pub title: String,

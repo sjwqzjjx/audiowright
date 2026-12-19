@@ -557,3 +557,54 @@ async fn finished_files_reported_on_success() {
     .expect("导出");
     assert_eq!(*listener.finished.lock().unwrap(), files);
 }
+
+/// 接受任意码率、记下 begin 次数的编码器。
+#[derive(Default)]
+struct AnyRateEncoder {
+    begins: Mutex<u32>,
+    inner: FakeEncoder,
+}
+
+impl AacFrameEncoder for AnyRateEncoder {
+    fn begin(&self, sample_rate: u32, c: u32, _kbps: u32) -> Result<AacEncoderSetup, EncoderError> {
+        *self.begins.lock().unwrap() += 1;
+        self.inner.begin(sample_rate, c, 64)
+    }
+
+    fn encode(&self, pcm_f32le: Vec<u8>) -> Result<Vec<Vec<u8>>, EncoderError> {
+        self.inner.encode(pcm_f32le)
+    }
+
+    fn finish(&self) -> Result<Vec<Vec<u8>>, EncoderError> {
+        self.inner.finish()
+    }
+}
+
+#[tokio::test]
+async fn too_large_is_reported_before_encoding() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let enc = Arc::new(AnyRateEncoder::default());
+    let mut opts = options(out.path(), ExportSplit::WholeBook, true);
+    // 几秒的书用 40 亿 kbps：预估远超 4 GB
+    opts.bitrate_kbps = 4_000_000_000;
+    let r = export_book(
+        f.project.clone(),
+        opts,
+        enc.clone(),
+        Arc::new(Progress::default()),
+        CancelToken::new(),
+    )
+    .await;
+    let Err(ExportError::TooLarge { message }) = r else {
+        panic!("应提前报文件太大：{r:?}");
+    };
+    assert!(message.contains("4 GB"), "{message}");
+    assert!(
+        message.contains("每章一个文件") || message.contains("降低码率"),
+        "{message}"
+    );
+    assert_eq!(*enc.begins.lock().unwrap(), 0, "不应开始编码");
+    assert!(names(out.path()).is_empty());
+}
