@@ -75,8 +75,15 @@ extension AppModel {
     /// 换旁白声音：写进项目，已合成的句子过时，重启渲染器。
     func setVoice(_ id: String) async {
         guard let store = project, store.voiceID != id else { return }
-        guard await store.setVoice(id) else { return }
-        await restartRenderer(profile: nil)
+        guard let renderer else {
+            _ = await store.setVoice(id)
+            return
+        }
+        do {
+            _ = try await renderer.changeVoice(id)
+        } catch {
+            banner = "渲染器重启失败：\(CoreErrorText.message(error))"
+        }
     }
 
     /// 推理设置（内存上限、通道数、模型目录）改了：推给服务、按新档位重启渲染器。

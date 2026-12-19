@@ -168,19 +168,31 @@ final class ProjectStore {
         }
     }
 
-    /// 换书的旁白声音：已合成的句子变成过时，需要重启渲染器（RenderController.restart）。
+    /// 换书的旁白声音（没有渲染器在运行时用）：写库后刷新句子和进度。
     func setVoice(_ id: String) async -> Bool {
+        guard await writeVoice(id) else { return false }
+        await refreshAfterStaleChange()
+        return true
+    }
+
+    /// 只写库：已合成的句子变成过时。渲染器运行时必须先停掉它再调（见 RenderController.changeVoice），
+    /// 否则旧渲染器会按旧声音从缓存把过时句标回就绪。
+    func writeVoice(_ id: String) async -> Bool {
         let project = project
         do {
             _ = try await Task.detached { try project.setDefaultVoiceId(voiceId: id) }.value
             voiceID = id
-            await reloadLoadedSegments()
-            await refreshAllStatuses()
             return true
         } catch {
             banner = CoreErrorText.message(error)
             return false
         }
+    }
+
+    /// 大量句子变成过时（换声音、换模型档位）后，重读已加载的句子和各章进度。
+    func refreshAfterStaleChange() async {
+        await reloadLoadedSegments()
+        await refreshAllStatuses()
     }
 
     func replace(_ fresh: SegmentInfo) {

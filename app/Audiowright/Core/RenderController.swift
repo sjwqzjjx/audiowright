@@ -81,6 +81,16 @@ final class RenderController {
         try await start()
     }
 
+    /// 换旁白声音：先停渲染器，再写库（已就绪句标过时），再按新声音启动。
+    /// 顺序不能反：旧渲染器只在启动时读一次书的声音，还在跑时会把过时句按旧声音从缓存标回就绪。
+    func changeVoice(_ id: String) async throws -> Bool {
+        await shutdown()
+        let ok = await store.writeVoice(id)
+        try await start()
+        if ok { await store.refreshAfterStaleChange() }
+        return ok
+    }
+
     // MARK: - 排队
 
     func enqueueChapter(_ id: Int64) async { await blocking { try $0.enqueueChapter(chapterId: id) } }
