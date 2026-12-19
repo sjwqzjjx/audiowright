@@ -41,6 +41,13 @@ private final class FakeService: NSObject, InferenceServiceXPC, NSXPCListenerDel
         }
     }
 
+    func completeJSON(_ request: Data, reply: @escaping (Data?, Data?, Data?) -> Void) {
+        lock.withLock {
+            log.append("completeJSON")
+            held.append(reply)
+        }
+    }
+
     func cancel(requestID: String) { lock.withLock { log.append("cancel:\(requestID)") } }
 
     func configure(_ config: Data, reply: @escaping (Data) -> Void) {
