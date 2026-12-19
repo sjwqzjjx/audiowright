@@ -57,6 +57,22 @@ impl Roster {
         r
     }
 
+    /// LLM 给出的互为别名 (from, into)。
+    pub fn mutual(&self) -> &[(String, String)] {
+        &self.mutual
+    }
+
+    /// 从库里读回的互为别名（两边都要在角色表里，否则丢弃）。
+    pub fn restore_mutual(&mut self, pairs: impl IntoIterator<Item = (String, String)>) {
+        for pair in pairs {
+            let known = |n: &str| self.entries.iter().any(|e| e.name == n);
+            if pair.0 != pair.1 && known(&pair.0) && known(&pair.1) && !self.mutual.contains(&pair)
+            {
+                self.mutual.push(pair);
+            }
+        }
+    }
+
     pub fn entries(&self) -> &[RosterEntry] {
         &self.entries
     }

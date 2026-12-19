@@ -351,3 +351,52 @@ fn lock_is_released_before_terminal_event() {
     aw_casting::discard_casting(&project).expect("收到待审核事件就能放弃");
     drop(runner);
 }
+
+#[test]
+fn mutual_alias_suggestion_survives_persistence() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 1, 8); // 2 批
+    let rosters = AtomicUsize::new(0);
+    let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(Box::new(
+        move |req: &aw_cloud::LlmJsonRequest| {
+            if req.schema_json.contains("\"characters\"") {
+                // 第 2 批：LLM 说林舟又叫苏晴 → 两个已有条目都命中，进合并建议
+                return Ok(if rosters.fetch_add(1, Ordering::SeqCst) == 0 {
+                    common::roster_json(&["林舟", "苏晴"])
+                } else {
+                    r#"{"characters":[{"name":"林舟","aliases":["苏晴"],"gender":"male","age":"adult","description":""}]}"#.to_string()
+                });
+            }
+            let n: usize = req
+                .schema_json
+                .split("\"minItems\":")
+                .nth(1)
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            Ok(common::lines_json(&vec!["林舟"; n]))
+        },
+    )));
+    let (listener, rx) = events();
+    let _r = CastingRunner::start(&path, CastingScope::Book, llm, "fake", listener, SMALL).unwrap();
+    let Some(CastingEvent::ReadyForReview {
+        merge_suggestions, ..
+    }) = wait_terminal(&rx).last().cloned()
+    else {
+        panic!("没有跑到待审核");
+    };
+    let p = Project::open(&path).unwrap();
+    let r = aw_casting::review(&p).unwrap();
+    let pair = ("苏晴".to_string(), "林舟".to_string());
+    assert!(
+        r.merge_suggestions.contains(&pair),
+        "{:?}",
+        r.merge_suggestions
+    );
+    assert_eq!(
+        merge_suggestions as usize,
+        r.merge_suggestions.len(),
+        "事件计数与审核一致"
+    );
+}

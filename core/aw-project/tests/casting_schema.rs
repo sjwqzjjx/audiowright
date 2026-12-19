@@ -71,7 +71,7 @@ fn snapshot(path: &std::path::Path) -> (Vec<SegmentRow>, Vec<CharacterRow>) {
 }
 
 #[test]
-fn migrate_v4_to_v5() {
+fn migrate_v4_to_current() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = common::create(dir.path(), common::SAMPLE);
     downgrade_to_v4(&path);
@@ -83,7 +83,8 @@ fn migrate_v4_to_v5() {
     let v: u32 = conn
         .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, aw_project::SCHEMA_VERSION);
+    assert!(columns(&conn, "casting_draft_character").contains(&"merge_into_json".to_string()));
     let seg = columns(&conn, "segment");
     for c in ["emotion", "intensity", "speaker_locked"] {
         assert!(seg.contains(&c.to_string()), "segment 缺 {c}");

@@ -14,7 +14,7 @@ use crate::ProjectError;
 /// 当前表结构版本。v1：M1-② 导入与项目库；v2：M1-③ 渲染列与任务表；
 /// v3：书的“建完”标记；v4：句子的内容版本号 rev（渲染结果写回时比对）和合成时的模型档位；
 /// v5：M2 选角（句子的情绪、强度、说话人锁定，角色扩展列，选角任务与草稿表）。
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -174,6 +174,11 @@ CREATE TABLE casting_draft_character (
 );
 ";
 
+/// v6：草稿角色记下 LLM 给出的“互为别名”合并建议（审核面板和续跑都要从库里读回）。
+const MIGRATE_V6: &str = "
+ALTER TABLE casting_draft_character ADD COLUMN merge_into_json TEXT NOT NULL DEFAULT '[]';
+";
+
 pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
     conn.execute_batch(SCHEMA_V1)?;
     conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
@@ -202,6 +207,9 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     }
     if version < 5 {
         tx.execute_batch(MIGRATE_V5)?;
+    }
+    if version < 6 {
+        tx.execute_batch(MIGRATE_V6)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

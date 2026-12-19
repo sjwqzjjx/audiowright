@@ -138,15 +138,17 @@ impl Worker {
         }
         self.project
             .update_casting_job(CastingState::PendingReview, None, None)?;
-        self.release_lock();
-        let new = roster
-            .entries()
+        // 计数取自审核内容本身（从库里重建），与 casting_review 一致
+        let review = super::review::review(&self.project)?;
+        let new = review
+            .characters
             .iter()
-            .filter(|e| e.existing_id.is_none())
+            .filter(|c| c.existing_id.is_none())
             .count();
+        self.release_lock();
         self.listener.on_event(CastingEvent::ReadyForReview {
             new_characters: count(new),
-            merge_suggestions: count(roster.merge_suggestions().len()),
+            merge_suggestions: count(review.merge_suggestions.len()),
         });
         Ok(())
     }
@@ -274,6 +276,12 @@ fn draft_characters(roster: &Roster) -> Vec<DraftCharacter> {
             age: e.age,
             description: e.description.clone(),
             first_seen_segment: e.first_seen_segment,
+            merge_into: roster
+                .mutual()
+                .iter()
+                .filter(|(from, _)| *from == e.name)
+                .map(|(_, into)| into.clone())
+                .collect(),
         })
         .collect()
 }

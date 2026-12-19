@@ -49,6 +49,7 @@ fn character(name: &str) -> DraftCharacter {
         age: AgeGroup::Young,
         description: "主角".into(),
         first_seen_segment: None,
+        merge_into: vec!["林总".into()],
     }
 }
 
