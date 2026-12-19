@@ -33,12 +33,52 @@ fn downgrade_to_v4(path: &std::path::Path) {
     .unwrap();
 }
 
+type SegmentRow = (i64, i64, u32, String, Option<i64>, i64, String);
+type CharacterRow = (i64, String, Option<String>);
+
+/// v4 已有的句子数据（id、章、序号、原文、说话人、rev、状态）与角色声音。
+fn snapshot(path: &std::path::Path) -> (Vec<SegmentRow>, Vec<CharacterRow>) {
+    let conn = Connection::open(path.join("project.sqlite")).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, chapter_id, idx, text_raw, character_id, rev, status FROM segment ORDER BY id",
+        )
+        .unwrap();
+    let segs = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, name, voice_id FROM character ORDER BY id")
+        .unwrap();
+    let chars = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    (segs, chars)
+}
+
 #[test]
 fn migrate_v4_to_v5() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = common::create(dir.path(), common::SAMPLE);
     downgrade_to_v4(&path);
+    let before = snapshot(&path);
+    assert!(!before.0.is_empty());
     drop(Project::open(&path).unwrap());
+    assert_eq!(snapshot(&path), before, "迁移不改 v4 已有数据");
     let conn = Connection::open(path.join("project.sqlite")).unwrap();
     let v: u32 = conn
         .query_row("SELECT version FROM schema_version", [], |r| r.get(0))

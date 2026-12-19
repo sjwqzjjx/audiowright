@@ -181,6 +181,27 @@ fn set_segment_emotion_stales() {
     assert_eq!(s.status, SegmentStatus::Stale);
     assert!(!s.speaker_locked);
     assert!(p.set_segment_emotion(d[0].id, Emotion::Angry, 1.5).is_err());
+    assert!(
+        matches!(
+            p.set_segment_emotion(999_999, Emotion::Angry, 0.5),
+            Err(aw_project::ProjectError::Invalid(_))
+        ),
+        "不存在的句子报中文 Invalid"
+    );
+    let ch = p.chapters().unwrap()[0].id;
+    let narration = p
+        .segments(ch, 0, 100)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind != SegmentKind::Dialogue)
+        .unwrap();
+    assert!(
+        matches!(
+            p.set_segment_emotion(narration.id, Emotion::Angry, 0.5),
+            Err(aw_project::ProjectError::Invalid(_))
+        ),
+        "旁白固定中性"
+    );
     // 同档位的强度微调不置过时
     mark_ready(&p);
     p.set_segment_emotion(d[0].id, Emotion::Angry, 0.95)
@@ -344,4 +365,32 @@ fn apply_assigns_voices_only_unvoiced() {
             .as_deref(),
         Some("qwen3:eric")
     );
+}
+
+#[test]
+fn edit_text_keeps_lock_and_emotion() {
+    let (_d, p) = open();
+    let su = p
+        .add_character("苏晴", Gender::Female, AgeGroup::Young)
+        .unwrap();
+    let d = dialogue(&p, 0);
+    p.set_segment_speaker(d[0].id, su).unwrap();
+    p.set_segment_emotion(d[0].id, Emotion::Sad, 0.9).unwrap();
+    let new = p.update_segment_text(d[0].id, "“走吧走吧。”").unwrap();
+    assert_eq!(new.len(), 1);
+    let s = &new[0];
+    assert_eq!(s.character_id, Some(su));
+    assert!(s.speaker_locked, "改文字后仍锁定");
+    assert_eq!(s.emotion, Some(Emotion::Sad));
+    assert_eq!(s.intensity, Some(0.9));
+    // 之后应用审核不会覆盖锁定句
+    let plan = ApplyPlan {
+        characters: vec![character("林舟", None, Gender::Male)],
+        lines: vec![line(s.id, Some("林舟"), Emotion::Angry)],
+    };
+    assert_eq!(
+        p.apply_casting(&plan, &no_voices).unwrap().updated_segments,
+        0
+    );
+    assert_eq!(p.segment(s.id).unwrap().character_id, Some(su));
 }
