@@ -29,9 +29,10 @@ packages:
   MLXSwiftLM:
     url: https://github.com/ml-explore/mlx-swift-lm.git
     exactVersion: "3.33.0"
+  # 锁定版本：xcodeproj 不进 git、没有 Package.resolved；与 mlx-audio-swift 的 upToNextMajor(1.4.0) 兼容
   SwiftTransformers:
     url: https://github.com/huggingface/swift-transformers.git
-    from: "1.4.0"
+    exactVersion: "1.4.0"
 targets:
   # MLX 工作进程：嵌进 InferenceService.xpc 的 Contents/MacOS
   TtsWorker:

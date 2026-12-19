@@ -145,13 +145,14 @@ final class InferenceClient: @unchecked Sendable {
         if Task.isCancelled { throw InferenceError(.cancelled, "已取消") }
     }
 
-    private static func decodeError(_ error: Data) -> InferenceError {
+    /// fallback：服务返回的错误数据解析不了时用的 kind（合成 synthesisFailed、LLM generationFailed）。
+    private static func decodeError(_ error: Data, fallback: InferenceError.Kind) -> InferenceError {
         (try? JSONDecoder().decode(InferenceError.self, from: error))
-            ?? InferenceError(.synthesisFailed, "无法解析服务返回的错误")
+            ?? InferenceError(fallback, "无法解析服务返回的错误")
     }
 
     private static func decodeLlmOutput(text: Data?, metadata: Data?, error: Data?) -> Result<LlmOutput, Error> {
-        if let error { return .failure(decodeError(error)) }
+        if let error { return .failure(decodeError(error, fallback: .generationFailed)) }
         guard let text, let metadata, let meta = try? JSONDecoder().decode(LlmMetadata.self, from: metadata) else {
             return .failure(InferenceError(.generationFailed, "服务返回的数据不完整"))
         }
@@ -159,7 +160,7 @@ final class InferenceClient: @unchecked Sendable {
     }
 
     private static func decodeOutput(pcm: Data?, metadata: Data?, error: Data?) -> Result<SynthesisOutput, Error> {
-        if let error { return .failure(decodeError(error)) }
+        if let error { return .failure(decodeError(error, fallback: .synthesisFailed)) }
         guard let pcm, let metadata, let meta = try? JSONDecoder().decode(SynthesisMetadata.self, from: metadata) else {
             return .failure(InferenceError(.synthesisFailed, "服务返回的数据不完整"))
         }

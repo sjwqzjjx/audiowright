@@ -6,6 +6,7 @@ import XCTest
 @testable import Audiowright
 
 /// 进程内假服务：completeJSON 按 user 决定行为——"HOLD" 不回复（模拟生成中），"ERR" 回 generationFailed，
+/// "BADERR" 回无法解析的错误数据，
 /// 其余回显请求里的 schemaJSON。
 private final class FakeLlmService: NSObject, InferenceServiceXPC, NSXPCListenerDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -45,6 +46,10 @@ private final class FakeLlmService: NSObject, InferenceServiceXPC, NSXPCListener
         }
         if decoded.user == "HOLD" {
             lock.withLock { held.append(reply) }
+            return
+        }
+        if decoded.user == "BADERR" {
+            reply(nil, nil, Data("不是 JSON".utf8))
             return
         }
         if decoded.user == "ERR" {
@@ -116,6 +121,29 @@ final class LlmClientTests: XCTestCase {
             XCTAssertEqual(error.message, "输出达到 maxTokens（64）仍未结束")
         }
         XCTAssertEqual(service.calls.filter { $0 == "completeJSON" }.count, 1, "服务端错误不重试")
+    }
+
+    func testUnparsableErrorFallsBackToGenerationFailed() async throws {
+        let service = FakeLlmService()
+        let client = makeClient(service)
+        do {
+            _ = try await client.completeJSON(system: "", user: "BADERR", schemaJSON: schema, maxTokens: 64,
+                                              temperature: 0.3, seed: 1)
+            XCTFail("应抛错")
+        } catch {
+            XCTAssertEqual(error.kind, .generationFailed)
+        }
+    }
+
+    func testCompleteReturnsMetadata() async throws {
+        let service = FakeLlmService()
+        let client = makeClient(service)
+        let output = try await client.complete(system: "", user: "你好", schemaJSON: schema, maxTokens: 64,
+                                               temperature: 0.3, seed: 1)
+        XCTAssertEqual(Array(output.text.utf8), Array(schema.utf8))
+        XCTAssertEqual(output.metadata.modelID, LlmModelID.qwen3_1_7B)
+        XCTAssertEqual(output.metadata.outputTokens, 2)
+        XCTAssertEqual(output.metadata.workerPeakMemoryMB, 1800)
     }
 
     func testCancelDeliversCancelToService() async throws {
