@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AWCore
+import Foundation
+
+/// 界面冒烟（--ui-smoke=<页面>）：在临时目录现建示例书，直接打开对应页面，方便逐页截图。
+/// 不写用户偏好、不碰用户的书架。
+@MainActor
+enum SmokeFixture {
+    static let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("aw-smoke-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+
+    static func apply(_ page: SmokePage, to model: AppModel, launch: LaunchOptions) async {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        switch page {
+        case .shelf, .shelfList:
+            await makeShelf(model)
+            model.shelfLayout = page == .shelfList ? .list : .grid
+            model.go(.shelf)
+        case .empty:
+            model.go(.studio)
+        case .import1:
+            model.beginImport()
+        case .import2, .import3, .importProgress:
+            await openImport(page, model)
+        case .studio, .studioFlat, .drawer, .queue, .settings:
+            await openStudio(page, model, launch: launch)
+        }
+    }
+
+    // MARK: - 书架
+
+    private static func makeShelf(_ model: AppModel) async {
+        let books: [(String, String, Double, String?)] = [
+            ("青崖录", SmokeBooks.volumes, 0.04, "卷一 · 第三章 白露"),
+            ("夜行者", SmokeBooks.flat, 0.63, "第二章 雨夜"),
+            ("The Raven", SmokeBooks.english, 1, "Chapter 1"),
+            ("旧稿", SmokeBooks.flat, 0.2, nil),
+        ]
+        for (i, book) in books.enumerated() {
+            guard let (url, summary) = await create(book.0, text: book.1) else { continue }
+            model.recents.record(summary: summary, at: url, now: Date().addingTimeInterval(Double(-i) * 4000))
+            if let id = model.recents.items.first(where: { $0.title == summary.title })?.id {
+                model.recents.update(id: id, progress: book.2, lastChapterTitle: book.3)
+            }
+            if book.0 == "旧稿" { try? FileManager.default.removeItem(at: url) }  // 模拟外置盘没插
+        }
+    }
+
+    // MARK: - 导入向导
+
+    private static func openImport(_ page: SmokePage, _ model: AppModel) async {
+        let file = directory.appendingPathComponent("青崖录.txt")
+        try? SmokeBooks.volumes.write(to: file, atomically: true, encoding: .utf8)
+        model.beginImport()
+        guard let store = model.importStore else { return }
+        await store.open(file)
+        switch page {
+        case .import2:
+            store.selectedNodeID = store.preview?.nodes.first { $0.kind == .chapter && $0.title.contains("第二章") }?.id
+        case .import3:
+            store.step = 2
+        case .importProgress:
+            store.progress = (5, 12)
+            store.phase = .creating
+            store.step = 3
+        default: break
+        }
+    }
+
+    // MARK: - 制作页
+
+    private static func openStudio(_ page: SmokePage, _ model: AppModel, launch: LaunchOptions) async {
+        guard let (url, _) = await create("青崖录", text: SmokeBooks.volumes) else { return }
+        await model.open(url: url)
+        guard let store = model.project else { return }
+        switch page {
+        case .studioFlat:
+            await store.setStructure(.flat)
+        case .drawer:
+            let target = store.segments.dropFirst(4).first
+            store.selectedSegmentID = target?.id
+            store.expandedSegmentID = target?.id
+        case .queue:
+            await model.renderer?.enqueueBook()
+            model.showQueue = true
+        case .settings:
+            model.openSettings(launch.settingsTab.flatMap(SettingsTab.init(rawValue:)) ?? .general)
+        default:
+            break
+        }
+    }
+
+    /// 在临时项目目录里建一本书。
+    private static func create(_ title: String, text: String) async -> (URL, ProjectSummary)? {
+        let source = directory.appendingPathComponent("\(title).txt")
+        let dest = directory.appendingPathComponent("projects/\(title).awproj", isDirectory: true)
+        do {
+            try text.write(to: source, atomically: true, encoding: .utf8)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
+            let path = source.path
+            let session = try await Task.detached { try ImportSession.open(path: path) }.value
+            let structure: ProjectStructure = session.preview().hasVolumes ? .volumes : .flat
+            let summary = try await session.createProject(
+                dest: dest.path, options: ProjectCreateOptions(structure: structure, language: nil),
+                listener: NoImportProgress(), cancel: CancelToken())
+            return (dest, summary)
+        } catch {
+            NSLog("冒烟建书失败：%@", CoreErrorText.message(error))
+            return nil
+        }
+    }
+}
+
+private final class NoImportProgress: ImportProgressListener, @unchecked Sendable {
+    func onProgress(doneChapters: UInt32, totalChapters: UInt32, chars: UInt64) {}
+}
+
+/// 冒烟用的示例书文本（原创）。
+enum SmokeBooks {
+    private static let lines = [
+        "雨是从傍晚开始下的，一直没有停。", "“你来了。”林舟没有抬头。", "“你怎么知道我会来？”苏晚把伞靠在门边。",
+        "墙上的旧钟走得很慢，秒针每一下都像在犹豫。", "他没回答，只是侧过身让她进来。", "屋里只有一盏台灯，光圈刚好照亮桌上那封没拆的信。",
+        "“外面雨很大，先进来吧。”", "她在门口站了一会儿，像在等什么。", "窗外的梧桐叶被雨打得沙沙响。",
+        "“这封信，你还留着。”", "他把信推到她面前，什么也没说。", "灯花爆了一下，屋里又暗了些。",
+    ]
+    private static let chapterNames = ["惊蛰", "春分", "白露", "霜降"]
+    private static let volumeNames = ["少年", "江湖", "归途"]
+
+    static let volumes: String = {
+        var out = "内容简介\n一个少年在山中长大，后来走进江湖的故事。\n"
+        for (v, vname) in volumeNames.enumerated() {
+            out += "第\(cn(v + 1))卷 \(vname)\n"
+            for (c, cname) in chapterNames.enumerated() {
+                out += "第\(cn(v * 4 + c + 1))章 \(cname)\n"
+                let count = v == 0 && c == 0 ? 36 : 8
+                for i in 0..<count {
+                    out += (v == 0 && c == 0 && i == 7 ? "那封信上写着一行字，这一句会失败。" : lines[(i + c) % lines.count]) + "\n"
+                }
+            }
+        }
+        return out
+    }()
+
+    static let flat: String = (1...6).map { c in
+        "第\(cn(c))章 \(["开端", "雨夜", "来客", "回声", "长街", "灯塔"][c - 1])\n" + lines.prefix(8).joined(separator: "\n")
+    }.joined(separator: "\n") + "\n"
+
+    static let english = """
+    Chapter 1 The Raven
+    Once upon a midnight dreary, while I pondered, weak and weary.
+    Over many a quaint and curious volume of forgotten lore.
+    While I nodded, nearly napping, suddenly there came a tapping.
+
+    """
+
+    private static func cn(_ n: Int) -> String {
+        let d = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+        if n < 10 { return d[n] }
+        return (n / 10 == 1 ? "十" : d[n / 10] + "十") + d[n % 10]
+    }
+}
