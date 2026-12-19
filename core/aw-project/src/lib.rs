@@ -4,6 +4,7 @@
 //! `.awproj` 项目包：SQLite 表结构、建项目、打开、按章分页读句子、改文字和词典。
 
 mod book_voice;
+mod casting_store;
 mod create;
 mod error;
 mod lexicon;
@@ -16,6 +17,7 @@ mod schema;
 mod segments;
 mod write;
 
+pub use casting_store::{CastingJobRow, DraftCharacter, DraftLine};
 pub use create::{NARRATOR, create_project};
 pub use error::ProjectError;
 pub use lexicon::LexiconEntry;

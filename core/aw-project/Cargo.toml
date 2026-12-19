@@ -9,6 +9,7 @@ publish.workspace = true
 aw-import = { path = "../aw-import" }
 aw-text = { path = "../aw-text" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

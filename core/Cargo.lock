@@ -213,6 +213,7 @@ dependencies = [
  "aw-import",
  "aw-text",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
  "zip",
