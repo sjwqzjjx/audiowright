@@ -113,8 +113,10 @@ private actor WorkerCore {
         }
         guard synthesizer != nil else { return await handleFirst(message) }
         switch message {
-        case .load:
+        case .load, .loadLlm:
             return send(.loadFailed(message: "已经加载过模型")) ? ExitCode.firstMessageNotLoad : ExitCode.protocolError
+        case .complete(let job):
+            return reportFailure(job.id, InferenceError(.invalidRequest, "此工作进程不支持 LLM 生成"))
         case .synthesize(let job):
             return startSynthesis(job)
         case .cancel(let id):

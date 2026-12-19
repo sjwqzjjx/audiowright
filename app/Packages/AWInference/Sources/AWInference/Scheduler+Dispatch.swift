@@ -218,6 +218,8 @@ extension Scheduler {
                    peakMemoryMB: metadata.workerPeakMemoryMB)
         case .failed(let id, let error):
             finish(id, on: workerID, with: .failure(error), peakMemoryMB: nil)
+        case .completed(let id, _):
+            schedulerLog.fault("TTS 工作进程发来 LLM 结果，忽略 id=\(id, privacy: .public)")
         }
     }
 
