@@ -26,6 +26,12 @@ enum CoreErrorText {
             case .Failed(let m): return "合成失败：\(m)"
             case .Cancelled: return "已取消"
             }
+        case let e as ExportError:
+            return exportMessage(e)
+        case let e as AudioError:
+            switch e {
+            case .Project(let m), .Audio(let m, _), .Invalid(let m): return m
+            }
         case let e as InferenceError:
             return e.message.isEmpty ? XpcTtsEngine.phrase(e.kind) : e.message
         default:
@@ -48,6 +54,14 @@ enum CoreErrorText {
         switch e {
         case .NotFound(let m), .AlreadyExists(let m), .PermissionDenied(let m), .SchemaTooNew(let m),
              .Corrupt(let m), .Io(let m), .Cancelled(let m), .Invalid(let m), .Busy(let m):
+            return m
+        }
+    }
+
+    private static func exportMessage(_ e: ExportError) -> String {
+        switch e {
+        case .NotReady(let m, _, _), .TooManyChapters(let m), .Nothing(let m), .TooLarge(let m), .Encoder(let m),
+             .Audio(let m, _), .Io(let m), .Cancelled(let m), .Invalid(let m), .Project(let m):
             return m
         }
     }

@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AWCore
+import Foundation
+import Observation
+
+/// 导出拆分方式（界面用）。
+enum ExportSplitChoice: String, CaseIterable, Hashable {
+    case perVolume, wholeBook, perChapter
+
+    var title: String {
+        switch self {
+        case .perVolume: "每卷一个文件"
+        case .wholeBook: "整本一个"
+        case .perChapter: "每章一个"
+        }
+    }
+
+    var ffi: ExportSplit {
+        switch self {
+        case .perVolume: .perVolume
+        case .wholeBook: .wholeBook
+        case .perChapter: .perChapter
+        }
+    }
+}
+
+/// 导出面板的状态：选项（拆分、范围、比特率、SRT、输出目录）→ 导出中（分阶段进度，可取消）→ 完成 / 失败。
+/// 导出走 `exportBookCancellable`：取消任务就停下，已写好的文件保留。
+@Observable
+@MainActor
+final class ExportController {
+    static let bitrates: [UInt32] = [48, 64, 96, 128]
+    /// M4B 章节标记上限。
+    static let chapterLimit = 255
+
+    enum Phase: Equatable {
+        case form
+        case running(Progress)
+        case finished([ExportedFile])
+        case failed(Failure)
+    }
+
+    struct Progress: Equatable {
+        var fileIndex = 0
+        var fileCount = 1
+        var chapterDone = 0
+        var chapterTotal = 0
+        var phase: ExportPhase = .measuring
+        var finished: [String] = []
+        var bitrate: UInt32 = 64
+
+        /// 当前章在测量时算 0，编码中算 0.3（编码事件只在开始时发一次）。
+        var fraction: Double {
+            guard chapterTotal > 0 else { return 0 }
+            let share = phase == .encoding ? 0.3 : 0
+            return min(1, (Double(chapterDone) + share) / Double(chapterTotal))
+        }
+
+        var label: String {
+            let step: String = switch phase {
+            case .measuring: "测量响度"
+            case .encoding: "编码 AAC \(bitrate) kbps"
+            case .writing: "写入章节标记与元数据"
+            }
+            let chapter = min(chapterDone + 1, max(chapterTotal, 1))
+            let file = fileCount > 1 ? "第 \(fileIndex + 1)/\(fileCount) 个文件 · " : ""
+            return phase == .writing ? "\(file)\(step)" : "\(file)第 \(chapter)/\(chapterTotal) 章 · \(step)"
+        }
+    }
+
+    struct Failure: Equatable {
+        var message: String
+        var unready: [UnreadySegment] = []
+        var unreadyTotal = 0
+        /// 超过 255 章：给“改用每卷 / 每章一个文件”。
+        var suggestSplit = false
+    }
+
+    let store: ProjectStore
+    var split: ExportSplitChoice
+    var selectedVolumes: Set<Int64>
+    var bitrate: UInt32 = 64
+    var srt = false
+    var directory: URL
+    private(set) var phase: Phase = .form
+    /// 导出中最近一次进度（完成后仍保留，界面和测试用）。
+    private(set) var lastProgress: Progress?
+    /// 表单上方的一行提示（取消后“已取消导出”）。
+    var notice: String?
+
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var token: CancelToken?
+
+    init(store: ProjectStore, directory: URL) {
+        self.store = store
+        self.directory = directory
+        selectedVolumes = Set(store.volumes.map(\.id))
+        split = !store.volumes.isEmpty && store.structure == .volumes ? .perVolume : .wholeBook
+    }
+
+    // MARK: - 选项派生
+
+    var hasVolumes: Bool { !store.volumes.isEmpty }
+    /// 没有卷的书不显示“每卷”。
+    var splits: [ExportSplitChoice] { hasVolumes ? ExportSplitChoice.allCases : [.wholeBook, .perChapter] }
+    var allVolumesSelected: Bool { selectedVolumes == Set(store.volumes.map(\.id)) }
+
+    /// 范围内要朗读的章（全选卷时含没有卷的章，与 Rust 的 volume_ids = nil 一致）。
+    var rangeChapters: [ChapterInfo] {
+        store.chapters.filter { c in
+            guard c.narrate else { return false }
+            guard hasVolumes, !allVolumesSelected else { return true }
+            return c.volumeId.map(selectedVolumes.contains) ?? false
+        }
+    }
+
+    var chapterCount: Int { rangeChapters.count }
+    var estimatedMs: UInt64 { rangeChapters.reduce(0) { $0 + $1.estDurationMs } }
+
+    var fileCount: Int {
+        switch split {
+        case .wholeBook: chapterCount > 0 ? 1 : 0
+        case .perChapter: chapterCount
+        case .perVolume: hasVolumes ? Set(rangeChapters.map { $0.volumeId ?? -1 }).count : (chapterCount > 0 ? 1 : 0)
+        }
+    }
+
+    /// 单个 M4B 超过 255 章（整本，或每卷时某一卷）。
+    var exceedsChapterLimit: Bool {
+        switch split {
+        case .wholeBook: return chapterCount > Self.chapterLimit
+        case .perChapter: return false
+        case .perVolume:
+            guard hasVolumes else { return chapterCount > Self.chapterLimit }
+            let counts = Dictionary(grouping: rangeChapters, by: { $0.volumeId ?? -1 }).values.map(\.count)
+            return (counts.max() ?? 0) > Self.chapterLimit
+        }
+    }
+
+    /// 超限时建议的拆分：有卷改每卷，没卷改每章。
+    var suggestedSplit: ExportSplitChoice { hasVolumes && split != .perVolume ? .perVolume : .perChapter }
+
+    var isRunning: Bool { if case .running = phase { true } else { false } }
+
+    var canStart: Bool { startHint == nil && !isRunning }
+
+    /// 不能开始的原因；能开始时为 nil。
+    var startHint: String? {
+        if chapterCount == 0 {
+            return hasVolumes && selectedVolumes.isEmpty ? "请至少选一卷" : "所选范围里没有要朗读的章"
+        }
+        if exceedsChapterLimit {
+            return "一个 M4B 最多 \(Self.chapterLimit) 个章节标记，请改用“\(suggestedSplit.title)”或缩小范围"
+        }
+        return nil
+    }
+
+    // MARK: - 导出
+
+    func start() {
+        guard canStart else { return }
+        notice = nil
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            phase = .failed(Failure(message: "没法创建输出目录：\(error.localizedDescription)"))
+            return
+        }
+        let options = ExportOptions(split: split.ffi, volumeIds: allVolumesSelected ? nil : Array(selectedVolumes).sorted(),
+                                    outDir: directory.path, bitrateKbps: bitrate, srt: srt)
+        let progress = Progress(fileCount: max(fileCount, 1), chapterTotal: chapterCount, bitrate: bitrate)
+        lastProgress = progress
+        phase = .running(progress)
+        let token = CancelToken()
+        self.token = token
+        let listener = ExportListenerBridge(controller: self)
+        let project = store.project
+        task = Task {
+            do {
+                let files = try await exportBookCancellable(project: project, options: options,
+                                                            encoder: AacFrameEncoderAdapter(), listener: listener,
+                                                            cancel: token)
+                // 进度回调经主线程任务转发，可能晚于这里到达：收尾以返回值为准
+                self.lastProgress?.phase = .writing
+                self.lastProgress?.finished = files.map { URL(fileURLWithPath: $0.path).lastPathComponent }
+                self.phase = .finished(files)
+            } catch {
+                self.finish(with: error)
+            }
+        }
+    }
+
+    /// 取消导出（关闭面板时也调）：Rust 在块之间停下，删掉正在写的文件。
+    func cancel() {
+        token?.cancel()
+        task?.cancel()
+    }
+
+    func backToForm() {
+        guard !isRunning else { return }
+        phase = .form
+    }
+
+    /// 超限报错里的“改用每卷 / 每章一个文件”。
+    func applySuggestedSplit() {
+        split = suggestedSplit
+        backToForm()
+    }
+
+    // MARK: - 回调（主线程）
+
+    func progressed(_ p: ExportProgress) {
+        guard case .running(var current) = phase else { return }
+        current.fileIndex = Int(p.fileIndex)
+        current.fileCount = Int(p.fileCount)
+        current.chapterDone = Int(p.chapterDone)
+        current.chapterTotal = Int(p.chapterTotal)
+        current.phase = p.phase
+        lastProgress = current
+        phase = .running(current)
+    }
+
+    func fileFinished(_ file: ExportedFile) {
+        guard case .running(var current) = phase else { return }
+        current.finished.append(URL(fileURLWithPath: file.path).lastPathComponent)
+        lastProgress = current
+        phase = .running(current)
+    }
+
+    private func finish(with error: Error) {
+        let written = lastProgress?.finished.count ?? 0
+        switch error {
+        case ExportError.Cancelled:
+            phase = .form
+            notice = written > 0 ? "已取消导出，已写好的 \(written) 个文件留在输出目录" : "已取消导出"
+        case let ExportError.NotReady(_, segments, total):
+            phase = .failed(Failure(message: "还有 \(total) 句没有合成好（未合成或合成失败），合成完再导出。",
+                                    unready: segments, unreadyTotal: Int(total)))
+        case let ExportError.TooManyChapters(message):
+            phase = .failed(Failure(message: message, suggestSplit: true))
+        default:
+            phase = .failed(Failure(message: "导出失败：\(CoreErrorText.message(error))"))
+        }
+    }
+}
+
+/// Rust 在后台线程回调导出进度，转到主线程交给 ExportController。
+final class ExportListenerBridge: ExportListener, @unchecked Sendable {
+    private weak var controller: ExportController?
+
+    @MainActor init(controller: ExportController) { self.controller = controller }
+
+    func onProgress(progress: ExportProgress) {
+        Task { @MainActor [weak self] in self?.controller?.progressed(progress) }
+    }
+
+    func onFileFinished(file: ExportedFile) {
+        Task { @MainActor [weak self] in self?.controller?.fileFinished(file) }
+    }
+}

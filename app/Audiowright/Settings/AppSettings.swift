@@ -16,6 +16,7 @@ final class AppSettings {
     static let lastNavKey = "aw.lastNav"
     static let autoScrollKey = "aw.autoScroll"
     static let launchShelfKey = "aw.launchToShelf"
+    static let exportKey = "aw.exportDirectory"
 
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private let persist: Bool
@@ -31,6 +32,8 @@ final class AppSettings {
     var autoScroll: Bool { didSet { save(autoScroll, Self.autoScrollKey) } }
     /// 启动时总是打开书架；false 表示回到上次的页面。
     var launchToShelf: Bool { didSet { save(launchToShelf, Self.launchShelfKey) } }
+    /// 导出面板上次选的输出目录。
+    var exportDirectory: URL { didSet { save(exportDirectory.path, Self.exportKey) } }
 
     /// persist 为 false 时只改内存（界面冒烟用，不写用户偏好）。
     init(defaults: UserDefaults = .standard, persist: Bool = true) {
@@ -46,12 +49,21 @@ final class AppSettings {
         lastNav = defaults.string(forKey: Self.lastNavKey)
         autoScroll = defaults.object(forKey: Self.autoScrollKey) as? Bool ?? true
         launchToShelf = defaults.object(forKey: Self.launchShelfKey) as? Bool ?? false
+        exportDirectory = defaults.string(forKey: Self.exportKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? Self.defaultExportDirectory
     }
 
     static var defaultProjectsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents")
         return docs.appendingPathComponent("Audiowright", isDirectory: true)
+    }
+
+    /// ~/Music/Audiowright
+    static var defaultExportDirectory: URL {
+        let music = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Music")
+        return music.appendingPathComponent("Audiowright", isDirectory: true)
     }
 
     var theme: ThemePreset { ThemePreset.find(themeID) ?? .graphite }
