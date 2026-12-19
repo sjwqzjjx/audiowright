@@ -119,6 +119,7 @@ async fn render_one(
         return finish(listener, index, Err(RenderError::Cancelled));
     }
     let req = TtsRequest {
+        instruct: None,
         text: item.text,
         voice_id: item.voice_id,
         language: item.language,

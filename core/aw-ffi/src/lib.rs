@@ -2,7 +2,7 @@
 // Copyright 2026 The Audiowright Authors
 
 //! Rust 核心对外的 UniFFI 导出层：推理回调、渲染器、批量渲染（过时）、导入会话、项目、
-//! 选角任务与 LLM 引擎。
+//! 选角任务与 LLM 引擎、云端 TTS（火山引擎）与费用。
 
 mod assemble;
 mod audio_errors;
@@ -10,6 +10,7 @@ mod cache;
 mod casting;
 mod casting_types;
 mod characters;
+mod cloud;
 mod engine;
 mod errors;
 mod events;
@@ -36,6 +37,10 @@ pub use casting::{
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
     voice_catalog, voice_catalog_for,
+};
+pub use cloud::{
+    CloudCostEstimate, CloudRenderOptions, CloudSpendInfo, VOLC_DEFAULT_PRICE_MICRO_PER_10K,
+    VolcTtsConfig, format_micro_yuan, volc_default_price_micro_yuan_per_10k_chars, volc_tts_engine,
 };
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};

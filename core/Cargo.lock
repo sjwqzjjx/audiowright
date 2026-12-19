@@ -190,6 +190,7 @@ dependencies = [
  "aw-text",
  "futures",
  "hound",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
