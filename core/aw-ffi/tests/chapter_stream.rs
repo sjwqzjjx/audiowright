@@ -100,8 +100,16 @@ fn start_ms_skips() {
     let got: Vec<f32> = f32le(&b.pcm_f32le).into_iter().chain(tail).collect();
     let k = (2 * SR) as usize;
     assert_eq!(got.len(), all.len() - k);
-    // 2000 ms 在第一句里：限幅器重新起步，只核对长度和有限
+    // 2000 ms 在第一句里：限幅器重新起步，核对长度、有限，并且 10 ms 淡入、起点为 0
     assert!(got.iter().all(|v| v.is_finite()));
+    let fade = (SR / 100) as usize;
+    assert_eq!(got[0], 0.0);
+    assert!(
+        got[..fade]
+            .iter()
+            .enumerate()
+            .all(|(i, v)| v.abs() <= i as f32 / fade as f32 + 1e-6)
+    );
 }
 
 #[test]

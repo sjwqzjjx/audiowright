@@ -11,8 +11,10 @@ use crate::held::Held;
 use crate::limiter::Limiter;
 use crate::loudness::db_to_linear;
 use crate::plan::{ChapterPlan, Segment};
+use crate::render::FADE_MS;
 use crate::render::{PreMasterStream, measure_chapter};
 use crate::source::SegmentSource;
+use crate::trim::ms_to_samples;
 
 pub const CHAPTER_TARGET_LUFS: f64 = -18.0;
 pub const CHAPTER_GAIN_LIMIT_DB: f64 = 10.0;
@@ -29,6 +31,8 @@ pub fn chapter_gain_db(measured_lufs: f64) -> f64 {
 pub struct MasteredStream<'a, S> {
     pre: PreMasterStream<'a, S>,
     limiter: Limiter,
+    /// 章采样率。
+    sample_rate: u32,
     gain: f32,
     gain_db: f64,
     measured_lufs: f64,
@@ -36,6 +40,9 @@ pub struct MasteredStream<'a, S> {
     flushed: bool,
     /// 已输出 + 已跳过的样本数。
     position: u64,
+    /// 跳到句子中间起播时的线性淡入：总长与已淡入的样本数（0 表示不淡入）。
+    fade_len: usize,
+    fade_done: usize,
 }
 
 /// 先流式测一遍整章响度，再返回第二遍的流。
@@ -78,12 +85,15 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
         Self {
             pre: PreMasterStream::from_held(plan, segments),
             limiter: Limiter::new(sample_rate),
+            sample_rate,
             gain: db_to_linear(gain_db) as f32,
             gain_db,
             measured_lufs,
             ready: VecDeque::new(),
             flushed: false,
             position: 0,
+            fade_len: 0,
+            fade_done: 0,
         }
     }
 
@@ -93,12 +103,18 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
     }
 
     /// 从 `sample` 开始输出（只能在还没输出任何样本时调用，否则报错）。整句都在前面的句子不读文件；
-    /// 限幅器从初始状态开始，所以在停顿中间起步时与连续输出逐位相同。超过章长时直接到章尾。
+    /// 限幅器从初始状态开始，所以在停顿中间起步时与连续输出逐位相同。落在句子中间时，输出的
+    /// 前 [`FADE_MS`](crate::FADE_MS) 毫秒线性淡入（第一个样本是 0），避免从波形中间切入的爆音。
+    /// 超过章长时直接到章尾。
     pub fn skip_to(&mut self, sample: u64) -> Result<(), DspError> {
         if self.position != 0 || self.flushed || !self.ready.is_empty() {
             return Err(DspError::Loudness("skip_to 只能在开始输出之前调用".into()));
         }
         self.position = self.pre.skip(sample)?;
+        if self.pre.mid_audio() {
+            self.fade_len = ms_to_samples(FADE_MS, self.sample_rate).max(1);
+            self.fade_done = 0;
+        }
         Ok(())
     }
 
@@ -127,6 +143,18 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
         }
         let n = self.ready.len().min(max_samples);
         self.position += n as u64;
-        Ok((n > 0).then(|| self.ready.drain(..n).collect()))
+        let mut out: Vec<f32> = self.ready.drain(..n).collect();
+        self.fade_in(&mut out);
+        Ok((n > 0).then_some(out))
+    }
+
+    fn fade_in(&mut self, out: &mut [f32]) {
+        for v in out.iter_mut() {
+            if self.fade_done >= self.fade_len {
+                return;
+            }
+            *v *= self.fade_done as f32 / self.fade_len as f32;
+            self.fade_done += 1;
+        }
     }
 }

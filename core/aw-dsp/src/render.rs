@@ -66,6 +66,11 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
         self.emitted
     }
 
+    /// 当前停在一句音频的中间（跳转落在句子里，接下来输出的不是句首）。
+    pub(crate) fn mid_audio(&self) -> bool {
+        matches!(&self.piece, Piece::Audio { samples, pos } if *pos > 0 && *pos < samples.len())
+    }
+
     /// 跳过 `n` 个样本（不输出），返回实际跳过的数目（章尾不足时更少）。
     /// 整句都落在跳过范围里的句子不读文件。
     pub fn skip(&mut self, mut n: u64) -> Result<u64, DspError> {

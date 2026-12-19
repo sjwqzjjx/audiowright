@@ -177,3 +177,40 @@ fn chapter_meter_in_pieces_equals_full_measure() {
         m.lufs().unwrap()
     );
 }
+
+#[test]
+fn skip_into_audio_fades_in() {
+    let plan = plan_chapter(&chapter(), &PauseRules::default()).unwrap();
+    // 第二句音频中间，1 kHz 正弦在这里不过零
+    let mid =
+        plan.items[0].lead_silence + plan.items[0].audio_len + plan.items[1].lead_silence + 2404;
+    let mut s = owned(chapter());
+    s.skip_to(mid).unwrap();
+    let got = collect(|n| s.next_block(n).unwrap(), 4096);
+    let fade = (SR * aw_dsp::FADE_MS / 1000) as usize;
+    assert_eq!(got[0], 0.0, "起点必须从 0 开始");
+    for (i, v) in got[..fade].iter().enumerate() {
+        assert!(
+            v.abs() <= i as f32 / fade as f32 + 1e-6,
+            "第 {i} 个样本 {v}"
+        );
+    }
+    // 淡入之后有声音
+    assert!(got[fade..fade * 2].iter().any(|v| v.abs() > 0.1));
+}
+
+#[test]
+fn skip_into_silence_does_not_fade() {
+    // 停顿里起步与连续输出逐位相同（已有测试），这里再核对停顿末尾跳入后句首不受影响
+    let full = mastered_all(&chapter(), SR as usize);
+    let plan = plan_chapter(&chapter(), &PauseRules::default()).unwrap();
+    let k = plan.items[0].lead_silence - 10;
+    let mut s = owned(chapter());
+    s.skip_to(k).unwrap();
+    let got = collect(|n| s.next_block(n).unwrap(), 4096);
+    assert!(
+        got.iter()
+            .zip(&full[k as usize..])
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}
