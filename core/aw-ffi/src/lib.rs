@@ -18,6 +18,7 @@ mod events;
 mod export;
 mod import;
 mod llm;
+mod preview;
 mod project;
 mod project_voice;
 mod render;
@@ -59,6 +60,7 @@ pub use import::{
 pub use llm::{
     LlmEngine, LlmError, LlmJsonRequest, OpenAiCompatConfig, SecretStore, openai_compatible_engine,
 };
+pub use preview::PreviewChapter;
 pub use project::{
     ChapterInfo, LexiconEntry, Project, ProjectCreateOptions, ProjectStructure, ProjectSummary,
     SegmentInfo, SegmentKind, SegmentStatus, VolumeInfo,

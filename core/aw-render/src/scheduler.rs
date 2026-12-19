@@ -90,6 +90,8 @@ pub(crate) struct Scheduler {
     pub attempts: HashMap<i64, u32>,
     /// 换一版的句子 (segment_id, chapter_id)，最高优先级。
     pub regen: VecDeque<(i64, i64)>,
+    /// 试听计划的句子，次于换一版。
+    pub preview: VecDeque<i64>,
     /// 播放提示。
     pub hint: Option<Hint>,
     pub focus: Option<i64>,
@@ -144,6 +146,7 @@ impl Scheduler {
             next_ticket: 0,
             attempts: HashMap::new(),
             regen: VecDeque::new(),
+            preview: VecDeque::new(),
             hint: None,
             focus: None,
             paused: false,
@@ -303,7 +306,7 @@ impl Scheduler {
         list.into_iter().find(|c| self.renderable(c))
     }
 
-    /// 选下一句：换一版 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
+    /// 选下一句：换一版 → 试听计划 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
     fn pick(&mut self) -> Result<Option<RenderCandidate>, ProjectError> {
         // 换一版：能做的取出；已删除、已不待合成的丢掉；只是引擎满了的留在队列里
         let mut i = 0;
@@ -316,6 +319,19 @@ impl Scheduler {
                 Some(c) if self.unready(&c) => i += 1,
                 _ => {
                     self.regen.remove(i);
+                }
+            }
+        }
+        let mut i = 0;
+        while let Some(&id) = self.preview.get(i) {
+            match self.project.find_candidate(id)? {
+                Some(c) if self.renderable(&c) => {
+                    self.preview.remove(i);
+                    return Ok(Some(c));
+                }
+                Some(c) if self.unready(&c) => i += 1,
+                _ => {
+                    self.preview.remove(i);
                 }
             }
         }

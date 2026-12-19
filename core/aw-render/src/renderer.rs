@@ -76,6 +76,7 @@ pub(crate) enum Command {
     Pause,
     Resume,
     Regenerate(i64, Reply<()>),
+    Preview(Vec<i64>),
     Gc(Reply<GcStats>),
     Shutdown(Option<futures::channel::oneshot::Sender<()>>),
 }
@@ -200,6 +201,12 @@ impl Renderer {
     /// 从暂停或“引擎不可用”中恢复。
     pub fn resume(&self) {
         self.send(Command::Resume);
+    }
+
+    /// 试听计划：这些句子在“换一版”之后、播放提示之前优先合成（不排章、不改 nonce），
+    /// 已就绪的直接跳过；结果进正常缓存。
+    pub fn enqueue_preview(&self, segment_ids: Vec<i64>) {
+        self.send(Command::Preview(segment_ids));
     }
 
     /// 换一版：nonce + 1，最高优先级重做。

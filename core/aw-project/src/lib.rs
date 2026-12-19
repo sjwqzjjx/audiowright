@@ -13,6 +13,7 @@ mod create;
 mod error;
 mod lexicon;
 mod model;
+mod preview;
 mod project;
 mod read;
 mod render_query;
@@ -35,6 +36,7 @@ pub use model::{
     AgeGroup, CastingState, ChapterKind, CreateOptions, Emotion, Gender, JobState, Progress,
     ProjectSummary, SegmentKind, SegmentStatus, Structure, intensity_tier,
 };
+pub use preview::PreviewChapter;
 pub use project::Project;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
 pub use render_query::{
