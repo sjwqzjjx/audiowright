@@ -41,6 +41,10 @@ final class M1AcceptanceTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["AW_ACCEPTANCE"] == "1" else {
             throw XCTSkip("M1 验收只在 AW_ACCEPTANCE=1 时跑（scripts/m1-acceptance.sh）")
         }
+        // 要求跑验收却找不到模型：算失败，不能 XCTSkip（脚本会把跳过当成假通过）
+        guard LiveService.modelsDirectory != nil else {
+            return XCTFail("AW_ACCEPTANCE=1 但没有 AW_MODELS_DIR，验收没有跑")
+        }
         _ = try LiveService.requireModels()
         await LiveService.killLeftovers()
         let out = try outputDirectory()
@@ -68,6 +72,7 @@ final class M1AcceptanceTests: XCTestCase {
         let renderStart = Date()
         await renderer.enqueueBook()
         var firstPassFailed = try await waitRendered(store, renderer)
+        guard firstPassFailed != UInt32.max else { return }
         var retried = 0
         if firstPassFailed > 0 {
             // 像用户点“重试”一样把失败句重做一轮
@@ -128,9 +133,11 @@ final class M1AcceptanceTests: XCTestCase {
         let deadline = Date().addingTimeInterval(Self.renderTimeout)
         var lastLog = Date.distantPast
         while Date() < deadline {
-            if case .engineUnavailable(let message) = renderer.state {
-                XCTFail("引擎不可用：\(message)")
-                throw XCTSkip("引擎不可用")
+            switch renderer.state {
+            case .engineUnavailable(let message), .storageUnavailable(let message):
+                XCTFail("渲染暂停：\(message)")
+                return UInt32.max
+            default: break
             }
             await store.refreshAllStatuses()
             if let s = store.bookStatus, s.total > 0 {
