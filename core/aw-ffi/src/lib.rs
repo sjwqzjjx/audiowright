@@ -46,9 +46,9 @@ pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};
 pub use export::{
-    AacEncoderSetup, AacFrameEncoder, EncoderError, ExportError, ExportFileKind, ExportListener,
-    ExportOptions, ExportPhase, ExportProgress, ExportSplit, ExportedChapter, ExportedFile,
-    UnreadySegment, export_book,
+    AacEncoderSetup, AacFrameEncoder, EncoderError, ExportCoverChoice, ExportError, ExportFileKind,
+    ExportListener, ExportMetadata, ExportOptions, ExportPhase, ExportProgress, ExportSettings,
+    ExportSplit, ExportedChapter, ExportedFile, LoudnessPreset, UnreadySegment, export_book,
 };
 pub use import::{
     ChapterKind, ImportNodeKind, ImportPreview, ImportProgressListener, ImportSession, PreviewNode,

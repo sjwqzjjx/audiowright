@@ -246,7 +246,9 @@ async fn whole_book_m4b_chapters() {
     }
     let bytes = std::fs::read(&file.path).unwrap();
     assert_eq!(&bytes[4..8], b"ftyp");
-    assert_eq!(names(out.path()), [format!("{}.m4b", title(&f))]);
+    // M2 §11-4：M4B 旁边另出同名 cue 表
+    let t = title(&f);
+    assert_eq!(names(out.path()), [format!("{t}.cue.txt"), format!("{t}.m4b")]);
 }
 
 #[tokio::test]
@@ -529,8 +531,10 @@ async fn concurrent_exports_to_same_dir_do_not_collide() {
     assert_eq!(
         names(out.path()),
         [
+            format!("{t} (2).cue.txt"),
             format!("{t} (2).m4b"),
             format!("{t} (2).srt"),
+            format!("{t}.cue.txt"),
             format!("{t}.m4b"),
             format!("{t}.srt"),
         ]

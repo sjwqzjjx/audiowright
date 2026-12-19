@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aw_dsp::{
-    ChapterPlan, DspError, PauseRules, Segment, SegmentAnalysis, SegmentKind as DspKind, WavSource,
-    analyze_segment, measure_chapter_cancellable, plan_chapter_with,
+    ChapterLevels, ChapterPlan, DspError, PauseRules, Segment, SegmentAnalysis,
+    SegmentKind as DspKind, WavSource, analyze_segment, measure_chapter_levels_cancellable,
+    plan_chapter_with,
 };
 use aw_project::{AssemblySegment, SegmentKind, SegmentStatus};
 
@@ -158,7 +159,8 @@ pub(crate) struct Planned {
     pub complete: bool,
     /// 可以输出的样本数：整章时等于总长；前缀时到前缀最后一句结束。
     pub limit: u64,
-    measured: OnceLock<f64>,
+    /// 第一遍的测量值（积分响度和 RMS，与响度预设无关；增益在开流时按预设算）。
+    measured: OnceLock<ChapterLevels>,
 }
 
 impl Planned {
@@ -180,10 +182,15 @@ impl Planned {
 
     /// 积分响度（第一遍），算过就直接用。前缀计划时是“已就绪部分”的估计值。
     pub fn measured(&self, stop: &dyn Fn() -> bool) -> Result<f64, DspError> {
+        Ok(self.levels(stop)?.lufs)
+    }
+
+    /// 积分响度和 RMS（第一遍，一次测出），算过就直接用。
+    pub fn levels(&self, stop: &dyn Fn() -> bool) -> Result<ChapterLevels, DspError> {
         if let Some(&v) = self.measured.get() {
             return Ok(v);
         }
-        let v = measure_chapter_cancellable(&self.plan, &self.segments, stop)?;
+        let v = measure_chapter_levels_cancellable(&self.plan, &self.segments, stop)?;
         Ok(*self.measured.get_or_init(|| v))
     }
 

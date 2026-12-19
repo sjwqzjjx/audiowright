@@ -7,6 +7,7 @@ mod api;
 mod layout;
 mod naming;
 mod run;
+mod settings;
 mod srt;
 
 pub use api::{
@@ -14,6 +15,7 @@ pub use api::{
     ExportOptions, ExportPhase, ExportProgress, ExportedChapter, ExportedFile, UnreadySegment,
     export_book,
 };
+pub use settings::{ExportCoverChoice, ExportMetadata, ExportSettings, LoudnessPreset};
 
 /// 怎么拆分输出文件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

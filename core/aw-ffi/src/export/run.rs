@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use aw_dsp::MasteredStream;
-use aw_export::{Chapter, FileKind, Gapless, M4bMeta, M4bWriter};
-use aw_project::{BookInfo, SegmentKind};
+use aw_dsp::{MasteredStream, OutputMeter};
+use aw_export::{Chapter, FileKind, Gapless, M4bMeta, M4bWriter, format_cue};
+use aw_project::SegmentKind;
 
 use super::api::{
     AacFrameEncoder, ExportError, ExportFileKind, ExportListener, ExportOptions, ExportPhase,
@@ -19,6 +19,7 @@ use super::api::{
 };
 use super::layout::{FileChapter, FilePlan, plan_files};
 use super::naming::{Reserved, reserve_base};
+use super::settings::{self, ExportSettings, LoudnessPreset};
 use super::srt::{Cue, format_srt};
 use crate::assemble::{ChapterInput, Planned, load_chapter, planned_chapter};
 use crate::project::Project;
@@ -51,7 +52,9 @@ struct Context {
     reader: aw_project::Project,
     project_dir: PathBuf,
     out_dir: PathBuf,
-    meta_author: String,
+    /// 导入时的书名（文件的元数据标题以它开头时换成设置里的书名）。
+    book_title: String,
+    settings: ExportSettings,
     cover: Option<Vec<u8>>,
     files: Vec<FilePlan>,
     inputs: HashMap<i64, ChapterInput>,
@@ -61,13 +64,13 @@ struct Context {
     srt: bool,
 }
 
-/// 封面只认 JPEG（`covr` 按 JPEG 写）。
-fn read_cover(project_dir: &Path, book: &BookInfo, warnings: &mut Vec<String>) -> Option<Vec<u8>> {
-    let rel = book.cover_path.as_ref()?;
-    match std::fs::read(project_dir.join(rel)) {
-        Ok(bytes) if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) => Some(bytes),
+/// 读设置里选的封面；读不出或不是 JPEG / PNG 时不写封面，给一条警告。
+fn read_cover(path: Option<PathBuf>, warnings: &mut Vec<String>) -> Option<Vec<u8>> {
+    let path = path?;
+    match std::fs::read(&path) {
+        Ok(bytes) if aw_export::cover_format(&bytes).is_some() => Some(bytes),
         Ok(_) => {
-            warnings.push("封面不是 JPEG，没有写进文件".into());
+            warnings.push("封面不是 JPEG 或 PNG，没有写进文件".into());
             None
         }
         Err(e) => {
@@ -77,6 +80,14 @@ fn read_cover(project_dir: &Path, book: &BookInfo, warnings: &mut Vec<String>) -
             ));
             None
         }
+    }
+}
+
+/// 文件的元数据标题：以导入书名开头时（整本“书名”、每卷“书名 · 卷名”）换成设置里的书名。
+fn retitle(meta_title: &str, book_title: &str, title: &str) -> String {
+    match meta_title.strip_prefix(book_title) {
+        Some(rest) => format!("{title}{rest}"),
+        None => meta_title.to_string(),
     }
 }
 
@@ -133,12 +144,15 @@ impl Context {
         }
         let project_dir = reader.path().to_path_buf();
         let mut warnings = Vec::new();
-        let cover = read_cover(&project_dir, &book, &mut warnings);
+        let stored = settings::load(&reader)?;
+        let cover_path = settings::cover_file(&stored, &project_dir, stored.settings.cover);
+        let cover = read_cover(cover_path, &mut warnings);
         Ok(Self {
             reader,
             project_dir,
             out_dir,
-            meta_author: book.author.unwrap_or_default(),
+            book_title: book.title,
+            settings: stored.settings,
             cover,
             files,
             inputs,
@@ -276,18 +290,32 @@ impl Job<'_> {
         Ok(planned)
     }
 
-    /// 拼接一章并交给编码器，累加喂入的样本数。
-    fn encode_chapter(&self, planned: &Planned, enc: &mut Encoding) -> Result<(), ExportError> {
-        let measured = planned.measured(&|| self.cancel.is_cancelled())?;
-        let mut stream =
-            MasteredStream::owned(planned.plan.clone(), planned.segments.clone(), measured);
+    /// 按响度预设拼接一章并交给编码器，累加喂入的样本数；返回没达到预设要求的项（中文）。
+    fn encode_chapter(
+        &self,
+        planned: &Planned,
+        enc: &mut Encoding,
+    ) -> Result<Vec<String>, ExportError> {
+        let levels = planned.levels(&|| self.cancel.is_cancelled())?;
+        let preset = self.ctx.settings.loudness.dsp();
+        let mut stream = MasteredStream::owned_with_preset(
+            planned.plan.clone(),
+            planned.segments.clone(),
+            levels,
+            preset,
+        );
+        let mut meter = (self.ctx.settings.loudness != LoudnessPreset::Standard)
+            .then(|| OutputMeter::new(enc.sample_rate));
         while let Some(block) = stream.next_block(enc.sample_rate as usize)? {
             self.check_cancel()?;
+            if let Some(m) = meter.as_mut() {
+                m.feed(&block);
+            }
             enc.pcm_samples += block.len() as u64;
             let bytes: Vec<u8> = block.iter().flat_map(|v| v.to_le_bytes()).collect();
             enc.writer.push_frames(&self.encoder.encode(bytes)?)?;
         }
-        Ok(())
+        Ok(meter.map_or_else(Vec::new, |m| preset.check(&m.stats())))
     }
 
     /// 本章每个有声句一条字幕（时间加上章起点）。
@@ -320,20 +348,39 @@ impl Job<'_> {
     }
 }
 
-/// 输出路径：同名的 m4b/m4a 和 srt 都不存在，并已用占位文件占住。
-fn output_paths(
-    ctx: &Context,
-    plan: &FilePlan,
-) -> Result<(PathBuf, Option<PathBuf>, Reserved), ExportError> {
+/// cue 表的扩展名（`<名>.cue.txt`）。
+const CUE_EXT: &str = "cue.txt";
+
+/// 一个输出文件的各个路径。
+struct OutputPaths {
+    audio: PathBuf,
+    srt: Option<PathBuf>,
+    /// 只有 M4B 才写 cue 表（每章一个的 M4A 只有一章）。
+    cue: Option<PathBuf>,
+}
+
+/// 输出路径：同名的 m4b/m4a、srt、cue.txt 都不存在，并已用占位文件占住。
+fn output_paths(ctx: &Context, plan: &FilePlan) -> Result<(OutputPaths, Reserved), ExportError> {
     let ext = match plan.kind {
         FileKind::M4b => "m4b",
         FileKind::M4a => "m4a",
     };
-    let exts: &[&str] = if ctx.srt { &[ext, "srt"] } else { &[ext] };
-    let (base, reserved) = reserve_base(&ctx.out_dir, &plan.base_name, exts)?;
-    let out = ctx.out_dir.join(format!("{base}.{ext}"));
-    let srt = ctx.srt.then(|| ctx.out_dir.join(format!("{base}.srt")));
-    Ok((out, srt, reserved))
+    let cue = plan.kind == FileKind::M4b;
+    let mut exts = vec![ext];
+    if ctx.srt {
+        exts.push("srt");
+    }
+    if cue {
+        exts.push(CUE_EXT);
+    }
+    let (base, reserved) = reserve_base(&ctx.out_dir, &plan.base_name, &exts)?;
+    let at = |e: &str| ctx.out_dir.join(format!("{base}.{e}"));
+    let paths = OutputPaths {
+        audio: at(ext),
+        srt: ctx.srt.then(|| at("srt")),
+        cue: cue.then(|| at(CUE_EXT)),
+    };
+    Ok((paths, reserved))
 }
 
 fn write_file(
@@ -341,7 +388,8 @@ fn write_file(
     plan: &FilePlan,
     tracker: &mut Tracker,
 ) -> Result<ExportedFile, ExportError> {
-    let (out, srt_path, reserved) = output_paths(job.ctx, plan)?;
+    let (paths, reserved) = output_paths(job.ctx, plan)?;
+    let out = paths.audio.clone();
     let mut enc: Option<Encoding> = None;
     let mut chapters = Vec::new();
     let mut cues = Vec::new();
@@ -389,14 +437,18 @@ fn write_file(
         if job.ctx.srt {
             cues.extend(job.cues(ch.chapter_id, &planned, start_ms)?);
         }
-        job.encode_chapter(&planned, e)?;
+        warnings.extend(
+            job.encode_chapter(&planned, e)?
+                .into_iter()
+                .map(|w| format!("{}：{w}", ch.title)),
+        );
         tracker.chapter_done += 1;
     }
     let enc = enc.ok_or_else(|| ExportError::Nothing {
         message: format!("「{}」里没有任何声音", plan.meta_title),
     })?;
     tracker.emit(ExportPhase::Writing);
-    let file = finish_file(job, plan, enc, &out, srt_path, chapters, &cues, warnings)?;
+    let file = finish_file(job, plan, enc, &paths, chapters, &cues, warnings)?;
     reserved.commit();
     Ok(file)
 }
@@ -406,8 +458,7 @@ fn finish_file(
     job: &Job,
     plan: &FilePlan,
     mut enc: Encoding,
-    out: &Path,
-    srt_path: Option<PathBuf>,
+    paths: &OutputPaths,
     chapters: Vec<ExportedChapter>,
     cues: &[Cue],
     warnings: Vec<String>,
@@ -418,14 +469,12 @@ fn finish_file(
         priming_samples: enc.priming,
         valid_samples: enc.pcm_samples,
     });
-    let srt_temp = match &srt_path {
-        Some(p) => {
-            let temp = TempFile(p.with_extension("srt.partial"));
-            std::fs::write(&temp.0, format_srt(cues))?;
-            Some(temp)
-        }
-        None => None,
-    };
+    let out = paths.audio.as_path();
+    let srt_temp = paths
+        .srt
+        .as_ref()
+        .map(|p| write_temp(p, &format_srt(cues)))
+        .transpose()?;
     let marks: Vec<Chapter> = match plan.kind {
         FileKind::M4b => chapters
             .iter()
@@ -436,18 +485,24 @@ fn finish_file(
             .collect(),
         FileKind::M4a => Vec::new(),
     };
-    let meta = M4bMeta {
-        title: plan.meta_title.clone(),
-        author: job.ctx.meta_author.clone(),
-        cover: job.ctx.cover.clone(),
-        ..M4bMeta::default()
-    };
-    enc.writer.finish(&marks, &meta)?;
-    if let (Some(temp), Some(dest)) = (&srt_temp, &srt_path)
-        && let Err(e) = std::fs::rename(&temp.0, dest)
-    {
-        let _ = std::fs::remove_file(out);
-        return Err(e.into());
+    let cue_temp = paths
+        .cue
+        .as_ref()
+        .map(|p| write_temp(p, &format_cue(&marks)))
+        .transpose()?;
+    enc.writer.finish(&marks, &file_meta(job.ctx, plan))?;
+    // 音频写好以后再把字幕和 cue 表改名到位；任何一个失败就删掉已经到位的，不留半套文件
+    let mut placed: Vec<&Path> = vec![out];
+    for (temp, dest) in [(&srt_temp, &paths.srt), (&cue_temp, &paths.cue)] {
+        if let (Some(temp), Some(dest)) = (temp, dest) {
+            if let Err(e) = std::fs::rename(&temp.0, dest) {
+                placed.iter().for_each(|p| {
+                    let _ = std::fs::remove_file(p);
+                });
+                return Err(e.into());
+            }
+            placed.push(dest);
+        }
     }
     let rate = u64::from(enc.sample_rate);
     Ok(ExportedFile {
@@ -458,9 +513,33 @@ fn finish_file(
         },
         duration_ms: (enc.pcm_samples * 1000 + rate / 2) / rate,
         chapters,
-        srt_path: srt_path.map(|p| p.to_string_lossy().into_owned()),
+        srt_path: paths.srt.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        cue_path: paths.cue.as_ref().map(|p| p.to_string_lossy().into_owned()),
         warnings,
     })
+}
+
+/// 写到 `<dest>.partial`，等音频文件写好再改名。
+fn write_temp(dest: &Path, text: &str) -> Result<TempFile, ExportError> {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".partial");
+    let temp = TempFile(dest.with_file_name(name));
+    std::fs::write(&temp.0, text)?;
+    Ok(temp)
+}
+
+/// 一个输出文件的元数据：设置里的书名、作者、朗读者等，加上封面。
+fn file_meta(ctx: &Context, plan: &FilePlan) -> M4bMeta {
+    let m = &ctx.settings.metadata;
+    M4bMeta {
+        title: retitle(&plan.meta_title, &ctx.book_title, &m.title),
+        author: m.author.clone(),
+        narrator: m.narrator.clone(),
+        year: m.year.clone(),
+        genre: m.genre.clone(),
+        description: m.description.clone(),
+        cover: ctx.cover.clone(),
+    }
 }
 
 /// `export_book` 的同步主体（在 blocking 线程上跑）。

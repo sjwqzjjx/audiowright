@@ -8,8 +8,9 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use aw_ffi::{
-    AacEncoderSetup, AacFrameEncoder, CancelToken, EncoderError, ExportError, ExportListener,
-    ExportOptions, ExportProgress, ExportSplit, ExportedFile, export_book,
+    AacEncoderSetup, AacFrameEncoder, CancelToken, EncoderError, ExportCoverChoice, ExportError,
+    ExportListener, ExportMetadata, ExportOptions, ExportProgress, ExportSettings, ExportSplit,
+    ExportedFile, LoudnessPreset, ProjectError, export_book,
 };
 use common::{Fixture, create, f32le, narrated, ready_chapter};
 
@@ -113,4 +114,236 @@ async fn standard_preset_export_pcm_is_unchanged_from_m1() {
         (pcm.len(), hash(&pcm)),
         (557_760, 4_368_939_203_660_359_564)
     );
+}
+
+fn standard_hash(pcm: &[f32]) -> (usize, u64) {
+    (pcm.len(), hash(pcm))
+}
+
+const M1_WHOLE_BOOK: (usize, u64) = (557_760, 4_368_939_203_660_359_564);
+
+fn rms_db(s: &[f32]) -> f64 {
+    let sum: f64 = s.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    10.0 * (sum / s.len() as f64).log10()
+}
+
+fn peak_db(s: &[f32]) -> f64 {
+    20.0 * f64::from(s.iter().fold(0f32, |m, v| m.max(v.abs()))).log10()
+}
+
+fn with_loudness(f: &Fixture, preset: LoudnessPreset) {
+    let s = f.project.export_settings().unwrap();
+    f.project
+        .save_export_settings(ExportSettings {
+            loudness: preset,
+            ..s
+        })
+        .unwrap();
+}
+
+#[test]
+fn default_settings_come_from_the_imported_book() {
+    let f = create();
+    let s = f.project.export_settings().unwrap();
+    let summary = f.project.summary().unwrap();
+    assert_eq!(s.loudness, LoudnessPreset::Standard);
+    assert_eq!(s.metadata.title, summary.title);
+    assert_eq!(s.metadata.author, summary.author.unwrap_or_default());
+    assert_eq!(
+        (
+            s.metadata.narrator.as_str(),
+            s.metadata.year.as_str(),
+            s.metadata.genre.as_str(),
+            s.metadata.description.as_str()
+        ),
+        ("", "", "", "")
+    );
+    // TXT 没有封面
+    assert_eq!(s.cover, ExportCoverChoice::NoCover);
+    assert_eq!(
+        f.project
+            .export_cover_path(ExportCoverChoice::Imported)
+            .unwrap(),
+        None
+    );
+}
+
+fn sample_metadata() -> ExportMetadata {
+    ExportMetadata {
+        title: "改过的书名".into(),
+        author: "作者甲".into(),
+        narrator: "朗读者乙".into(),
+        year: "2026".into(),
+        genre: "武侠".into(),
+        description: "简介。".into(),
+    }
+}
+
+#[test]
+fn settings_round_trip_per_book() {
+    let f = create();
+    let s = ExportSettings {
+        loudness: LoudnessPreset::Acx,
+        metadata: sample_metadata(),
+        cover: ExportCoverChoice::NoCover,
+    };
+    f.project.save_export_settings(s.clone()).unwrap();
+    assert_eq!(f.project.export_settings().unwrap(), s);
+    let reopened = aw_ffi::Project::open(f.path.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(reopened.export_settings().unwrap(), s);
+}
+
+#[test]
+fn rejects_invalid_settings() {
+    let f = create();
+    let base = f.project.export_settings().unwrap();
+    let bad_title = ExportSettings {
+        metadata: ExportMetadata {
+            title: "  ".into(),
+            ..sample_metadata()
+        },
+        ..base.clone()
+    };
+    assert!(matches!(
+        f.project.save_export_settings(bad_title),
+        Err(ProjectError::Invalid { .. })
+    ));
+    // 选了自定义封面但还没有设置图片
+    let no_custom = ExportSettings {
+        cover: ExportCoverChoice::Custom,
+        ..base
+    };
+    assert!(matches!(
+        f.project.save_export_settings(no_custom),
+        Err(ProjectError::Invalid { .. })
+    ));
+}
+
+const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+
+#[test]
+fn custom_cover_is_copied_into_the_project() {
+    let f = create();
+    let src = f.dir.path().join("封面.png");
+    std::fs::write(&src, PNG).unwrap();
+    let s = f
+        .project
+        .set_export_cover_image(src.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(s.cover, ExportCoverChoice::Custom);
+    std::fs::remove_file(&src).unwrap();
+    let path = f
+        .project
+        .export_cover_path(ExportCoverChoice::Custom)
+        .unwrap()
+        .expect("自定义封面");
+    assert_eq!(std::fs::read(&path).unwrap(), PNG);
+    assert!(path.starts_with(f.path.to_string_lossy().as_ref()));
+
+    let gif = f.dir.path().join("x.gif");
+    std::fs::write(&gif, b"GIF89a....").unwrap();
+    assert!(matches!(
+        f.project
+            .set_export_cover_image(gif.to_string_lossy().into_owned()),
+        Err(ProjectError::Invalid { .. })
+    ));
+}
+
+#[tokio::test]
+async fn presets_change_export_loudness_and_standard_stays_m1() {
+    let f = create();
+    ready_all(&f);
+    let pcm_for = |preset| {
+        with_loudness(&f, preset);
+        let out = tempfile::tempdir().unwrap();
+        let f = &f;
+        async move {
+            let (r, enc) = export(f, out.path(), ExportSplit::WholeBook).await;
+            let files = r.expect("导出");
+            (enc.files.lock().unwrap()[0].clone(), files)
+        }
+    };
+    let (podcast, _) = pcm_for(LoudnessPreset::Podcast).await;
+    let lufs = aw_dsp::measure_lufs(&podcast, common::SR).unwrap();
+    assert!((lufs + 16.0).abs() <= 1.0, "播客 {lufs} LUFS");
+    let (acx, files) = pcm_for(LoudnessPreset::Acx).await;
+    let rms = rms_db(&acx);
+    assert!((-23.0..=-18.0).contains(&rms), "ACX RMS {rms}");
+    assert!(peak_db(&acx) <= -3.0 + 1e-6);
+    // 测试音是纯正弦，句内没有间隙：底噪估计很高，要给警告
+    assert!(
+        files[0].warnings.iter().any(|w| w.contains("底噪")),
+        "{:?}",
+        files[0].warnings
+    );
+    // 换回标准：不能用到上一档的结果
+    let (standard, files) = pcm_for(LoudnessPreset::Standard).await;
+    assert_eq!(standard_hash(&standard), M1_WHOLE_BOOK);
+    assert!(!files[0].warnings.iter().any(|w| w.contains("ACX")));
+}
+
+#[tokio::test]
+async fn m4b_carries_metadata_and_cue_matches_chapters() {
+    let f = create();
+    ready_all(&f);
+    let src = f.dir.path().join("c.png");
+    std::fs::write(&src, PNG).unwrap();
+    f.project
+        .set_export_cover_image(src.to_string_lossy().into_owned())
+        .unwrap();
+    let s = f.project.export_settings().unwrap();
+    f.project
+        .save_export_settings(ExportSettings {
+            metadata: sample_metadata(),
+            ..s
+        })
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (r, _) = export(&f, out.path(), ExportSplit::WholeBook).await;
+    let file = r.expect("导出").remove(0);
+    let data = std::fs::read(&file.path).unwrap();
+    let has = |needle: &[u8]| data.windows(needle.len()).any(|w| w == needle);
+    for text in ["改过的书名", "作者甲", "朗读者乙", "2026", "武侠", "简介。"] {
+        assert!(has(text.as_bytes()), "M4B 里没有 {text}");
+    }
+    for key in [
+        b"\xA9wrt", b"\xA9day", b"\xA9gen", b"desc", b"ldes", b"covr",
+    ] {
+        assert!(has(key), "缺少 {:?}", String::from_utf8_lossy(key));
+    }
+    assert!(has(PNG));
+    let cue_path = file.cue_path.clone().expect("有 cue 表");
+    assert!(cue_path.ends_with(".cue.txt"));
+    let cue = std::fs::read_to_string(&cue_path).unwrap();
+    let expected: String = file
+        .chapters
+        .iter()
+        .map(|c| {
+            let s = c.start_ms / 1000;
+            format!(
+                "{:02}:{:02}:{:02}\t{}\n",
+                s / 3600,
+                s / 60 % 60,
+                s % 60,
+                c.title
+            )
+        })
+        .collect();
+    assert_eq!(cue, expected);
+    assert_eq!(file.chapters.len(), 3);
+}
+
+#[tokio::test]
+async fn per_chapter_export_writes_no_cue() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let (r, _) = export(&f, out.path(), ExportSplit::PerChapter).await;
+    let files = r.expect("导出");
+    assert!(files.iter().all(|f| f.cue_path.is_none()));
+    let names: Vec<String> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.ends_with(".cue.txt")), "{names:?}");
 }
