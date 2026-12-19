@@ -26,7 +26,7 @@ enum SmokeFixture {
             model.beginImport()
         case .import2, .import3, .importProgress:
             await openImport(page, model)
-        case .studio, .studioFlat, .drawer, .queue, .settings, .play, .buffering:
+        case .studio, .studioFlat, .drawer, .queue, .settings, .play, .buffering, .skip, .pending, .cache, .cacheDone, .storageError:
             await openStudio(page, model, launch: launch)
         case .export, .exportProgress, .exportDone, .exportFailed, .exportLimit:
             await openExport(page, model)
@@ -77,6 +77,12 @@ enum SmokeFixture {
 
     private static func openStudio(_ page: SmokePage, _ model: AppModel, launch: LaunchOptions) async {
         guard let (url, _) = await create("青崖录", text: SmokeBooks.volumes) else { return }
+        if page == .storageError {
+            // 缓存目录只读：模拟外置盘只读 / 断开，渲染器写第一句就暂停并显示横幅
+            let audio = url.appendingPathComponent("cache/audio", isDirectory: true)
+            try? FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: audio.path)
+        }
         await model.open(url: url)
         guard let store = model.project else { return }
         switch page {
@@ -100,8 +106,38 @@ enum SmokeFixture {
             // 暂停渲染后从章首播：第一句还没合成，播放条显示“等待合成”
             model.renderer?.pause()
             await model.togglePlayback()
+        case .skip:
+            // 第 9 句会失败：从第 6 句开始播，播过它时播放条提示“第 9 句合成失败，已跳过 · 重试”
+            await waitSettled(store, count: 14)
+            store.selectedSegmentID = store.segments.dropFirst(5).first?.id
+            await model.togglePlayback()
+            for _ in 0..<200 where model.player?.skipNotice == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        case .pending:
+            // 渲染器暂停后点第 21 句：位置定到它，显示“正在合成这一句…”
+            await waitReady(store, count: 3)
+            model.renderer?.pause()
+            let target = store.segments.dropFirst(20).first?.id
+            store.selectedSegmentID = target
+            if let target { await model.play(from: target) }
+        case .cache, .cacheDone:
+            // 放一个 3 MB 的孤儿缓存文件，打开“存放位置”，统计后点“清理缓存…”
+            await waitReady(store, count: 6)
+            let orphan = store.url.appendingPathComponent("cache/audio/ef/\(String(repeating: "ef", count: 32)).wav")
+            try? FileManager.default.createDirectory(at: orphan.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(count: 3 * 1_048_576).write(to: orphan)
+            model.openSettings(.storage)
+            await model.cacheCleanup.measure(store: store)
+            model.cacheCleanup.askConfirm()
+            if page == .cacheDone { await model.cacheCleanup.clean(store: store, renderer: model.renderer) }
         default:
             break
+        }
+    }
+
+    /// 等前 count 句都有结果（就绪或失败）。
+    static func waitSettled(_ store: ProjectStore, count: Int) async {
+        for _ in 0..<300 where store.segments.prefix(count).contains(where: { $0.status != .ready && $0.status != .failed }) {
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 

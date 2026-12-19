@@ -9,6 +9,8 @@ enum SmokePage: String, CaseIterable {
     case import1, import2, import3, importProgress = "import-progress"
     case studio, studioFlat = "studio-flat", drawer, queue, settings
     case play, buffering
+    /// 修复冒烟：播放跳过失败句、等待合成某句、清理缓存、磁盘错误横幅。
+    case skip, pending, cache, cacheDone = "cache-done", storageError = "storage-error"
     case export, exportProgress = "export-progress", exportDone = "export-done", exportFailed = "export-failed"
     case exportLimit = "export-limit"
 }
