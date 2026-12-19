@@ -33,19 +33,24 @@ public struct SynthesisRequest: Codable, Sendable, Equatable {
     public var seed: UInt64
     /// nil 表示自动选择。
     public var model: ModelID?
+    /// Qwen3-TTS CustomVoice 的情绪指令（M2）；nil 表示平静。M1 的消息没有这个字段，解码为 nil。
+    public var instruct: String?
 
     public static let maxTextLength = 2000
+    public static let maxInstructLength = 200
 
-    public init(id: String, text: String, voice: String, language: String, seed: UInt64, model: ModelID? = nil) {
+    public init(id: String, text: String, voice: String, language: String, seed: UInt64, model: ModelID? = nil,
+                instruct: String? = nil) {
         self.id = id
         self.text = text
         self.voice = voice
         self.language = language
         self.seed = seed
         self.model = model
+        self.instruct = instruct
     }
 
-    /// 去掉文本首尾空白，voice、language 转小写；不合法则抛 invalidRequest。
+    /// 去掉文本和指令首尾空白（空指令变 nil），voice、language 转小写；不合法则抛 invalidRequest。
     public func validated() throws(InferenceError) -> SynthesisRequest {
         guard !id.isEmpty else { throw InferenceError(.invalidRequest, "请求 id 不能为空") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,8 +58,13 @@ public struct SynthesisRequest: Codable, Sendable, Equatable {
         guard trimmed.count <= Self.maxTextLength else {
             throw InferenceError(.invalidRequest, "文本超过 \(Self.maxTextLength) 字上限")
         }
+        let instruction = instruct?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (instruction?.count ?? 0) <= Self.maxInstructLength else {
+            throw InferenceError(.invalidRequest, "情绪指令超过 \(Self.maxInstructLength) 字上限")
+        }
         var copy = self
         copy.text = trimmed
+        copy.instruct = instruction?.isEmpty == false ? instruction : nil
         copy.voice = voice.lowercased()
         copy.language = language.lowercased()
         return copy

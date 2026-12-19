@@ -33,13 +33,14 @@ final class XpcTtsEngine: TtsEngine {
         return TtsAudio(sampleRate: sampleRate, modelId: meta.modelID.rawValue, pcmF32le: output.pcm)
     }
 
-    /// voice_id 必须是 `qwen3:<音色>`；model 一律自动选择。
+    /// voice_id 必须是 `qwen3:<音色>`；model 一律自动选择；情绪指令原样透传（服务端校验长度）。
     static func request(from req: TtsRequest, id: String) throws(EngineError) -> SynthesisRequest {
         guard req.voiceId.hasPrefix(voicePrefix) else {
             throw .Unavailable(message: "不支持的声音：\(req.voiceId)")
         }
         let voice = String(req.voiceId.dropFirst(voicePrefix.count))
-        return SynthesisRequest(id: id, text: req.text, voice: voice, language: req.language, seed: req.seed, model: nil)
+        return SynthesisRequest(id: id, text: req.text, voice: voice, language: req.language, seed: req.seed, model: nil,
+                                instruct: req.instruct)
     }
 
     static func engineError(from error: InferenceError) -> EngineError {

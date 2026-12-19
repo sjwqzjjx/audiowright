@@ -35,13 +35,15 @@ final class MLXSpeechSynthesizer: SpeechSynthesizer, @unchecked Sendable {
         return MLXSpeechSynthesizer(model: qwen)
     }
 
-    /// 固定种子、按 0.8 秒小块流式解码，拼成整句。任务取消时抛 CancellationError。
+    /// 固定种子、按 0.8 秒小块流式解码，拼成整句。有情绪指令时按 CustomVoice 约定拼进 voice。
+    /// 任务取消时抛 CancellationError。
     func synthesize(_ job: WorkerJob) async throws -> [Float] {
         let model = self.model
+        let voice = CustomVoicePrompt.voice(speaker: job.voice, instruct: job.instruct)
         return try await withRandomState(MLXRandom.RandomState(seed: job.seed)) {
             var samples = [Float]()
             for try await event in model.generateStream(
-                text: job.text, voice: job.voice, refAudio: nil, refText: nil, language: job.language,
+                text: job.text, voice: voice, refAudio: nil, refText: nil, language: job.language,
                 generationParameters: model.defaultGenerationParameters,
                 streamingInterval: Self.streamingInterval) {
                 try Task.checkCancellation()
