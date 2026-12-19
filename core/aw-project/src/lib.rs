@@ -20,8 +20,8 @@ pub use create::{NARRATOR, create_project};
 pub use error::ProjectError;
 pub use lexicon::LexiconEntry;
 pub use model::{
-    ChapterKind, CreateOptions, JobState, Progress, ProjectSummary, SegmentKind, SegmentStatus,
-    Structure,
+    AgeGroup, CastingState, ChapterKind, CreateOptions, Emotion, Gender, JobState, Progress,
+    ProjectSummary, SegmentKind, SegmentStatus, Structure,
 };
 pub use project::Project;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};

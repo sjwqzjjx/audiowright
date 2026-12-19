@@ -7,7 +7,7 @@ use aw_text::Lang;
 use rusqlite::{Row, params};
 
 use crate::{
-    ChapterKind, Project, ProjectError, ProjectSummary, SegmentKind, SegmentStatus, Structure,
+    ChapterKind, Emotion, Project, ProjectError, ProjectSummary, SegmentKind, SegmentStatus, Structure,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub struct ChapterInfo {
     pub segment_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SegmentInfo {
     pub id: i64,
     pub chapter_id: i64,
@@ -62,12 +62,25 @@ pub struct SegmentInfo {
     pub lang: Lang,
     pub pause_ms: Option<u32>,
     pub status: SegmentStatus,
+    /// 说话人（新建项目时所有句子都是旁白角色）。
+    pub character_id: Option<i64>,
+    /// 台词的情绪；没选角过为空（按平静）。
+    pub emotion: Option<Emotion>,
+    /// 情绪强度 0–1；没选角过为空。
+    pub intensity: Option<f32>,
+    /// 说话人判断的置信度；低于 0.8 界面标黄。
+    pub confidence: f32,
+    /// 用户手动改过说话人：选角和批量改都跳过它。
+    pub speaker_locked: bool,
 }
 
 const SEGMENT_COLUMNS: &str = "id, chapter_id, idx, para_idx, kind, text_raw, text_spoken, \
-     spoken_override, lang, pause_ms, status";
+     spoken_override, lang, pause_ms, status, character_id, emotion, intensity, confidence, \
+     speaker_locked";
 
-fn segment_from_row(r: &Row<'_>) -> rusqlite::Result<(SegmentInfo, String, String, String)> {
+type RawSegment = (SegmentInfo, String, String, String, Option<String>);
+
+fn segment_from_row(r: &Row<'_>) -> rusqlite::Result<RawSegment> {
     let kind: String = r.get(4)?;
     let lang: String = r.get(8)?;
     let status: String = r.get(10)?;
@@ -83,14 +96,20 @@ fn segment_from_row(r: &Row<'_>) -> rusqlite::Result<(SegmentInfo, String, Strin
         lang: Lang::Zh,
         pause_ms: r.get(9)?,
         status: SegmentStatus::Pending,
+        character_id: r.get(11)?,
+        emotion: None,
+        intensity: r.get::<_, Option<f64>>(13)?.map(|v| v as f32),
+        confidence: r.get::<_, f64>(14)? as f32,
+        speaker_locked: r.get(15)?,
     };
-    Ok((info, kind, lang, status))
+    Ok((info, kind, lang, status, r.get(12)?))
 }
 
 fn finish_segment(
-    (info, kind, lang, status): (SegmentInfo, String, String, String),
+    (info, kind, lang, status, emotion): RawSegment,
 ) -> Result<SegmentInfo, ProjectError> {
     Ok(SegmentInfo {
+        emotion: emotion.as_deref().map(Emotion::parse).transpose()?,
         kind: SegmentKind::parse(&kind)?,
         lang: Lang::from_code(&lang).unwrap_or(Lang::Zh),
         status: SegmentStatus::parse(&status)?,
