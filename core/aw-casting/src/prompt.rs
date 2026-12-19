@@ -43,7 +43,7 @@ struct Texts {
 const ZH: Texts = Texts {
     roster_system: "你是有声书的选角助手。阅读下面的小说片段，列出【本批】里开口说话的角色（已知角色也要列出）。\n\
 要求：\n\
-1. name 用书中最常用来称呼这个角色的人名（不要自己补全书里没用过的姓或名），人名优先；不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
+1. name 照抄文中出现过的人名写法，人名优先；文中有全名就用全名；文中只用“姓+称谓”称呼他（如“史密斯先生”）时保留称谓，不要截短，也不要自己补全书里没用过的姓或名。不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
 2. 第一人称叙述者“我”说话时，如果文中或你熟悉的原著能看出“我”的名字，就用名字。\n\
 3. aliases 列出文中对这个角色的其他称呼（昵称、头衔、亲属称谓、外文名等）。\n\
 4. 只被提到、没有开口的人不要列。\n\
@@ -74,7 +74,7 @@ const ZH: Texts = Texts {
 const EN: Texts = Texts {
     roster_system: "You are the casting assistant for an audiobook. Read the novel excerpt and list every character who SPEAKS in the [Batch] section (include known characters who speak).\n\
 Rules:\n\
-1. name: the name the book most often uses for this character (e.g. \"Jo\", not \"Jo March\"; do not add surnames or first names the text does not use); prefer proper names. Never use pronouns or descriptions (he, she, I, the man, his wife) as name. Known characters must keep the name from the known-character list.\n\
+1. name: copy a proper name exactly as the text writes it, keeping any title the text uses with it (\"Mr. Wilson\", \"Monsieur Defarge\", \"Mrs. Heathcliff\"); if the text uses both a short and a fuller form, use the fuller one; never add surnames, first names or titles the text does not use (\"Jo\", not \"Jo March\"). Never use pronouns or descriptions (he, she, I, the man, his wife) as name. Known characters must keep the name from the known-character list.\n\
 2. If a first-person narrator (\"I\") speaks and the text or the original work you recognize reveals the narrator's name, use that name.\n\
 3. aliases: other ways the text refers to this character (nicknames, titles, relations).\n\
 4. Do not list people who are only mentioned and never speak.\n\
