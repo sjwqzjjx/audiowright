@@ -13,6 +13,8 @@ enum SmokeFixture {
 
     static func apply(_ page: SmokePage, to model: AppModel, launch: LaunchOptions) async {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let profile = model.settings.renderProfile
+        model.engine.state = .ready(model: profile.modelName, lanes: profile.lanes)  // 假引擎：直接显示就绪
         switch page {
         case .shelf, .shelfList:
             await makeShelf(model)
