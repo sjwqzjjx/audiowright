@@ -4,7 +4,10 @@
 //! 渲染调度与缓存。
 
 mod cache;
+mod instruct;
 mod key;
+
+pub use instruct::{DEFAULT_INTENSITY, emotion_instruct};
 
 pub use cache::{AudioCache, CacheUsage, GcStats};
 pub use key::{
