@@ -94,8 +94,8 @@ struct Inner {
 
 /// 一次 HTTP 往返（含重试）的失败。
 enum SendError {
-    /// 4xx（除鉴权和限流）：可能是接口不认 response_format。
-    BadRequest(u16, String),
+    /// 400 / 422 且正文明确说不认 response_format / json_schema：换下一档重发。
+    Unsupported(u16, String),
     Llm(LlmError),
 }
 
@@ -140,16 +140,20 @@ impl LlmEngine for OpenAiCompatEngine {
 impl Inner {
     async fn complete(&self, req: LlmJsonRequest) -> Result<String, LlmError> {
         let key = self.api_key()?;
-        let mut mode = JsonMode::from_u8(self.mode.load(Ordering::Relaxed));
+        let start = JsonMode::from_u8(self.mode.load(Ordering::Relaxed));
+        let mut mode = start;
         loop {
             let body = body::request_body(&self.cfg, mode, &req)?;
             match self.send(&body, key.as_deref()).await {
-                Ok(text) => return body::parse_response(&text),
-                Err(SendError::BadRequest(status, snippet)) => match mode.next() {
-                    Some(next) => {
-                        mode = next;
-                        self.mode.store(next as u8, Ordering::Relaxed);
+                Ok(text) => {
+                    // 降级后的档位只有成功过才记住（同一个引擎实例内有效）
+                    if mode != start {
+                        self.mode.store(mode as u8, Ordering::Relaxed);
                     }
+                    return body::parse_response(&text);
+                }
+                Err(SendError::Unsupported(status, snippet)) => match mode.next() {
+                    Some(next) => mode = next,
                     None => {
                         return Err(LlmError::Other(format!(
                             "接口拒绝了请求（HTTP {status}）：{snippet}"
@@ -236,11 +240,49 @@ fn classify(status: StatusCode, after: Option<Duration>, text: String) -> Result
             },
         },
         500..=599 => Attempt::Retry {
-            after: None,
+            after,
             last: LlmError::Unavailable(format!("服务端出错（HTTP {code}）")),
         },
-        _ => Attempt::Fatal(SendError::BadRequest(code, snippet)),
+        400 | 422 if mentions_json_mode(&text) => {
+            Attempt::Fatal(SendError::Unsupported(code, snippet))
+        }
+        _ => Attempt::Fatal(SendError::Llm(LlmError::Other(client_error(
+            code, &text, &snippet,
+        )))),
     })
+}
+
+/// 正文是否在说“不认 response_format / json_schema”（只有这种 4xx 才降级）。
+fn mentions_json_mode(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "response_format",
+        "json_schema",
+        "json_object",
+        "structured output",
+        "guided_json",
+    ]
+    .iter()
+    .any(|k| t.contains(k))
+}
+
+fn client_error(code: u16, text: &str, snippet: &str) -> String {
+    let t = text.to_lowercase();
+    let too_long = [
+        "context length",
+        "context window",
+        "maximum context",
+        "too many tokens",
+        "too long",
+    ]
+    .iter()
+    .any(|k| t.contains(k));
+    match code {
+        _ if too_long => format!("请求超出模型上下文长度（HTTP {code}），请换上下文更长的模型"),
+        404 => format!("接口地址或模型名不对（HTTP 404）：{snippet}"),
+        413 => "请求太大，接口拒收（HTTP 413）".to_string(),
+        _ => format!("接口拒绝了请求（HTTP {code}）：{snippet}"),
+    }
 }
 
 fn retry_after(resp: &reqwest::Response) -> Option<Duration> {

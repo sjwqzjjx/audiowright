@@ -270,3 +270,95 @@ fn futures_lite_block_on<F: std::future::Future>(f: F) -> F::Output {
         }
     }
 }
+
+#[tokio::test]
+async fn not_found_does_not_degrade() {
+    let server = FakeServer::start(vec![Reply::json(
+        404,
+        r#"{"error":{"message":"The model `x` does not exist"}}"#,
+    )])
+    .await;
+    let e = engine(&server);
+    let err = e.complete_json(request()).await.unwrap_err();
+    assert!(
+        matches!(err, LlmError::Other(ref m) if m.contains("404")),
+        "{err:?}"
+    );
+    assert_eq!(e.mode(), JsonMode::JsonSchema);
+    assert_eq!(server.requests().len(), 1, "不换档重发");
+}
+
+#[tokio::test]
+async fn context_too_long_does_not_degrade() {
+    let server = FakeServer::start(vec![Reply::json(
+        400,
+        r#"{"error":{"message":"This model's maximum context length is 8192 tokens"}}"#,
+    )])
+    .await;
+    let e = engine(&server);
+    let err = e.complete_json(request()).await.unwrap_err();
+    assert!(
+        matches!(err, LlmError::Other(ref m) if m.contains("上下文")),
+        "{err:?}"
+    );
+    assert_eq!(e.mode(), JsonMode::JsonSchema);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn payload_too_large_does_not_degrade() {
+    let server = FakeServer::start(vec![Reply::json(413, "too large")]).await;
+    let e = engine(&server);
+    assert!(e.complete_json(request()).await.is_err());
+    assert_eq!(e.mode(), JsonMode::JsonSchema);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn unrelated_400_does_not_degrade() {
+    let server = FakeServer::start(vec![Reply::json(
+        400,
+        r#"{"error":{"message":"Unsupported parameter: 'max_tokens'"}}"#,
+    )])
+    .await;
+    let e = engine(&server);
+    assert!(e.complete_json(request()).await.is_err());
+    assert_eq!(e.mode(), JsonMode::JsonSchema);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn failed_degrade_is_not_remembered() {
+    // json_schema 不支持 → 降到 json_object，但这一档遇到服务端错误：档位不记住
+    let server = FakeServer::start(vec![
+        Reply::json(
+            400,
+            r#"{"error":"response_format json_schema unsupported"}"#,
+        ),
+        Reply::json(401, "no"),
+    ])
+    .await;
+    let e = engine(&server);
+    assert!(matches!(
+        e.complete_json(request()).await,
+        Err(LlmError::Auth(_))
+    ));
+    assert_eq!(e.mode(), JsonMode::JsonSchema);
+}
+
+#[tokio::test]
+async fn server_error_honors_retry_after() {
+    let server = FakeServer::start(vec![
+        Reply::json(503, "busy").header("Retry-After", "0"),
+        Reply::content(r#"{"b":"x","a":1}"#),
+    ])
+    .await;
+    let mut cfg = config(&server.base_url);
+    cfg.backoff_base = Duration::from_secs(30);
+    let started = std::time::Instant::now();
+    engine_with(cfg).complete_json(request()).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "5xx 的 Retry-After 生效"
+    );
+}
