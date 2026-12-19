@@ -63,7 +63,7 @@ final class RenderController {
     @discardableResult
     func start() async -> Bool { await serially { await self.reconcile() } }
 
-    /// 换档位或通道数（profile 与当前相同时什么也不做）。
+    /// 换档位或通道数（profile 与当前相同时什么也不做）。模型变了时，旧档位合成的句子按新模型重做。
     @discardableResult
     func apply(profile: RenderProfile) async -> Bool {
         desiredProfile = profile
@@ -105,9 +105,11 @@ final class RenderController {
         desiredVoice = nil
         if renderer != nil, target == profile, voice == nil { return true }
         let wasPaused = state == .paused
+        lastError = nil
         await stopRenderer()
         var stale = false
         if let voice { stale = await store.writeVoice(voice) }
+        if target.modelID != profile.modelID { stale = await markStale(unless: target) || stale }
         profile = target
         guard !closed else { return false }
         do {
@@ -121,6 +123,19 @@ final class RenderController {
         return true
     }
 
+    /// 换了模型档位：别的档位合成的就绪句标过时，按新档位重做（只改通道数不需要）。
+    private func markStale(unless target: RenderProfile) async -> Bool {
+        let project = store.project
+        let id = target.modelID.rawValue
+        do {
+            _ = try await Task.detached { try project.markStaleUnlessProfile(modelProfile: id) }.value
+            return true
+        } catch {
+            lastError = "换模型后没能标记要重做的句子：\(CoreErrorText.message(error))"
+            return false
+        }
+    }
+
     private func launch() async throws {
         let listener = EventCoalescer { [weak self] events in self?.handle(events) }
         let config = RendererConfig(concurrency: UInt32(max(profile.lanes, 1)), voiceIdDefault: store.voiceID,
@@ -131,7 +146,6 @@ final class RenderController {
             try Renderer.start(project: project, engine: engine, listener: listener, config: config)
         }.value
         state = .running
-        lastError = nil
         if let chapter = store.selectedChapterID {
             focus(chapter: chapter)
             await enqueueChapter(chapter)

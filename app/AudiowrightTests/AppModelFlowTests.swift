@@ -99,4 +99,35 @@ final class AppModelFlowTests: XCTestCase {
         XCTAssertNil(m.banner, "重新打开同一本书报错")
         XCTAssertEqual(m.renderer?.isRunning, true)
     }
+
+    // MARK: - I2 换模型档位
+
+    func testModelProfileChangeRerendersReadySentences() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 8), engine: engine)
+        XCTAssertEqual(m.renderer?.profile.modelID, .qwen3CustomVoice0_6B)
+        try await waitUntil("旧档位全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        let before = engine.callCount
+        m.settings.memoryLimitMB = 10_000
+        await m.applyRenderSettings()
+        XCTAssertEqual(m.renderer?.profile.modelID, .qwen3CustomVoice1_7B)
+        try await waitUntil("新档位重新合成", timeout: 30) {
+            let fresh = Set(engine.requests.dropFirst(before).map(\.text))
+            return self.spokenTexts(store).allSatisfy { fresh.contains($0) }
+        }
+        try await waitUntil("新档位全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+    }
+
+    func testLaneOnlyChangeKeepsReadySentences() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 8), engine: engine, memoryLimitMB: 12_000)
+        try await waitUntil("全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        let before = engine.callCount
+        m.settings.maxLanes = 1
+        await m.applyRenderSettings()
+        XCTAssertEqual(m.renderer?.profile.lanes, 1)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(engine.callCount, before, "只改通道数不该重做已就绪的句子")
+        XCTAssertTrue(store.segments.allSatisfy { $0.status == .ready })
+    }
 }
