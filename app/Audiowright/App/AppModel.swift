@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AWCore
+import AWInferenceProtocol
+import Foundation
+import Observation
+
+/// 整个窗口的状态：导航、弹出面板、当前项目与渲染器、引擎状态。
+@Observable
+@MainActor
+final class AppModel {
+    enum Nav: String { case shelf, studio }
+
+    enum Sheet: String, Identifiable {
+        case importBook, export
+        var id: String { rawValue }
+    }
+
+    let settings: AppSettings
+    let recents: RecentProjectsStore
+    let engine = EngineStatusStore()
+    /// 导入向导、检查器里的声音试听。
+    let voicePreview: VoicePreview
+
+    var nav: Nav { didSet { settings.lastNav = nav.rawValue } }
+    /// 队列抽屉；打开时渲染器才查队列（查询较重）。
+    var showQueue = false { didSet { renderer?.queueVisible = showQueue } }
+    var sheet: Sheet?
+    var showSettings = false
+    var settingsTab: SettingsTab = .general
+    var railExpanded = true
+    var showInspector = true
+    var shelfLayout: ShelfLayout = .grid
+    var shelfQuery = ""
+
+    var project: ProjectStore?
+    var renderer: RenderController?
+    var importStore: ImportStore?
+    var currentRecentID: UUID?
+    var isOpening = false
+    /// 窗口顶部的中文提示横幅（打开失败、渲染出错等），不弹系统 alert。
+    var banner: String?
+
+    /// 推理服务客户端；界面冒烟时为 nil（用假引擎）。
+    @ObservationIgnored let client: InferenceClient?
+    /// 客户端在任意线程读的推理配置快照（设置改了之后更新）。
+    @ObservationIgnored let configBox: ServiceConfigBox
+    @ObservationIgnored let makeEngine: @Sendable () -> any TtsEngine
+
+    init(settings: AppSettings, recents: RecentProjectsStore, client: InferenceClient?, configBox: ServiceConfigBox,
+         makeEngine: @escaping @Sendable () -> any TtsEngine) {
+        self.settings = settings
+        self.configBox = configBox
+        self.recents = recents
+        self.client = client
+        self.makeEngine = makeEngine
+        voicePreview = VoicePreview(makeEngine: makeEngine)
+        // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
+        nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
+    }
+
+    /// 正式运行：连真实推理服务。
+    static func live(settings: AppSettings) -> AppModel {
+        let box = ServiceConfigBox(settings.serviceConfig)
+        let client = InferenceClient(config: { box.value })
+        return AppModel(settings: settings, recents: RecentProjectsStore(fileURL: RecentProjectsStore.defaultFileURL),
+                        client: client, configBox: box, makeEngine: { XpcTtsEngine(client: client) })
+    }
+
+    /// 制作页顶部横幅：项目操作（改字、分页、换声音…）和渲染器（入队、换一版、启动…）的错误。
+    var studioMessage: String? { project?.banner ?? renderer?.lastError }
+
+    func dismissStudioMessage() {
+        project?.banner = nil
+        renderer?.lastError = nil
+    }
+
+    var palette: Palette { settings.palette }
+    var hasProject: Bool { project != nil }
+
+    func refreshEngine() async {
+        guard let client else { return }
+        await engine.refresh(client: client)
+    }
+
+    func openSettings(_ tab: SettingsTab? = nil) {
+        if let tab { settingsTab = tab }
+        showSettings = true
+    }
+
+    func go(_ nav: Nav) {
+        showQueue = false
+        self.nav = nav
+    }
+}
+
+/// 推理配置的线程安全快照：InferenceClient 在后台线程读取。
+final class ServiceConfigBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: ServiceConfig
+
+    init(_ value: ServiceConfig) { current = value }
+
+    var value: ServiceConfig {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+}

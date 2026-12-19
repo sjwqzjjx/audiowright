@@ -61,11 +61,11 @@ final class XpcTtsEngineMappingTests: XCTestCase {
         XCTAssertEqual(XpcTtsEngine.engineError(from: InferenceError(.cancelled, "x")), .Cancelled)
         for kind in unavailable {
             XCTAssertEqual(XpcTtsEngine.engineError(from: InferenceError(kind, "msg")),
-                           .Unavailable(message: "\(kind.rawValue): msg"))
+                           .Unavailable(message: "msg"))
         }
         for kind in failed {
             XCTAssertEqual(XpcTtsEngine.engineError(from: InferenceError(kind, "msg")),
-                           .Failed(message: "\(kind.rawValue): msg"))
+                           .Failed(message: "msg"))
         }
     }
 

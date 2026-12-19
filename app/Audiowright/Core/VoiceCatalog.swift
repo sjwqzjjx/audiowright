@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import Foundation
+
+/// 一个可选的声音。M1 只有 Qwen3-TTS CustomVoice 的内置音色。
+struct VoiceOption: Identifiable, Hashable, Sendable {
+    /// 存进项目的声音 id，例如 "qwen3:vivian"
+    let id: String
+    let name: String
+    let detail: String
+    /// 最擅长的语言：zh / en / ja / ko
+    let language: String
+    /// 角色色板序号（头像圆球颜色）
+    let colorIndex: Int
+}
+
+/// 内置音色表。名字与模型 config.json 的 spk_id 一致（小写）。
+enum VoiceCatalog {
+    static let defaultID = "qwen3:vivian"
+
+    static let all: [VoiceOption] = [
+        VoiceOption(id: "qwen3:vivian", name: "Vivian", detail: "明亮的年轻女声 · 中文", language: "zh", colorIndex: 0),
+        VoiceOption(id: "qwen3:serena", name: "Serena", detail: "温柔的女声 · 中文", language: "zh", colorIndex: 4),
+        VoiceOption(id: "qwen3:uncle_fu", name: "Uncle Fu", detail: "醇厚的中年男声 · 中文", language: "zh", colorIndex: 3),
+        VoiceOption(id: "qwen3:dylan", name: "Dylan", detail: "北京腔青年男声 · 中文", language: "zh", colorIndex: 6),
+        VoiceOption(id: "qwen3:eric", name: "Eric", detail: "带川味的男声 · 中文", language: "zh", colorIndex: 9),
+        VoiceOption(id: "qwen3:ryan", name: "Ryan", detail: "有活力的男声 · 英文", language: "en", colorIndex: 1),
+        VoiceOption(id: "qwen3:aiden", name: "Aiden", detail: "阳光的美式男声 · 英文", language: "en", colorIndex: 2),
+        VoiceOption(id: "qwen3:ono_anna", name: "Ono Anna", detail: "俏皮的女声 · 日文", language: "ja", colorIndex: 8),
+        VoiceOption(id: "qwen3:sohee", name: "Sohee", detail: "温暖的女声 · 韩文", language: "ko", colorIndex: 5),
+    ]
+
+    /// 找不到时退回默认声音。
+    static func option(_ id: String?) -> VoiceOption {
+        all.first { $0.id == id } ?? all[0]
+    }
+
+    /// 适合某种书的声音排在前面（中文书先列中文声音）。
+    static func ordered(for language: String) -> [VoiceOption] {
+        all.filter { $0.language == language } + all.filter { $0.language != language }
+    }
+
+    /// 试听用的固定示例句。
+    static func sampleText(language: String) -> String {
+        language == "en"
+            ? "The rain had been falling since dusk, and the old clock on the wall seemed to hesitate with every tick."
+            : "雨是从傍晚开始下的，墙上的旧钟走得很慢，秒针每一下都像在犹豫。"
+    }
+}

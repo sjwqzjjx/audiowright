@@ -11,6 +11,7 @@ mod events;
 mod export;
 mod import;
 mod project;
+mod project_voice;
 mod render;
 mod render_query;
 mod renderer;
