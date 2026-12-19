@@ -107,6 +107,9 @@ fn dialogue_project(dir: &std::path::Path) -> (Arc<Project>, i64, i64, i64) {
         .find(|s| s.kind == SegmentKind::Dialogue)
         .unwrap()
         .id;
+    project
+        .set_narration_mode(aw_ffi::NarrationMode::Multi)
+        .unwrap();
     let he = project
         .add_character("张三".into(), Gender::Male, AgeGroup::Adult)
         .unwrap();

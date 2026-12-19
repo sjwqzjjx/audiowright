@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aw_project::{
-    CLOUD_PROFILE_VOLC, CloudSpend, Emotion, Project, ProjectError, ReadyInfo, RenderCandidate,
-    SegmentKind, SegmentStatus,
+    CLOUD_PROFILE_VOLC, CloudSpend, Emotion, NarrationMode, Project, ProjectError, ReadyInfo,
+    RenderCandidate, SegmentKind, SegmentStatus,
 };
 use futures::future::{AbortHandle, Abortable, Aborted, BoxFuture};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -79,6 +79,8 @@ pub(crate) struct Scheduler {
     pub model_profile: String,
     pub book_seed: u64,
     pub book_voice: Option<String>,
+    /// 书的朗读模式（启动时读一次）：单人模式不用角色声音、不带情绪。
+    pub single: bool,
     pub futures: FuturesUnordered<BoxFuture<'static, (Job, Outcome)>>,
     pub in_flight: HashMap<i64, InFlight>,
     pub next_ticket: u64,
@@ -124,6 +126,7 @@ impl Scheduler {
             cache: AudioCache::new(project.path()),
             book_seed: project.book_seed()?,
             book_voice: project.default_voice_id()?,
+            single: project.narration_mode()? == NarrationMode::Single,
             spend: project.cloud_spend()?,
             project,
             engines,
@@ -230,12 +233,16 @@ impl Scheduler {
             || (self.engines.cloud_usable() && !self.has_room(EngineKind::Volc))
     }
 
-    /// 这一句用的声音与引擎。
+    /// 这一句用的声音与引擎。单人模式按旁白解析（单句换声音 → 书默认 → 渲染器默认）。
     fn route(&self, c: &RenderCandidate) -> (String, EngineKind) {
         let voice = resolve_segment_voice(&VoiceSources {
             segment_override: c.voice_override.as_deref(),
-            character: c.character_voice.as_deref(),
-            is_narrator: c.is_narrator,
+            character: if self.single {
+                None
+            } else {
+                c.character_voice.as_deref()
+            },
+            is_narrator: self.single || c.is_narrator,
             book: self.book_voice.as_deref(),
             fallback: &self.voice_default,
         });
@@ -433,7 +440,7 @@ impl Scheduler {
         Ok(true)
     }
 
-    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令。
+    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令；单人模式一律不带情绪。
     fn request(
         &self,
         c: &RenderCandidate,
@@ -441,7 +448,7 @@ impl Scheduler {
         language: &str,
         seed: u64,
     ) -> SynthRequest {
-        let speaks = !c.is_narrator && c.kind != SegmentKind::Heading;
+        let speaks = !self.single && !c.is_narrator && c.kind != SegmentKind::Heading;
         let emotion = c.emotion.filter(|e| speaks && *e != Emotion::Neutral);
         let intensity = c.intensity.unwrap_or(DEFAULT_INTENSITY);
         let instruct = emotion

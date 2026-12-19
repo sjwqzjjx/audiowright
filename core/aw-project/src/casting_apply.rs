@@ -91,6 +91,11 @@ impl Project {
             }
         }
         refresh_line_counts(&tx, self.book_id)?;
+        // 应用选角结果即多人演播（台词句上面已置过时，不必再标）
+        tx.execute(
+            "UPDATE book SET narration_mode = 'multi' WHERE id = ?1",
+            [self.book_id],
+        )?;
         tx.execute("DELETE FROM casting_job WHERE book_id = ?1", [self.book_id])?;
         tx.execute("DELETE FROM casting_draft", [])?;
         tx.execute("DELETE FROM casting_draft_character", [])?;

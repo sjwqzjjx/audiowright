@@ -207,3 +207,15 @@ fn migrate_v4_to_v7_into_v8_keep_data() {
         }
     }
 }
+
+/// 审核应用选角结果 = 用户要多人演播：模式切到多人。
+#[test]
+fn applying_casting_switches_to_multi() {
+    let (_dir, path) = open_sample();
+    let p = Project::open(&path).unwrap();
+    assert_eq!(p.narration_mode().unwrap(), NarrationMode::Single);
+    let no_voices = |_: &[aw_project::VoiceCandidate]| Vec::new();
+    p.apply_casting(&aw_project::ApplyPlan::default(), &no_voices)
+        .unwrap();
+    assert_eq!(p.narration_mode().unwrap(), NarrationMode::Multi);
+}
