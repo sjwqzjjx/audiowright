@@ -180,4 +180,35 @@ final class ChapterPlayerFlowTests: XCTestCase {
         player.setRate(1.2)
         XCTAssertEqual(player.rate, 1.25)
     }
+
+    /// seg4b I1：A 章播完自动进只合成了一部分的 B 章，总时长要换成 B 的（不沿用 A 的）。
+    func testDurationResetsWhenAdvancingToPartialChapter() async throws {
+        let engine = ToneEngine()
+        let (store, c) = try await open(TestBooks.big(chapters: 2, sentences: 6), engine: engine)
+        let ids = store.chapters.map(\.id)
+        try await waitChapter(store, ids[0]) { $0.ready == $0.total }
+        // B 章只放行标题和第一句
+        engine.gate(after: engine.servedCount + 2)
+        await c.enqueueChapter(ids[1])
+        try await waitUntil("B 章合成两句", timeout: 30) {
+            Task { await store.refreshAllStatuses() }
+            return (store.chapterStatus[ids[1]]?.ready ?? 0) >= 2
+        }
+        let a = try await timeline(store, ids[0])
+        let b = try await timeline(store, ids[1])
+        XCTAssertFalse(b.complete)
+        XCTAssertLessThan(b.durationMs, a.durationMs)
+        let log = HookLog()
+        log.next = { $0 == ids[0] ? ids[1] : nil }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: ids[0])
+        try await driver.run { $0.chapterID == ids[1] && $0.currentSegmentID != nil }
+        XCTAssertEqual(player.durationMs, b.durationMs, "进 B 章后总时长沿用了 A 章")
+        XCTAssertFalse(player.durationKnown)
+        // 拖到不完整时间线以外：起点限制在已就绪前缀内
+        await player.seek(toMs: a.durationMs)
+        XCTAssertLessThanOrEqual(player.positionMs, b.durationMs)
+        engine.release()
+    }
 }

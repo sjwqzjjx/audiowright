@@ -117,7 +117,12 @@ final class ChapterPlayer {
         resetPipeline()
         deliveredMs = 0
         let gen = generation
-        if chapterID != chapter { timeline = nil }
+        if chapterID != chapter {
+            // 换章：总时长从新章重新算，不能沿用上一章的（apply 里的 max 只用于同一章内刷新）
+            timeline = nil
+            durationMs = 0
+            durationKnown = false
+        }
         chapterID = chapter
         state = wantsPlay ? .buffering : .paused
         error = nil
@@ -141,7 +146,8 @@ final class ChapterPlayer {
 
     private func resolve(_ start: Start, in line: PlaybackTimeline) -> UInt64 {
         switch start {
-        case .ms(let ms): return min(ms, line.complete ? line.durationMs : ms)
+        // 时间线不完整时也限制在已就绪前缀内（再往后还没有音频）
+        case .ms(let ms): return min(ms, line.durationMs)
         case .segment(let id):
             if let ms = line.start(of: id) { return ms }
             hooks.hint(id)

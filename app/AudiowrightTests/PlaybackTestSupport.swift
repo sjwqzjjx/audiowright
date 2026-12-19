@@ -16,6 +16,9 @@ final class ToneEngine: TtsEngine, @unchecked Sendable {
 
     func gate(after count: Int) { lock.withLock { allowed = count } }
 
+    /// 已收到的请求数（含被门控挡住的）。
+    var servedCount: Int { lock.withLock { served } }
+
     func release() {
         let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             allowed = .max
