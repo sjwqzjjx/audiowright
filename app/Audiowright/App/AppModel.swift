@@ -20,6 +20,8 @@ final class AppModel {
     let settings: AppSettings
     let recents: RecentProjectsStore
     let engine = EngineStatusStore()
+    /// 导入向导、检查器里的声音试听。
+    let voicePreview: VoicePreview
 
     var nav: Nav { didSet { settings.lastNav = nav.rawValue } }
     var showQueue = false
@@ -52,6 +54,7 @@ final class AppModel {
         self.recents = recents
         self.client = client
         self.makeEngine = makeEngine
+        voicePreview = VoicePreview(makeEngine: makeEngine)
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
         nav = settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf
     }
