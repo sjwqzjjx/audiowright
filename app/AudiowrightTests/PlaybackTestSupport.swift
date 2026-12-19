@@ -13,6 +13,10 @@ final class ToneEngine: TtsEngine, @unchecked Sendable {
     private var allowed = Int.max
     private var served = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var extraSeconds = 0.0
+
+    /// 之后的请求每句多出 seconds 秒（模拟“换一版”后时长变了）。
+    func setExtra(seconds: Double) { lock.withLock { extraSeconds = seconds } }
 
     func gate(after count: Int) { lock.withLock { allowed = count } }
 
@@ -38,7 +42,8 @@ final class ToneEngine: TtsEngine, @unchecked Sendable {
             }
             if pass { c.resume() }
         }
-        let frames = Int((0.3 + 0.02 * Double(req.text.count)) * 24_000)
+        let extra = lock.withLock { extraSeconds }
+        let frames = Int((0.3 + 0.02 * Double(req.text.count) + extra) * 24_000)
         let samples = (0..<frames).map { Float(0.2 * sin(Double($0) * 2 * .pi * 330 / 24_000)) }
         return TtsAudio(sampleRate: 24_000, modelId: "qwen3-tts-0.6b-customvoice-8bit",
                         pcmF32le: samples.withUnsafeBufferPointer { Data(buffer: $0) })

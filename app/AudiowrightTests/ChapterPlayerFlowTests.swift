@@ -211,4 +211,34 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertLessThanOrEqual(player.positionMs, b.durationMs)
         engine.release()
     }
+
+    /// seg4b I2：边听边“换一版”前面的句子（时长变了），流按新计划给块，播放器的时间线也要跟着刷新。
+    func testTimelineRefreshesAfterEarlierSegmentRegenerated() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 3)  // 标题 + 前两句
+        let (store, c) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 3 }
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.advance(2)
+        // 后面的句子补齐：播放器的时间线变完整，流还停在旧前缀的计划上
+        engine.release()
+        try await waitChapter(store, chapter) { $0.ready == $0.total }
+        try await driver.run { $0.durationKnown }
+        let first = try XCTUnwrap(store.segments.first { $0.kind != .heading })
+        let served = engine.servedCount
+        engine.setExtra(seconds: 0.8)
+        await c.regenerate(first.id)
+        try await waitUntil("换一版完成", timeout: 30) {
+            engine.servedCount > served && store.segment(first.id)?.status == .ready
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        try await driver.run { $0.state == .stopped }
+        let fresh = PlaybackTimeline(try await timeline(store, chapter))
+        XCTAssertEqual(player.timeline, fresh, "播放器还拿着换一版之前的时间线")
+        XCTAssertNil(player.error)
+    }
 }

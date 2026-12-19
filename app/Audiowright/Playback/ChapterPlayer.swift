@@ -62,6 +62,10 @@ final class ChapterPlayer {
     @ObservationIgnored private var lastHint: Int64?
     @ObservationIgnored private var lastTimelineRefresh: ContinuousClock.Instant?
     @ObservationIgnored private var timelineTask: Task<Void, Never>?
+    /// 上一块的结束位置（换流后清空）；新块起点对不上说明流换了计划（前面有句子换一版、改字）。
+    @ObservationIgnored private var lastBlockEndMs: UInt64?
+    /// 时间线查询在飞时又需要刷新：查完再查一次。
+    @ObservationIgnored private var timelineDirty = false
     @ObservationIgnored private var ticker: PlayerTicker?
     @ObservationIgnored private let ticking: Bool
 
@@ -328,7 +332,16 @@ final class ChapterPlayer {
         scheduledFrames += frames
         deliveredMs += block.endMs - block.startMs
         output.schedule(buffer)
-        if let line = timeline, !line.complete, block.endMs > line.lastEndMs { refreshTimeline() }
+        let jumped = lastBlockEndMs.map { $0 != block.startMs } ?? false
+        lastBlockEndMs = block.endMs
+        if let line = timeline {
+            if jumped || block.endMs > line.durationMs {
+                // 流按新计划出块（前面的句子换了一版、改了字）：时间线立刻重读，否则高亮跟错句
+                refreshTimeline(force: true)
+            } else if !line.complete, block.endMs > line.lastEndMs {
+                refreshTimeline()
+            }
+        }
         if state == .buffering, wantsPlay {
             do {
                 try output.play()
@@ -356,16 +369,25 @@ final class ChapterPlayer {
     }
 
     /// 重读时间线（新句子就绪了）。拉到的块越过已知时间线时立刻调用，否则高亮会停在旧前缀的最后一句。
-    private func refreshTimeline() {
-        guard timelineTask == nil, let chapter = chapterID else { return }
+    /// `force`：查询在飞时记下来，查完再查一次（这次查询可能早于计划变化）。
+    private func refreshTimeline(force: Bool = false) {
+        guard let chapter = chapterID else { return }
+        guard timelineTask == nil else {
+            if force { timelineDirty = true }
+            return
+        }
+        timelineDirty = false
         lastTimelineRefresh = .now
         let gen = generation
         timelineTask = Task {
             let fresh = try? await BlockFetcher.timeline(project: self.project, chapter: chapter)
+            guard gen == self.generation else { return }
             self.timelineTask = nil
-            guard let fresh, gen == self.generation else { return }
-            self.apply(fresh)
-            self.updatePosition(played: self.output.playedFrames)
+            if let fresh {
+                self.apply(fresh)
+                self.updatePosition(played: self.output.playedFrames)
+            }
+            if self.timelineDirty { self.refreshTimeline(force: true) }
         }
     }
 
@@ -385,6 +407,8 @@ final class ChapterPlayer {
         lastHint = nil
         lastTimelineRefresh = nil
         timelineTask = nil
+        timelineDirty = false
+        lastBlockEndMs = nil
     }
 
     private func fail(_ error: Error) {
