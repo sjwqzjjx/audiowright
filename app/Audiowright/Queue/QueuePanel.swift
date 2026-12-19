@@ -18,7 +18,7 @@ struct QueuePanel: View {
             if let renderer, !renderer.volumeSummaries.isEmpty {
                 QueueVolumeList(renderer: renderer)
             } else {
-                Text(model.project == nil ? "没有打开的项目。" : "队列是空的。切到一章会自动排进来，或者点“生成有声书”把全书排进队列。")
+                Text(model.project == nil ? "没有打开的项目。" : "队列是空的。切章只合成当前章；右键章节选“渲染本章 / 整卷”，或者点“生成有声书”把全书排进队列。")
                     .font(.system(size: 12.5)).foregroundStyle(p.text3)
                     .frame(maxWidth: .infinity, minHeight: 80)
                     .background(RoundedRectangle(cornerRadius: 10).fill(p.card))

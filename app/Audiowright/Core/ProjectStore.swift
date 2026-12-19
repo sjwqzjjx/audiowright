@@ -37,8 +37,11 @@ final class ProjectStore {
     @ObservationIgnored var segmentIndex: [Int64: Int] = [:]
     @ObservationIgnored var pendingChapterRefresh: Set<Int64> = []
     @ObservationIgnored var refreshingChapters = false
-    @ObservationIgnored var bookRefreshQueued = false
-    @ObservationIgnored var refreshingBook = false
+    @ObservationIgnored var lastStatusQuery: ContinuousClock.Instant?
+    /// 事件触发的章进度查询最小间隔。
+    @ObservationIgnored var statusRefreshInterval: Duration = .seconds(1)
+    /// 事件触发的进度查询次数（测试用来确认节流）。
+    @ObservationIgnored var statusQueryCount = 0
 
     private init(project: Project, url: URL, summary: ProjectSummary, volumes: [VolumeInfo],
                  chapters: [ChapterInfo], voiceID: String?) {
@@ -166,6 +169,7 @@ final class ProjectStore {
             self.summary = summary
             self.chapters = chapters
             structure = s
+            recomputeBookStatus()
         } catch {
             banner = CoreErrorText.message(error)
         }

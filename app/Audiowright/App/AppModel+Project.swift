@@ -36,6 +36,7 @@ extension AppModel {
     private func startRenderer(for store: ProjectStore) async {
         let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile)
         renderer = controller
+        controller.queueVisible = showQueue
         // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
         await controller.start()
     }

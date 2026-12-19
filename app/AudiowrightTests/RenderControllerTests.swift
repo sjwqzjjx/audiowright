@@ -88,6 +88,7 @@ final class RenderControllerTests: XCTestCase {
     func testVolumeSummaries() async throws {
         let engine = FakeEngine()
         let (store, c) = try await make(TestBooks.small, engine: engine, structure: .volumes)
+        c.queueVisible = true
         await c.enqueueBook()
         try await waitUntil("队列按卷汇总") { c.volumeSummaries.count == 2 }
         try await waitUntil("全书合成完") { (store.bookStatus?.ready ?? 0) == (store.bookStatus?.total ?? 1) }
@@ -104,5 +105,15 @@ final class RenderControllerTests: XCTestCase {
         await c.retryConnection()
         XCTAssertNotEqual(c.state, .stopped)
         try await waitUntil("重试后合成完") { store.segments.allSatisfy { $0.status == .ready } }
+    }
+
+    func testQueueIsOnlyQueriedWhenDrawerVisible() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.small, engine: engine, structure: .volumes)
+        await c.enqueueBook()
+        try await waitUntil("全书合成完") { (store.bookStatus?.ready ?? 0) == (store.bookStatus?.total ?? 1) }
+        XCTAssertEqual(c.queueQueryCount, 0, "抽屉没打开也在查队列")
+        c.queueVisible = true
+        try await waitUntil("打开抽屉后读到队列") { c.volumeSummaries.count == 2 }
     }
 }

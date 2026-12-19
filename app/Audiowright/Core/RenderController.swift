@@ -40,6 +40,15 @@ final class RenderController {
     @ObservationIgnored private var desiredProfile: RenderProfile
     @ObservationIgnored private var desiredVoice: String?
     @ObservationIgnored private var closed = false
+    /// 队列查询次数（测试用来确认只在抽屉打开时查、且节流）。
+    @ObservationIgnored private(set) var queueQueryCount = 0
+    /// 队列抽屉是否打开；关着时不查队列，打开时立刻查一次。
+    var queueVisible = false {
+        didSet { if queueVisible && !oldValue { scheduleQueueRefresh() } }
+    }
+    /// 队列查询最小间隔（每章两个 COUNT 子查询，全书排队后很重）。
+    @ObservationIgnored var queueRefreshInterval: Duration = .seconds(1)
+    @ObservationIgnored private var lastQueueQuery: ContinuousClock.Instant?
     @ObservationIgnored private var queueRefreshQueued = false
     @ObservationIgnored private var refreshingQueue = false
 
@@ -252,6 +261,7 @@ final class RenderController {
     }
 
     func scheduleQueueRefresh() {
+        guard queueVisible else { return }
         queueRefreshQueued = true
         guard !refreshingQueue else { return }
         refreshingQueue = true
@@ -260,8 +270,14 @@ final class RenderController {
 
     private func drainQueueRefresh() async {
         let project = store.project
-        while queueRefreshQueued {
+        while queueRefreshQueued && queueVisible {
+            if let last = lastQueueQuery {
+                let wait = last + queueRefreshInterval - .now
+                if wait > .zero { try? await Task.sleep(for: wait) }
+            }
             queueRefreshQueued = false
+            queueQueryCount += 1
+            lastQueueQuery = .now
             do {
                 let fresh = try await Task.detached { try project.queue() }.value
                 if fresh != queue {

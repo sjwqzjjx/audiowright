@@ -4,12 +4,11 @@
 import AWCore
 import Foundation
 
-/// 渲染事件 → 句子状态、失败原因；章 / 全书进度按需异步重算（同一时刻只跑一个查询）。
+/// 渲染事件 → 句子状态、失败原因；有变化的章在后台节流重查，全书进度由各章相加（不扫全书）。
 extension ProjectStore {
     func apply(_ events: [CoreEvent]) {
         var next = segments
         var touched: Set<Int64> = []
-        var progressed = false
         for event in events {
             switch event {
             case let .segmentStarted(id, chapter):
@@ -27,15 +26,13 @@ extension ProjectStore {
                 touched.insert(chapter)
             case let .chapterReady(chapter):
                 touched.insert(chapter)
-            case .progress, .idle:
-                progressed = true
             default:
                 break
             }
         }
         if next != segments { segments = next }
+        // 只重查有变化的章；全书进度由各章相加，不再每批扫全书
         if !touched.isEmpty { scheduleChapterRefresh(touched) }
-        if progressed || !touched.isEmpty { scheduleBookRefresh() }
     }
 
     private func set(_ list: inout [SegmentInfo], _ id: Int64, _ status: SegmentStatus) {
@@ -45,22 +42,22 @@ extension ProjectStore {
         list[i] = s
     }
 
+    /// 打开项目、换声音 / 档位后：逐章查一次，全书进度由各章相加。
     func refreshAllStatuses() async {
         let project = project
         let ids = chapters.map(\.id)
-        let result: ([(Int64, RenderStatus)], RenderStatus)
         do {
-            result = try await Task.detached {
-                (try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }, try project.bookRenderStatus())
+            let rows = try await Task.detached {
+                try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }
             }.value
+            chapterStatus = Dictionary(uniqueKeysWithValues: rows)
+            recomputeBookStatus()
         } catch {
             banner = "读取渲染进度失败：\(CoreErrorText.message(error))"
-            return
         }
-        chapterStatus = Dictionary(uniqueKeysWithValues: result.0)
-        bookStatus = result.1
     }
 
+    /// 记下要重查的章。查询在后台做，相邻两次至少隔 statusRefreshInterval（大书合成时事件每 100 ms 一批）。
     func scheduleChapterRefresh(_ ids: Set<Int64>) {
         pendingChapterRefresh.formUnion(ids)
         guard !refreshingChapters else { return }
@@ -71,13 +68,20 @@ extension ProjectStore {
     private func drainChapterRefresh() async {
         let project = project
         while !pendingChapterRefresh.isEmpty {
+            if let last = lastStatusQuery {
+                let wait = last + statusRefreshInterval - .now
+                if wait > .zero { try? await Task.sleep(for: wait) }
+            }
             let ids = Array(pendingChapterRefresh)
             pendingChapterRefresh = []
+            statusQueryCount += 1
+            lastStatusQuery = .now
             do {
                 let fresh = try await Task.detached {
                     try ids.map { ($0, try project.chapterRenderStatus(chapterId: $0)) }
                 }.value
                 for (id, status) in fresh { chapterStatus[id] = status }
+                recomputeBookStatus()
             } catch {
                 banner = "读取章节进度失败：\(CoreErrorText.message(error))"
             }
@@ -85,24 +89,15 @@ extension ProjectStore {
         refreshingChapters = false
     }
 
-    func scheduleBookRefresh() {
-        bookRefreshQueued = true
-        guard !refreshingBook else { return }
-        refreshingBook = true
-        Task { await drainBookRefresh() }
-    }
-
-    private func drainBookRefresh() async {
-        let project = project
-        while bookRefreshQueued {
-            bookRefreshQueued = false
-            do {
-                bookStatus = try await Task.detached { try project.bookRenderStatus() }.value
-            } catch {
-                banner = "读取全书进度失败：\(CoreErrorText.message(error))"
-            }
+    /// 全书进度 = 朗读的章各自进度之和（与 Project.bookRenderStatus 口径相同），只在内存里加。
+    func recomputeBookStatus() {
+        let zero = RenderStatus(total: 0, ready: 0, failed: 0, rendering: 0, estRemainingMs: 0)
+        let sum = chapters.filter(\.narrate).reduce(zero) { acc, c in
+            guard let s = chapterStatus[c.id] else { return acc }
+            return RenderStatus(total: acc.total + s.total, ready: acc.ready + s.ready, failed: acc.failed + s.failed,
+                                rendering: acc.rendering + s.rendering, estRemainingMs: acc.estRemainingMs + s.estRemainingMs)
         }
-        refreshingBook = false
+        if sum != bookStatus { bookStatus = sum }
     }
 
     /// 卷的进度：卷内各章状态之和。

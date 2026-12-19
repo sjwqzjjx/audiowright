@@ -111,4 +111,26 @@ final class ProjectStoreTests: XCTestCase {
             XCTAssertTrue(CoreErrorText.message(error).contains("找不到"))
         }
     }
+
+    func testEventStormStatusRefreshIsThrottled() async throws {
+        let store = try await open(TestBooks.big(chapters: 2, sentences: 30))
+        let segs = store.segments
+        let base = store.statusQueryCount
+        for i in 0..<20 {
+            let s = segs[i]
+            store.apply([.segmentStarted(segmentId: s.id, chapterId: s.chapterId),
+                         .segmentReady(segmentId: s.id, chapterId: s.chapterId, durationMs: 100, cached: false),
+                         .progress(queuedSegments: 30, readySegments: UInt32(i), failedSegments: 0)])
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(1_300))
+        XCTAssertLessThanOrEqual(store.statusQueryCount - base, 3, "每批事件都在重新聚合进度")
+    }
+
+    func testBookStatusMatchesCoreAfterRefresh() async throws {
+        let store = try await open(TestBooks.small, structure: .volumes)
+        let project = store.project
+        let core = try await Task.detached { try project.bookRenderStatus() }.value
+        XCTAssertEqual(store.bookStatus, core)
+    }
 }
