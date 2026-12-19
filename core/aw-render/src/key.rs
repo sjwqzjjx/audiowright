@@ -1,12 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 缓存键、每句种子、声音选择、引擎语言名。
+//! 缓存键、每句种子、声音选择、引擎判定、引擎语言名。
 
 /// 缓存键算法版本。改了键的组成就加 1，旧缓存自然失效。
-pub const KEY_VERSION: u32 = 2;
+/// v3（M2）：加入合成风格（情绪指令）与引擎。
+pub const KEY_VERSION: u32 = 3;
 /// M1 的声音没有版本概念，固定为 1。
 pub const VOICE_VERSION: u32 = 1;
+
+/// 声音 id 前缀：火山引擎（豆包语音）的声音。
+pub const VOLC_PREFIX: &str = "volc:";
+
+/// 合成引擎：本机（Swift 推理服务）或火山引擎。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EngineKind {
+    Local,
+    Volc,
+}
+
+impl EngineKind {
+    /// 进缓存键的名字。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Volc => "volc",
+        }
+    }
+}
+
+/// 按声音 id 前缀选引擎：`volc:` → 火山，其余（`qwen3:` 和未知前缀）→ 本机，
+/// 未知前缀由本机引擎自己报“不支持的声音”（与 M1 一致）。
+pub fn engine_for_voice(voice_id: &str) -> EngineKind {
+    if voice_id.starts_with(VOLC_PREFIX) {
+        EngineKind::Volc
+    } else {
+        EngineKind::Local
+    }
+}
 
 /// 每个字段前写 8 字节小端长度，避免 ("ab","c") 与 ("a","bc") 撞键。
 fn field(h: &mut blake3::Hasher, bytes: &[u8]) {
@@ -14,26 +45,42 @@ fn field(h: &mut blake3::Hasher, bytes: &[u8]) {
     h.update(bytes);
 }
 
-/// `blake3(KEY_VERSION ‖ text_spoken ‖ voice_id ‖ voice_version ‖ language ‖ seed ‖ model_profile)`
-/// 的十六进制。`model_profile` 是 App 按推理设置算出的首选模型档位（不是服务实际用的模型：
-/// 服务因内存回退时实际模型调用前不知道，存在句子的 model_id 上）。档位变了键就变，
-/// 换档后过时的句子不会命中旧档位的缓存。
-pub fn render_key(
-    text_spoken: &str,
-    voice_id: &str,
-    voice_version: u32,
-    language: &str,
-    seed: u64,
-    model_profile: &str,
-) -> String {
+/// 缓存键的组成。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyParts<'a> {
+    pub text_spoken: &'a str,
+    pub voice_id: &'a str,
+    pub voice_version: u32,
+    pub language: &'a str,
+    pub seed: u64,
+    /// App 按推理设置算出的首选模型档位（不是服务实际用的模型：服务因内存回退时实际模型
+    /// 调用前不知道，存在句子的 model_id 上）。云端句固定为云端档位。
+    pub model_profile: &'a str,
+    /// 合成风格：本机 = 情绪指令文本（由 emotion + 强度档位决定，同档内强度变化不变），
+    /// 云端 = 服务商的情绪参数；None = 不带情绪。
+    pub style: Option<&'a str>,
+    pub engine: EngineKind,
+}
+
+/// `blake3(KEY_VERSION ‖ text ‖ voice ‖ voice_version ‖ language ‖ seed ‖ profile ‖ style ‖ engine)`
+/// 的十六进制。style 先写一个“有没有”标记，None 与空串不同键。
+pub fn render_key(p: &KeyParts<'_>) -> String {
     let mut h = blake3::Hasher::new();
     field(&mut h, &KEY_VERSION.to_le_bytes());
-    field(&mut h, text_spoken.as_bytes());
-    field(&mut h, voice_id.as_bytes());
-    field(&mut h, &voice_version.to_le_bytes());
-    field(&mut h, language.as_bytes());
-    field(&mut h, &seed.to_le_bytes());
-    field(&mut h, model_profile.as_bytes());
+    field(&mut h, p.text_spoken.as_bytes());
+    field(&mut h, p.voice_id.as_bytes());
+    field(&mut h, &p.voice_version.to_le_bytes());
+    field(&mut h, p.language.as_bytes());
+    field(&mut h, &p.seed.to_le_bytes());
+    field(&mut h, p.model_profile.as_bytes());
+    match p.style {
+        Some(style) => {
+            field(&mut h, &[1]);
+            field(&mut h, style.as_bytes());
+        }
+        None => field(&mut h, &[0]),
+    }
+    field(&mut h, p.engine.as_str().as_bytes());
     h.finalize().to_hex().to_string()
 }
 
@@ -49,18 +96,36 @@ pub fn segment_seed(book_seed: u64, text_spoken: &str, nonce: u32) -> u64 {
     u64::from_le_bytes(first)
 }
 
-/// 声音选择顺序：单句覆盖 → 角色 → 书默认 → 渲染器配置。空字符串视为未设置。
-pub fn resolve_voice(
-    segment: Option<&str>,
-    character: Option<&str>,
-    book: Option<&str>,
-    fallback: &str,
-) -> String {
-    [segment, character, book]
+/// 一句的声音来源。空字符串一律视为未设置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceSources<'a> {
+    /// 单句换声音。
+    pub segment_override: Option<&'a str>,
+    /// 说话人角色的声音。
+    pub character: Option<&'a str>,
+    /// 说话人是旁白（或没有说话人）。
+    pub is_narrator: bool,
+    /// 书的默认声音。
+    pub book: Option<&'a str>,
+    /// 渲染器配置的默认声音。
+    pub fallback: &'a str,
+}
+
+/// 设计 §4：`voice_override ?? character.voice_id ?? book.default_voice_id`，旁白句用书的默认声音
+/// （旁白角色自己的声音只在书没设默认声音时兜底），都没有时用渲染器配置。
+pub fn resolve_segment_voice<'a>(s: &VoiceSources<'a>) -> String {
+    let set = |v: Option<&'a str>| v.filter(|v| !v.trim().is_empty());
+    let order: [Option<&str>; 3] = if s.is_narrator {
+        [set(s.segment_override), set(s.book), set(s.character)]
+    } else {
+        [set(s.segment_override), set(s.character), set(s.book)]
+    };
+    order
         .into_iter()
         .flatten()
-        .find(|v| !v.is_empty())
-        .unwrap_or(fallback)
+        .next()
+        .unwrap_or(s.fallback)
+        .trim()
         .to_string()
 }
 

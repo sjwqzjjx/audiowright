@@ -16,7 +16,10 @@ use tokio::sync::mpsc;
 use crate::cache::AudioCache;
 use crate::engine::{Synth, SynthAudio, SynthError, SynthRequest};
 use crate::events::{RenderEvent, RenderListener};
-use crate::key::{VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed};
+use crate::key::{
+    KeyParts, VOICE_VERSION, VoiceSources, engine_for_voice, engine_language, render_key,
+    resolve_segment_voice, segment_seed,
+};
 use crate::lock::RenderLock;
 use crate::progress::ProgressTracker;
 use crate::renderer::{Command, RendererConfig};
@@ -279,21 +282,24 @@ impl Scheduler {
                 .give_up(c.id, c.chapter_id, c.rev, &message)
                 .map(|()| false);
         };
-        let voice = resolve_voice(
-            None,
-            c.character_voice.as_deref(),
-            self.book_voice.as_deref(),
-            &self.voice_default,
-        );
+        let voice = resolve_segment_voice(&VoiceSources {
+            segment_override: c.voice_override.as_deref(),
+            character: c.character_voice.as_deref(),
+            is_narrator: c.is_narrator,
+            book: self.book_voice.as_deref(),
+            fallback: &self.voice_default,
+        });
         let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
-        let key = render_key(
-            &c.text_spoken,
-            &voice,
-            VOICE_VERSION,
-            code,
+        let key = render_key(&KeyParts {
+            text_spoken: &c.text_spoken,
+            voice_id: &voice,
+            voice_version: VOICE_VERSION,
+            language: code,
             seed,
-            &self.model_profile,
-        );
+            model_profile: &self.model_profile,
+            style: None,
+            engine: engine_for_voice(&voice),
+        });
         if let Some(ms) = self.cache.probe(&key) {
             let info = ReadyInfo {
                 model_id: self.project.model_for_key(&key)?,

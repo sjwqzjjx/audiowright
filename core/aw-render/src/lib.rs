@@ -11,7 +11,8 @@ pub use instruct::{DEFAULT_INTENSITY, emotion_instruct};
 
 pub use cache::{AudioCache, CacheUsage, GcStats};
 pub use key::{
-    KEY_VERSION, VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed,
+    EngineKind, KEY_VERSION, KeyParts, VOICE_VERSION, VOLC_PREFIX, VoiceSources, engine_for_voice,
+    engine_language, render_key, resolve_segment_voice, segment_seed,
 };
 mod control;
 mod engine;
