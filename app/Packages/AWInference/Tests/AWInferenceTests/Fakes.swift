@@ -253,11 +253,54 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
         continuation.yield(.message(.failed(id: id, error: error), payload: Data()))
     }
 
+    var completeIDs: [String] {
+        messages.compactMap { if case .complete(let job) = $0 { job.id } else { nil } }
+    }
+
+    /// 等到收到第 count 条 complete。
+    func waitForComplete(count: Int) async -> Bool {
+        await received.wait { messages in
+            messages.filter { if case .complete = $0 { true } else { false } }.count >= count
+        }
+    }
+
+    func emitCompleted(for id: String, text: String = #"{"ok":true}"#, model: LlmModelID = .qwen3_1_7B,
+                       peakMB: Int = 2100) {
+        let metadata = LlmMetadata(modelID: model, promptTokens: 5, outputTokens: 4, generationSeconds: 0.2,
+                                   workerPeakMemoryMB: peakMB)
+        continuation.yield(.message(.completed(id: id, metadata: metadata), payload: Data(text.utf8)))
+    }
+
     func crash(status: Int32 = 1) {
         exitedFlag.update { $0 = true }
         continuation.yield(.exited(status: status))
         continuation.finish()
     }
+}
+
+/// 跨启动器的启动记录：每次启动时记下当时还活着的（未退出的）其他进程的种类。
+final class LaunchLog: @unchecked Sendable {
+    struct Entry: Sendable {
+        let kind: String
+        let aliveKinds: [String]
+    }
+
+    private let lock = NSLock()
+    private var workers: [(kind: String, worker: FakeWorker)] = []
+    private var log: [Entry] = []
+
+    var entries: [Entry] { lock.withLock { log } }
+
+    func record(kind: String, worker: FakeWorker) {
+        lock.withLock {
+            let alive = workers.filter { !$0.worker.hasExited }.map(\.kind)
+            log.append(Entry(kind: kind, aliveKinds: alive))
+            workers.append((kind, worker))
+        }
+    }
+
+    /// 有某次启动时另一类进程还活着。
+    var hasOverlap: Bool { entries.contains { entry in entry.aliveKinds.contains { $0 != entry.kind } } }
 }
 
 /// 假启动器：每次 launch 造一个 FakeWorker，记在 launched 里。可以让接下来几次启动抛错。
@@ -269,6 +312,15 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
     private let workers = Observed<[FakeWorker]>([])
     private let failures = Observed<Int>(0)
     private let aliveSnapshots = Observed<[[FakeWorker]]>([])
+    private let kind: String
+    private let log: LaunchLog?
+    private let pidBase: Int32
+
+    init(kind: String = "tts", log: LaunchLog? = nil, pidBase: Int32 = 1000) {
+        self.kind = kind
+        self.log = log
+        self.pidBase = pidBase
+    }
 
     var launched: [FakeWorker] { workers.current }
 
@@ -286,7 +338,8 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
         if shouldFail { throw LaunchFailure() }
         let alive = workers.current.filter { !$0.hasExited }
         aliveSnapshots.update { $0.append(alive) }
-        let worker = FakeWorker(pid: Int32(1000 + workers.current.count))
+        let worker = FakeWorker(pid: pidBase + Int32(workers.current.count))
+        log?.record(kind: kind, worker: worker)
         workers.update { $0.append(worker) }
         return worker
     }
