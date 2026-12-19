@@ -100,6 +100,7 @@ struct PlayerBar: View {
     }
 
     private var waitingText: String {
+        if player?.pendingTarget != nil { return ChapterPlayer.pendingText }
         guard let id = player?.waitingFor, let s = store.segment(id) else { return "等待合成…" }
         if s.status == .failed { return "第 \(s.idx + 1) 句合成失败，点该句的“重试”后接着播" }
         return "等待合成第 \(s.idx + 1) 句…"

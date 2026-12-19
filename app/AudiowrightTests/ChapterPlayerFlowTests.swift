@@ -272,4 +272,50 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertTrue(player.timeline?.contains(bad.id) ?? false)
         XCTAssertTrue(player.timeline?.skipped.isEmpty ?? false)
     }
+
+    /// seg4b I5：点还没合成的句子：位置定到这句、只提示渲染器做这句（不被合成前沿覆盖），
+    /// 显示“正在合成这一句…”，就绪后从这句开始播。
+    func testPlayUnrenderedSegmentWaitsForItThenStartsThere() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 2)  // 只有标题和第一句
+        let (store, _) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 2 }
+        let target = try XCTUnwrap(store.segments.last)
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(segment: target.id, chapter: chapter)
+        XCTAssertEqual(player.pendingTarget, target.id)
+        XCTAssertEqual(player.currentSegmentID, target.id, "位置定到点的那一句")
+        XCTAssertEqual(player.state, .buffering)
+        try await driver.advance(10)
+        XCTAssertEqual(log.hints, [target.id], "提示被合成前沿覆盖了")
+        XCTAssertEqual(ChapterPlayer.pendingText, "正在合成这一句…")
+
+        engine.release()
+        try await driver.run { $0.state == .playing && $0.pendingTarget == nil }
+        let line = try await timeline(store, chapter)
+        let start = try XCTUnwrap(line.entries.first { $0.segmentId == target.id }?.startMs)
+        XCTAssertGreaterThanOrEqual(player.positionMs, start, "从点的那一句开始播")
+        XCTAssertEqual(player.currentSegmentID, target.id)
+        XCTAssertEqual(driver.highlights, [target.id])
+    }
+
+    /// 等某句合成时用户换了位置：不再等它。
+    func testSeekCancelsPendingTarget() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 2)
+        let (store, _) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 2 }
+        let target = try XCTUnwrap(store.segments.last)
+        let log = HookLog()
+        let (player, _) = try makePlayer(store, log)
+        await player.play(segment: target.id, chapter: chapter)
+        XCTAssertEqual(player.pendingTarget, target.id)
+        await player.play(chapter: chapter, fromMs: 0)
+        XCTAssertNil(player.pendingTarget)
+        engine.release()
+    }
 }

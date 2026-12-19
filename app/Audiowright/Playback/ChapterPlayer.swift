@@ -30,6 +30,9 @@ final class ChapterPlayer {
     static let timelineRefreshInterval: Duration = .seconds(1)
     /// 跳过提示显示多久。
     static let skipNoticeDuration: Duration = .seconds(6)
+    /// 等点中的句子合成时，多久查一次它好了没有。
+    static let pendingPollInterval: Duration = .milliseconds(300)
+    static let pendingText = "正在合成这一句…"
 
     private(set) var state: State = .stopped
     private(set) var chapterID: Int64?
@@ -41,6 +44,8 @@ final class ChapterPlayer {
     private(set) var rate: Float = 1
     /// 正在等哪一句合成（缓冲时界面显示）。
     private(set) var waitingFor: Int64?
+    /// 点了一句还没合成的句子：等它合成好再从它开始播（不去等合成前沿）。
+    private(set) var pendingTarget: Int64?
     /// 刚跳过的合成失败句（播放条短暂提示“第 N 句合成失败，已跳过 · 重试”）。
     private(set) var skipNotice: SkippedSegment?
     var error: String?
@@ -75,6 +80,8 @@ final class ChapterPlayer {
     /// 已经提示过的跳过句（换流时清空）。
     @ObservationIgnored private var noticedSkips: Set<Int64> = []
     @ObservationIgnored private var skipNoticeUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingPollAt: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingTask: Task<Void, Never>?
     @ObservationIgnored private var ticker: PlayerTicker?
     @ObservationIgnored private let ticking: Bool
 
@@ -112,7 +119,7 @@ final class ChapterPlayer {
         await open(chapter: chapter, start: .ms(fromMs))
     }
 
-    /// 从某句开始播；这句还没合成时从已就绪部分的末尾开始（流会等它并提示渲染器）。
+    /// 从某句开始播；这句还没合成时位置定到它、提示渲染器先做它，合成好后从它开始播。
     func play(segment: Int64, chapter: Int64) async {
         wantsPlay = true
         await open(chapter: chapter, start: .segment(segment))
@@ -143,6 +150,10 @@ final class ChapterPlayer {
             let line = try await BlockFetcher.timeline(project: project, chapter: chapter)
             guard gen == generation else { return }
             apply(line)
+            if case .segment(let id) = start, !line.contains(id), !line.skipped.contains(where: { $0.segmentId == id }) {
+                waitFor(target: id, in: line)
+                return
+            }
             let startMs = resolve(start, in: line)
             positionMs = startMs
             openedAtMs = startMs
@@ -164,8 +175,36 @@ final class ChapterPlayer {
         case .ms(let ms): return min(ms, line.durationMs)
         case .segment(let id):
             if let ms = line.start(of: id) { return ms }
-            hooks.hint(id)
+            // 合成失败、播放时会跳过的句子：从它原来的位置（下一句的起点）开始
+            if let skipped = line.skipped.first(where: { $0.segmentId == id }) { return skipped.atMs }
             return line.complete ? 0 : line.durationMs
+        }
+    }
+
+    /// 点中的句子还没合成：位置定到它、只提示渲染器做它，等它就绪后从它开始播。
+    /// 不开流——否则流会停在合成前沿，提示就被前沿句覆盖了。用户换位置（播放、跳转、停止）时取消。
+    private func waitFor(target id: Int64, in line: PlaybackTimeline) {
+        pendingTarget = id
+        currentSegmentID = id
+        positionMs = line.durationMs
+        lastHint = id
+        hooks.hint(id)
+        pendingPollAt = .now + Self.pendingPollInterval
+        startTimer()
+    }
+
+    /// 等点中的句子：节流地重读时间线，它进了时间线（或合成失败、会被跳过）就从它开始播。
+    private func pollPending() {
+        guard let id = pendingTarget, let chapter = chapterID, pendingTask == nil else { return }
+        if let at = pendingPollAt, ContinuousClock.now < at { return }
+        pendingPollAt = .now + Self.pendingPollInterval
+        let gen = generation
+        pendingTask = Task {
+            let line = try? await BlockFetcher.timeline(project: self.project, chapter: chapter)
+            guard gen == self.generation else { return }
+            self.pendingTask = nil
+            guard let line, line.contains(id) || line.skipped.contains(where: { $0.segmentId == id }) else { return }
+            await self.open(chapter: chapter, start: .segment(id))
         }
     }
 
@@ -223,6 +262,11 @@ final class ChapterPlayer {
 
     func tick() {
         guard let chapter = chapterID else { return }
+        if pendingTarget != nil {
+            pollPending()
+            onTick?()
+            return
+        }
         let played = output.playedFrames
         updatePosition(played: played)
         if state == .playing, played >= scheduledFrames, !blocks.isEmpty || ended {
@@ -240,7 +284,9 @@ final class ChapterPlayer {
     /// 等在飞的拉取全部做完（测试用）。
     func settle() async {
         while true {
-            if let task = timelineTask {
+            if let task = pendingTask {
+                await task.value
+            } else if let task = timelineTask {
                 await task.value
             } else if fetching, let task = inflight {
                 await task.value
@@ -446,6 +492,9 @@ final class ChapterPlayer {
         timelineDirty = false
         lastBlockEndMs = nil
         noticedSkips = []
+        pendingTarget = nil
+        pendingTask = nil
+        pendingPollAt = nil
     }
 
     private func fail(_ error: Error) {
