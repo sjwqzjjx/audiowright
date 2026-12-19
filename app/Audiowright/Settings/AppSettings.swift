@@ -15,6 +15,7 @@ final class AppSettings {
     static let projectsKey = "aw.projectsDirectory"
     static let lastNavKey = "aw.lastNav"
     static let autoScrollKey = "aw.autoScroll"
+    static let launchShelfKey = "aw.launchToShelf"
 
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private let persist: Bool
@@ -28,6 +29,8 @@ final class AppSettings {
     var maxLanes: Int? { didSet { save(maxLanes, InferenceSettings.maxLanesKey) } }
     var lastNav: String? { didSet { save(lastNav, Self.lastNavKey) } }
     var autoScroll: Bool { didSet { save(autoScroll, Self.autoScrollKey) } }
+    /// 启动时总是打开书架；false 表示回到上次的页面。
+    var launchToShelf: Bool { didSet { save(launchToShelf, Self.launchShelfKey) } }
 
     /// persist 为 false 时只改内存（界面冒烟用，不写用户偏好）。
     init(defaults: UserDefaults = .standard, persist: Bool = true) {
@@ -42,6 +45,7 @@ final class AppSettings {
         maxLanes = defaults.object(forKey: InferenceSettings.maxLanesKey) as? Int
         lastNav = defaults.string(forKey: Self.lastNavKey)
         autoScroll = defaults.object(forKey: Self.autoScrollKey) as? Bool ?? true
+        launchToShelf = defaults.object(forKey: Self.launchShelfKey) as? Bool ?? false
     }
 
     static var defaultProjectsDirectory: URL {

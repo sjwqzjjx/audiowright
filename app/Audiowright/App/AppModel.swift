@@ -56,7 +56,7 @@ final class AppModel {
         self.makeEngine = makeEngine
         voicePreview = VoicePreview(makeEngine: makeEngine)
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
-        nav = settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf
+        nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
     }
 
     /// 正式运行：连真实推理服务。
