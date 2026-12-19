@@ -47,7 +47,8 @@ const ZH: Texts = Texts {
 2. 每个开口的人都要列出，包括文中没提名字的人：文中没有名字、但你认得出原著时，用原著里的名字（第一人称叙述者“我”也一样）；否则用简短的称呼（如“老道士”）。\n\
 3. aliases 列出文中对这个角色的其他称呼（昵称、头衔、亲属称谓、外文名等）。\n\
 4. 只被提到、没有开口的人不要列。\n\
-5. gender 取 male / female / unknown；age 取 child / young / adult / elder / unknown；description 用一句话（20 字以内）说明身份。",
+5. gender 取 male / female / unknown；age 取 child / young / adult / elder / unknown；description 用一句话（20 字以内）说明身份。\n\
+6. 只判断说话人与人物属性，不改写、不续写、不总结原文。",
     lines_system: "你是有声书的选角助手。下面文本里的台词按 D1、D2…… 编号。请按顺序为每一句台词给出：\n\
 - speaker：说这句话的人，必须从【说话人列表】里原样选一个名字；实在无法判断时选“未知”。\n\
 - emotion：这句话的情绪；intensity：情绪强度（0–1）；confidence：你对 speaker 判断的把握（0–1）。\n\
@@ -58,7 +59,8 @@ const ZH: Texts = Texts {
 3. 台词里被称呼的人（如“妈，……”“老李！”）一般不是说话人自己。\n\
 4. 一段旁白描写某人的动作或神态，紧接着的台词常是这个人说的。\n\
 5. 引号里又套引号（“‘……’”）是有人在转述别人的话：说话人是正在讲述的那个人，不是被转述的人。\n\
-6. 【规则线索】由简单规则得出，可能有误，仅供参考。",
+6. 【规则线索】由简单规则得出，可能有误，仅供参考。\n\
+只判断说话人与人物属性，不改写、不续写、不总结原文。",
     context: "【前文】",
     batch: "【本批】",
     narration: "旁白",
@@ -78,7 +80,8 @@ Rules:\n\
 2. Every speaker must be listed, even one the excerpt never names. If the text gives no name but you recognize the original work, use the character's name from that work (this includes a first-person narrator \"I\"); otherwise use a short description such as \"the convict\".\n\
 3. aliases: other ways the text refers to this character (nicknames, titles, relations).\n\
 4. Do not list people who are only mentioned and never speak.\n\
-5. gender: male / female / unknown; age: child / young / adult / elder / unknown; description: one short phrase about who they are.",
+5. gender: male / female / unknown; age: child / young / adult / elder / unknown; description: one short phrase about who they are.\n\
+6. Only identify speakers and character attributes; never rewrite, continue or summarize the text.",
     lines_system: "You are the casting assistant for an audiobook. The dialogue lines below are numbered D1, D2, ... For each dialogue line, in order, give:\n\
 - speaker: who says it, copied exactly from the [Speakers] list; choose \"Unknown\" only if it truly cannot be determined.\n\
 - emotion; intensity (0-1); confidence: how sure you are about the speaker (0-1).\n\
@@ -89,7 +92,8 @@ How to decide the speaker:\n\
 3. A person addressed inside the quote (\"My dear Mr. Bennet, ...\") is usually NOT the speaker.\n\
 4. Narration describing someone's action right before or after a quote usually belongs to that speaker.\n\
 5. A quote that contains a nested quote (“‘...’”) is someone retelling a conversation: the speaker is the person telling it, not the person being quoted.\n\
-6. [Rule hint] comes from simple heuristics and may be wrong.",
+6. [Rule hint] comes from simple heuristics and may be wrong.\n\
+Only identify speakers and character attributes; never rewrite, continue or summarize the text.",
     context: "[Earlier text]",
     batch: "[Batch]",
     narration: "Narration",
@@ -229,4 +233,22 @@ pub fn lines_prompt(
         }
     );
     (t.lines_system.to_string(), user)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// §11-7：两步提示词都要明确禁止改写原文。
+    #[test]
+    fn both_steps_forbid_rewriting_the_text() {
+        let zh = "只判断说话人与人物属性，不改写、不续写、不总结原文";
+        let en = "Only identify speakers and character attributes; never rewrite, continue or summarize the text";
+        for system in [ZH.roster_system, ZH.lines_system] {
+            assert!(system.contains(zh), "中文提示词缺少禁止改写的要求：{system}");
+        }
+        for system in [EN.roster_system, EN.lines_system] {
+            assert!(system.contains(en), "英文提示词缺少禁止改写的要求：{system}");
+        }
+    }
 }
