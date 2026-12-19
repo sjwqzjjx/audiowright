@@ -29,6 +29,8 @@ pub struct VoiceInfo {
     pub age: AgeGroup,
     pub languages: &'static [&'static str],
     pub style: &'static str,
+    /// 能不能按情绪合成（设计 §11-8）：本机 CustomVoice 都能；火山只有多情感音色能。
+    pub supports_emotion: bool,
 }
 
 const fn local(
@@ -47,6 +49,7 @@ const fn local(
         age,
         languages,
         style,
+        supports_emotion: true,
     }
 }
 
@@ -131,6 +134,7 @@ pub fn builtin_voices() -> &'static [VoiceInfo] {
 }
 
 const fn volc(
+    emotional: bool,
     id: &'static str,
     display_name: &'static str,
     gender: Gender,
@@ -146,6 +150,7 @@ const fn volc(
         age,
         languages,
         style,
+        supports_emotion: emotional,
     }
 }
 
@@ -153,6 +158,7 @@ const fn volc(
 /// 按公开音色列表整理，**未经真实接口验证**；除 BV001 / BV002 外，用之前要在火山控制台开通。
 static VOLC: &[VoiceInfo] = &[
     volc(
+        false,
         "volc:BV001_streaming",
         "通用女声",
         Gender::Female,
@@ -161,6 +167,7 @@ static VOLC: &[VoiceInfo] = &[
         "通用",
     ),
     volc(
+        false,
         "volc:BV002_streaming",
         "通用男声",
         Gender::Male,
@@ -169,6 +176,7 @@ static VOLC: &[VoiceInfo] = &[
         "通用",
     ),
     volc(
+        true,
         "volc:BV700_streaming",
         "灿灿",
         Gender::Female,
@@ -177,6 +185,7 @@ static VOLC: &[VoiceInfo] = &[
         "多情感",
     ),
     volc(
+        true,
         "volc:BV701_streaming",
         "擎苍",
         Gender::Male,
@@ -185,6 +194,7 @@ static VOLC: &[VoiceInfo] = &[
         "有声阅读",
     ),
     volc(
+        false,
         "volc:BV406_streaming",
         "梓梓",
         Gender::Female,
@@ -193,6 +203,7 @@ static VOLC: &[VoiceInfo] = &[
         "自然",
     ),
     volc(
+        false,
         "volc:BV407_streaming",
         "燃燃",
         Gender::Male,
@@ -201,6 +212,7 @@ static VOLC: &[VoiceInfo] = &[
         "自然",
     ),
     volc(
+        false,
         "volc:BV102_streaming",
         "儒雅青年",
         Gender::Male,
@@ -209,6 +221,7 @@ static VOLC: &[VoiceInfo] = &[
         "儒雅",
     ),
     volc(
+        false,
         "volc:BV503_streaming",
         "Ariana",
         Gender::Female,
@@ -217,6 +230,7 @@ static VOLC: &[VoiceInfo] = &[
         "活力",
     ),
     volc(
+        false,
         "volc:BV504_streaming",
         "Jackson",
         Gender::Male,
@@ -225,9 +239,6 @@ static VOLC: &[VoiceInfo] = &[
         "活力",
     ),
 ];
-
-/// 支持情绪参数的火山音色（多情感音色）。其余音色不传情绪，改情绪也不重做。
-static VOLC_EMOTIONAL: &[&str] = &["volc:BV700_streaming", "volc:BV701_streaming"];
 
 pub fn volc_voices() -> &'static [VoiceInfo] {
     VOLC
@@ -244,9 +255,17 @@ pub fn catalog_for(local_only: bool) -> &'static [VoiceInfo] {
     if local_only { BUILTIN } else { voice_catalog() }
 }
 
-/// 这个火山声音是否支持情绪参数。
+/// 这个火山声音是否支持情绪参数（多情感音色）。其余音色不传情绪，改情绪也不重做。
 pub fn volc_supports_emotion(voice_id: &str) -> bool {
-    VOLC_EMOTIONAL.contains(&voice_id)
+    VOLC.iter().any(|v| v.id == voice_id && v.supports_emotion)
+}
+
+/// 声音能不能按情绪合成：目录里有就按目录；不在目录里的本机声音（`qwen3:`）当作能，其余不能。
+pub fn voice_supports_emotion(voice_id: &str) -> bool {
+    voice_catalog()
+        .iter()
+        .find(|v| v.id == voice_id)
+        .map_or(voice_id.starts_with("qwen3:"), |v| v.supports_emotion)
 }
 
 /// 台词数低于这个数的是次要角色。

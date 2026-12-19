@@ -40,7 +40,7 @@ mod voices;
 
 pub use voices::{
     AssignContext, MINOR_LINE_COUNT, VoiceEngineKind, VoiceInfo, assign_voices, builtin_voices,
-    catalog_for, voice_catalog, volc_supports_emotion, volc_voices,
+    catalog_for, voice_catalog, voice_supports_emotion, volc_supports_emotion, volc_voices,
 };
 
 mod apply;

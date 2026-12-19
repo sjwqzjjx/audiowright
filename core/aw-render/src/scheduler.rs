@@ -377,7 +377,8 @@ impl Scheduler {
             _ => return self.cloud_voice_blocked().map(|()| false),
         };
         let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
-        let req = self.request(&c, voice, language, seed);
+        let emotional = engine.supports_emotion(&voice);
+        let req = self.request(&c, voice, language, seed, emotional);
         let style = engine.style_key(&req);
         let profile = match kind {
             EngineKind::Local => self.model_profile.clone(),
@@ -440,15 +441,17 @@ impl Scheduler {
         Ok(true)
     }
 
-    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令；单人模式一律不带情绪。
+    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令；单人模式、
+    /// 声音不支持情绪时一律不带情绪。
     fn request(
         &self,
         c: &RenderCandidate,
         voice: String,
         language: &str,
         seed: u64,
+        emotional: bool,
     ) -> SynthRequest {
-        let speaks = !self.single && !c.is_narrator && c.kind != SegmentKind::Heading;
+        let speaks = emotional && !self.single && !c.is_narrator && c.kind != SegmentKind::Heading;
         let emotion = c.emotion.filter(|e| speaks && *e != Emotion::Neutral);
         let intensity = c.intensity.unwrap_or(DEFAULT_INTENSITY);
         let instruct = emotion

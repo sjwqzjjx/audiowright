@@ -38,7 +38,7 @@ pub use casting::{
 };
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
-    voice_catalog, voice_catalog_for,
+    voice_catalog, voice_catalog_for, voice_supports_emotion,
 };
 pub use cloud::{
     CloudCostEstimate, CloudRenderOptions, CloudSpendInfo, VOLC_DEFAULT_PRICE_MICRO_PER_10K,

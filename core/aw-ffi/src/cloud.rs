@@ -187,6 +187,10 @@ impl aw_render::Synth for VolcSynth {
             .map_or_else(String::new, |(e, s)| format!(";emo={e}:{s}"));
         Some(format!("volc:{}{emotion}", self.settings_key))
     }
+
+    fn supports_emotion(&self, voice_id: &str) -> bool {
+        aw_casting::volc_supports_emotion(voice_id)
+    }
 }
 
 /// 试听用：把火山引擎包成 `TtsEngine`（不带情绪）。

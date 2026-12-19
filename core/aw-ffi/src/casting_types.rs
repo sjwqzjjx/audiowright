@@ -117,6 +117,8 @@ pub struct VoiceInfo {
     pub age: AgeGroup,
     pub languages: Vec<String>,
     pub style: String,
+    /// 能不能按情绪合成：不能时界面把情绪控件置灰，渲染也不传情绪。
+    pub supports_emotion: bool,
 }
 
 fn to_ffi(v: &aw_casting::VoiceInfo) -> VoiceInfo {
@@ -131,6 +133,7 @@ fn to_ffi(v: &aw_casting::VoiceInfo) -> VoiceInfo {
         age: v.age.into(),
         languages: v.languages.iter().map(|s| s.to_string()).collect(),
         style: v.style.to_string(),
+        supports_emotion: v.supports_emotion,
     }
 }
 
@@ -149,4 +152,10 @@ pub fn voice_catalog_for(local_only: bool) -> Vec<VoiceInfo> {
         .iter()
         .map(to_ffi)
         .collect()
+}
+
+/// 声音能不能按情绪合成（设计 §11-8）：目录里的按目录；不在目录里的本机声音当作能，其余不能。
+#[uniffi::export]
+pub fn voice_supports_emotion(voice_id: String) -> bool {
+    aw_casting::voice_supports_emotion(&voice_id)
 }

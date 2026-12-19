@@ -60,4 +60,9 @@ pub trait Synth: Send + Sync {
     fn style_key(&self, req: &SynthRequest) -> Option<String> {
         req.instruct.clone()
     }
+
+    /// 这个声音能不能按情绪合成（设计 §11-8）。不能时渲染器不传情绪指令和情绪参数。
+    fn supports_emotion(&self, _voice_id: &str) -> bool {
+        true
+    }
 }
