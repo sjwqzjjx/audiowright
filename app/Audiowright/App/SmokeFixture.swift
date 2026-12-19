@@ -28,6 +28,8 @@ enum SmokeFixture {
             await openImport(page, model)
         case .studio, .studioFlat, .drawer, .queue, .settings, .play, .buffering:
             await openStudio(page, model, launch: launch)
+        case .export, .exportProgress, .exportDone, .exportFailed, .exportLimit:
+            await openExport(page, model)
         }
     }
 
@@ -103,14 +105,14 @@ enum SmokeFixture {
         }
     }
 
-    private static func waitReady(_ store: ProjectStore, count: Int) async {
+    static func waitReady(_ store: ProjectStore, count: Int) async {
         for _ in 0..<300 where store.segments.prefix(count).contains(where: { $0.status != .ready }) {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
     /// 在临时项目目录里建一本书。
-    private static func create(_ title: String, text: String) async -> (URL, ProjectSummary)? {
+    static func create(_ title: String, text: String) async -> (URL, ProjectSummary)? {
         let source = directory.appendingPathComponent("\(title).txt")
         let dest = directory.appendingPathComponent("projects/\(title).awproj", isDirectory: true)
         do {

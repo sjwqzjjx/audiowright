@@ -209,6 +209,12 @@ final class ExportController {
         backToForm()
     }
 
+    /// 只给界面冒烟截图用：直接显示某个状态。
+    func preview(_ phase: Phase) {
+        self.phase = phase
+        if case .running(let p) = phase { lastProgress = p }
+    }
+
     // MARK: - 回调（主线程）
 
     func progressed(_ p: ExportProgress) {

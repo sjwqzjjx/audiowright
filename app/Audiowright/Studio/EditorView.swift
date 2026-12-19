@@ -75,6 +75,11 @@ struct EditorView: View {
                 if let first = store.segments.first { proxy.scrollTo(first.id, anchor: .top) }
             }
             .onChange(of: model.player?.currentSegmentID) { _, id in follow(id, proxy: proxy) }
+            .onChange(of: store.scrollRequest) { _, id in
+                guard let id else { return }
+                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                store.scrollRequest = nil
+            }
         }
     }
 
@@ -101,7 +106,7 @@ struct EditorView: View {
     }
 }
 
-/// 卡片下方：左侧渲染状态和队列入口，右侧“暂停 / 继续渲染”、“生成有声书”、“导出…”（占位）。
+/// 卡片下方：左侧渲染状态和队列入口，右侧“暂停 / 继续渲染”、“生成有声书”、“导出…”。
 private struct RenderActions: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -140,8 +145,8 @@ private struct RenderActions: View {
             Button("生成有声书") { Task { await renderer?.enqueueBook() } }
                 .buttonStyle(PrimaryButtonStyle(height: 32)).disabled(renderer == nil)
                 .help("把全书排进队列合成（⌘G）")
-            Button("导出…") {}.buttonStyle(GhostButtonStyle(height: 32)).disabled(true).opacity(0.45)
-                .help("导出 M4B 下一步接入")
+            Button("导出…") { model.showExport() }.buttonStyle(GhostButtonStyle(height: 32))
+                .help("导出 M4B 有声书（⌘E）")
         }
         .padding(.bottom, 2)
     }

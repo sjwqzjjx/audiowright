@@ -47,6 +47,7 @@ extension AppModel {
         if let store = project, let id = currentRecentID {
             recents.update(id: id, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
+        closeExport()
         player?.shutdown()
         player = nil
         nowPlaying.detach()

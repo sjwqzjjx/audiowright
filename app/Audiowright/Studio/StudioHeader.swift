@@ -46,7 +46,7 @@ struct StudioHeader: View {
 
     private var moreMenu: some View {
         Menu {
-            Button("导出有声书…（下一步接入）") {}.disabled(true)
+            Button("导出有声书…") { model.showExport() }
             Button("打开渲染队列") { model.showQueue = true }
             Divider()
             Button(model.settings.isDark ? "切换到浅色" : "切换到深色") { model.settings.isDark.toggle() }

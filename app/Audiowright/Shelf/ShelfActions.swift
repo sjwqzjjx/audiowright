@@ -51,6 +51,7 @@ struct ShelfMenuItems: View {
 
     var body: some View {
         Button("打开") { model.openFromShelf(item) }.disabled(missing)
+        Button("导出…") { model.exportFromShelf(item) }.disabled(missing)
         Button("在访达中显示") { model.revealInFinder(item) }.disabled(missing)
         Divider()
         Button("从书架移除") { model.removeFromShelf(item) }

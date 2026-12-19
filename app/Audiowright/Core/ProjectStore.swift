@@ -33,6 +33,8 @@ final class ProjectStore {
     var selectedSegmentID: Int64?
     var editingSegmentID: Int64?
     var expandedSegmentID: Int64?
+    /// 请编辑器把这一句滚到可见处（从导出面板跳过来时）。
+    var scrollRequest: Int64?
 
     @ObservationIgnored var segmentIndex: [Int64: Int] = [:]
     @ObservationIgnored var pendingChapterRefresh: Set<Int64> = []

@@ -55,9 +55,10 @@ struct AppSidebar: View {
             sectionLabel("工具")
             SidebarItem(icon: "import-book", title: "导入书籍", shortcut: "⌘I", selected: model.sheet == .importBook,
                         expanded: expanded) { model.beginImport() }
-            SidebarItem(icon: "export", title: "导出", shortcut: "⌘E", expanded: expanded) {}
-                .disabled(true)
-                .help("导出 M4B 下一步接入")
+            SidebarItem(icon: "export", title: "导出", shortcut: "⌘E", selected: model.sheet == .export,
+                        expanded: expanded) { model.showExport() }
+                .disabled(!model.hasProject)
+                .help(model.hasProject ? "导出 M4B 有声书" : "先打开一本书")
             Spacer(minLength: 12)
             engineRow
             settingsRow

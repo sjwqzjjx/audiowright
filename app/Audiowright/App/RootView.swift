@@ -59,6 +59,10 @@ struct RootView: View {
             ModalLayer(onClose: { model.closeImport() }) {
                 ImportWizard(store: store)
             }
+        } else if model.sheet == .export, let exporter = model.exporter {
+            ModalLayer(onClose: { model.closeExport() }) {
+                ExportSheet(exporter: exporter)
+            }
         }
     }
 

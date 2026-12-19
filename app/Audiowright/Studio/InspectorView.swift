@@ -4,7 +4,7 @@
 import AWCore
 import SwiftUI
 
-/// 右侧检查器：基本设置（书名、模型档位、旁白声音、导出格式）、当前句、渲染概况。
+/// 右侧检查器：基本设置（书名、模型档位、旁白声音、导出格式与导出入口）、当前句、渲染概况。
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -58,7 +58,13 @@ struct InspectorView: View {
                         }
                     }
                 }
-                InspectorField(label: "导出格式") { ReadOnlyField(title: "M4B（含章节）", detail: "导出下一步接入") }
+                InspectorField(label: "导出格式") {
+                    HStack(spacing: 8) {
+                        ReadOnlyField(title: "M4B（含章节）", detail: "每章导出时为 M4A")
+                        Button("导出…") { model.showExport() }.buttonStyle(GhostButtonStyle(height: 30))
+                            .help("打开导出面板（⌘E）")
+                    }
+                }
             }
         }
     }

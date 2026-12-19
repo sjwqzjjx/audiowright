@@ -9,6 +9,8 @@ enum SmokePage: String, CaseIterable {
     case import1, import2, import3, importProgress = "import-progress"
     case studio, studioFlat = "studio-flat", drawer, queue, settings
     case play, buffering
+    case export, exportProgress = "export-progress", exportDone = "export-done", exportFailed = "export-failed"
+    case exportLimit = "export-limit"
 }
 
 /// 启动参数：--ui-smoke=<页面>、--settings-tab=<分类>、--theme=<配色>、--light。

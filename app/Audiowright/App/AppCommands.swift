@@ -16,9 +16,9 @@ struct AppCommands: Commands {
             Button("导入书稿…") { model.beginImport() }
                 .keyboardShortcut("i", modifiers: .command)
             Divider()
-            Button("导出有声书…（下一步接入）") {}
+            Button("导出有声书…") { model.showExport() }
                 .keyboardShortcut("e", modifiers: .command)
-                .disabled(true)
+                .disabled(model.project == nil)
         }
         CommandMenu("前往") {
             ForEach(NavItem.allCases) { item in
