@@ -43,6 +43,8 @@ final class AppModel {
     var importStore: ImportStore?
     /// 当前书的选角任务。
     var casting: CastingStore?
+    /// 按章试听（试听计划）。
+    let preview = PreviewPlayer()
     /// 首次把选角内容发往某主机前的确认（值为主机名）。
     var castingConsentHost: String?
     /// “生成有声书”前的云端费用确认。

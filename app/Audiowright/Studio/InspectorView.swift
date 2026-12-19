@@ -107,6 +107,7 @@ struct InspectorView: View {
                 Text(model.showQueue ? "收起队列面板" : "打开队列面板").frame(maxWidth: .infinity)
             }
             .buttonStyle(GhostButtonStyle(height: 28))
+            PreviewControls(store: store)
         }
     }
 }

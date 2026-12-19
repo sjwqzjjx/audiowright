@@ -238,6 +238,12 @@ final class RenderController {
         return try await Task.detached { try r.gcCache() }.value
     }
 
+    /// 试听计划：这些句子在“换一版”之后优先合成，结果进正常缓存（非阻塞）。
+    func enqueuePreview(_ ids: [Int64]) {
+        renderer?.enqueuePreview(segmentIds: ids)
+        if state == .idle { state = .running }
+    }
+
     /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
     func hintPlayback(_ segmentID: Int64) {
         renderer?.hintPlayback(segmentId: segmentID)

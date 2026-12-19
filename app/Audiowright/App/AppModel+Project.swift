@@ -51,6 +51,7 @@ extension AppModel {
             recents.update(id: id, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
         closeExport()
+        preview.stop()
         await casting?.shutdown()
         casting = nil
         castingConsentHost = nil
