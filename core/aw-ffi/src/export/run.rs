@@ -18,7 +18,7 @@ use super::api::{
     ExportProgress, ExportedChapter, ExportedFile, UnreadySegment,
 };
 use super::layout::{FileChapter, FilePlan, plan_files};
-use super::naming::unique_base;
+use super::naming::{Reserved, reserve_base};
 use super::srt::{Cue, format_srt};
 use crate::assemble::{ChapterInput, Planned, load_chapter, planned_chapter};
 use crate::project::Project;
@@ -274,32 +274,28 @@ impl Job<'_> {
     }
 }
 
-/// 输出路径：同名的 m4b/m4a 和 srt 都不存在、也没被本次导出占用。
+/// 输出路径：同名的 m4b/m4a 和 srt 都不存在，并已用占位文件占住。
 fn output_paths(
     ctx: &Context,
     plan: &FilePlan,
-    taken: &mut Vec<PathBuf>,
-) -> (PathBuf, Option<PathBuf>) {
+) -> Result<(PathBuf, Option<PathBuf>, Reserved), ExportError> {
     let ext = match plan.kind {
         FileKind::M4b => "m4b",
         FileKind::M4a => "m4a",
     };
     let exts: &[&str] = if ctx.srt { &[ext, "srt"] } else { &[ext] };
-    let base = unique_base(&ctx.out_dir, &plan.base_name, exts, taken);
+    let (base, reserved) = reserve_base(&ctx.out_dir, &plan.base_name, exts)?;
     let out = ctx.out_dir.join(format!("{base}.{ext}"));
     let srt = ctx.srt.then(|| ctx.out_dir.join(format!("{base}.srt")));
-    taken.push(out.clone());
-    taken.extend(srt.clone());
-    (out, srt)
+    Ok((out, srt, reserved))
 }
 
 fn write_file(
     job: &Job,
     plan: &FilePlan,
     tracker: &mut Tracker,
-    taken: &mut Vec<PathBuf>,
 ) -> Result<ExportedFile, ExportError> {
-    let (out, srt_path) = output_paths(job.ctx, plan, taken);
+    let (out, srt_path, reserved) = output_paths(job.ctx, plan)?;
     let mut enc: Option<Encoding> = None;
     let mut chapters = Vec::new();
     let mut cues = Vec::new();
@@ -349,7 +345,9 @@ fn write_file(
         message: format!("「{}」里没有任何声音", plan.meta_title),
     })?;
     tracker.emit(ExportPhase::Writing);
-    finish_file(job, plan, enc, &out, srt_path, chapters, &cues, warnings)
+    let file = finish_file(job, plan, enc, &out, srt_path, chapters, &cues, warnings)?;
+    reserved.commit();
+    Ok(file)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -436,11 +434,10 @@ pub(crate) fn export(
         chapter_done: 0,
         chapter_total: ctx.chapter_total(),
     };
-    let mut taken = Vec::new();
     let mut done = Vec::new();
     for (i, plan) in ctx.files.iter().enumerate() {
         tracker.file_index = i as u32;
-        done.push(write_file(&job, plan, &mut tracker, &mut taken)?);
+        done.push(write_file(&job, plan, &mut tracker)?);
     }
     Ok(done)
 }

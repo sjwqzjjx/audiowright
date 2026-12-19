@@ -417,3 +417,83 @@ async fn missing_out_dir_is_invalid() {
     assert!(matches!(r, Err(ExportError::Invalid { .. })), "{r:?}");
     let _ = segment_ids(&f, narrated(&f)[0].id);
 }
+
+/// 第一次 encode 时停下，等测试放行（用来让两个导出交错）。
+struct GatedEncoder {
+    inner: FakeEncoder,
+    started: std::sync::mpsc::SyncSender<()>,
+    gate: Mutex<std::sync::mpsc::Receiver<()>>,
+    waited: Mutex<bool>,
+}
+
+impl AacFrameEncoder for GatedEncoder {
+    fn begin(
+        &self,
+        sample_rate: u32,
+        channels: u32,
+        bitrate_kbps: u32,
+    ) -> Result<AacEncoderSetup, EncoderError> {
+        self.inner.begin(sample_rate, channels, bitrate_kbps)
+    }
+
+    fn encode(&self, pcm_f32le: Vec<u8>) -> Result<Vec<Vec<u8>>, EncoderError> {
+        let mut waited = self.waited.lock().unwrap();
+        if !*waited {
+            *waited = true;
+            self.started.send(()).unwrap();
+            self.gate.lock().unwrap().recv().unwrap();
+        }
+        drop(waited);
+        self.inner.encode(pcm_f32le)
+    }
+
+    fn finish(&self) -> Result<Vec<Vec<u8>>, EncoderError> {
+        self.inner.finish()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_exports_to_same_dir_do_not_collide() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+    let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel(1);
+    let gated = Arc::new(GatedEncoder {
+        inner: FakeEncoder::default(),
+        started: started_tx,
+        gate: Mutex::new(gate_rx),
+        waited: Mutex::new(false),
+    });
+    let first = tokio::spawn(export_book(
+        f.project.clone(),
+        options(out.path(), ExportSplit::WholeBook, true),
+        gated,
+        Arc::new(Progress::default()),
+        CancelToken::new(),
+    ));
+    // 第一个导出已经开始写文件、停在编码里；第二个导出到同一目录并写完
+    tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let (second, _) = simple(&f, options(out.path(), ExportSplit::WholeBook, true)).await;
+    gate_tx.send(()).unwrap();
+    let first = first.await.unwrap();
+    let a = &first.expect("第一个导出")[0];
+    let b = &second.expect("第二个导出")[0];
+    assert_ne!(a.path, b.path, "两个导出不能写同一个文件");
+    assert_ne!(a.srt_path, b.srt_path);
+    for p in [&a.path, &b.path] {
+        assert_eq!(&std::fs::read(p).unwrap()[4..8], b"ftyp", "{p}");
+    }
+    let t = title(&f);
+    assert_eq!(
+        names(out.path()),
+        [
+            format!("{t} (2).m4b"),
+            format!("{t} (2).srt"),
+            format!("{t}.m4b"),
+            format!("{t}.srt"),
+        ]
+    );
+}

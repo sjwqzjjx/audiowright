@@ -243,6 +243,9 @@ pub struct ExportedFile {
 /// 导出整本 / 每卷 / 每章。在后台线程上跑，不阻塞调用方；取消用 `cancel`（在块之间生效，
 /// 删除正在写的文件，已写完的文件保留）。只导出朗读的章；有句子没就绪时一个文件都不写，
 /// 报 `NotReady`。
+///
+/// 每个输出文件开始写之前先用空的占位文件原子地占住文件名，同时进行的另一个导出或同名新文件
+/// 会让本次改用“ (2)”等序号，不会互相覆盖；失败或取消时删掉占位。
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn export_book(
     project: Arc<Project>,
