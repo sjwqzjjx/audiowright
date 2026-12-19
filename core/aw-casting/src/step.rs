@@ -116,7 +116,38 @@ pub async fn cast_batch(
             }),
         })
         .collect();
-    Ok(BatchOutcome { lines, found })
+    Ok(BatchOutcome {
+        lines: retelling_follows_teller(batch, lines),
+        found,
+    })
+}
+
+/// 整句以“‘开头的是某人在复述往事（引号里套引号）：说话人沿用本批前一句非复述台词的说话人
+/// （Ruling：模型常把它判给被复述的人；按标注约定应归正在讲的人）。本批开头就是复述句时不动。
+fn retelling_follows_teller(
+    batch: &Batch,
+    mut lines: Vec<Option<LineCast>>,
+) -> Vec<Option<LineCast>> {
+    let mut teller: Option<Option<String>> = None;
+    for (l, cast) in batch.lines.iter().zip(lines.iter_mut()) {
+        let Some(cast) = cast else { continue };
+        if is_retelling(&l.text) {
+            if let Some(t) = &teller {
+                cast.speaker = t.clone();
+            }
+        } else {
+            teller = Some(cast.speaker.clone());
+        }
+    }
+    lines
+}
+
+fn is_retelling(text: &str) -> bool {
+    let mut it = text.trim_start().chars();
+    matches!(
+        (it.next(), it.next()),
+        (Some('“' | '"' | '「'), Some('‘' | '\'' | '『'))
+    )
 }
 
 /// 第 2 步可选的角色：本批第 1 步给出的（换成角色表里的规范名）在前，其余已知角色在后。

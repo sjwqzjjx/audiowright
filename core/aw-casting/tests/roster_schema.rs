@@ -186,3 +186,22 @@ fn trailing_narration_stays_with_previous_dialogue() {
     let narration_only = vec![line(LineKind::Narration, 0)];
     assert!(make_batches(1, &narration_only, 40, 10).is_empty());
 }
+
+#[test]
+fn shared_generic_alias_does_not_merge() {
+    let mut r = Roster::new(vec![]);
+    r.merge_step1(vec![
+        entry("Jo", &["bookworm", "sister"]),
+        entry("Meg", &["sister", "teacher"]),
+        entry("Amy", &["little Amy", "sister"]),
+    ]);
+    assert_eq!(r.entries().len(), 3);
+    assert!(
+        r.resolve("sister").is_none(),
+        "多人共用的称呼不能解析到某一个人"
+    );
+    assert_eq!(r.resolve("little Amy").unwrap().name, "Amy");
+    // 后续批次里只有别名重叠（不是名字）也不合并
+    r.merge_step1(vec![entry("Beth", &["sister"])]);
+    assert_eq!(r.entries().len(), 4);
+}

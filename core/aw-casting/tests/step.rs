@@ -196,3 +196,38 @@ async fn no_dialogue_skips_llm() {
     assert_eq!(out.lines, vec![None]);
     assert!(llm.requests().is_empty());
 }
+
+#[tokio::test]
+async fn retelling_inherits_outer_speaker() {
+    let lines = vec![
+        l(
+            'D',
+            1,
+            "“The first thing that put us out was that advertisement.",
+            1,
+        ),
+        l(
+            'D',
+            2,
+            "“‘I wish to the Lord, Mr. Wilson,’ says he, ‘that I was a red-headed man.’",
+            2,
+        ),
+        l('D', 3, "“‘Why that?’ I asks.", 3),
+    ];
+    let b = make_batches(1, &lines, 40, 10).remove(0);
+    let hints = rule_hints(&lines, Lang::En);
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["Wilson", "Spaulding"])),
+        Ok(lines_json(&["Wilson", "Spaulding", "Wilson"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    let out = cast_batch(&llm, Lang::En, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    let speakers: Vec<_> = out
+        .lines
+        .iter()
+        .map(|c| c.as_ref().unwrap().speaker.clone())
+        .collect();
+    assert_eq!(speakers, vec![Some("Wilson".into()); 3]);
+}

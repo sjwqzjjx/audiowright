@@ -62,16 +62,32 @@ impl Roster {
     }
 
     /// 并入第 1 步给出的角色：命中已有条目就并别名、补全性别年龄描述，否则新增。
+    ///
+    /// Ruling：同一批里多人共用的别名（“sister”“老板”）先去掉；合并只看“名字对名字或名字对别名”，
+    /// 两条只有别名重叠的不合并——通用称呼会把不同角色并成一个。
     pub fn merge_step1(&mut self, found: Vec<RosterEntry>) {
-        for f in found {
+        let mut count: std::collections::HashMap<String, usize> = Default::default();
+        for f in &found {
+            let keys: std::collections::HashSet<String> = f.keys().collect();
+            for k in keys {
+                *count.entry(k).or_default() += 1;
+            }
+        }
+        for mut f in found {
+            f.aliases
+                .retain(|a| count.get(&normalize_name(a)).copied().unwrap_or(0) <= 1);
             self.merge_one(f);
         }
     }
 
     fn merge_one(&mut self, f: RosterEntry) {
         let keys: Vec<String> = f.keys().collect();
+        let fname = normalize_name(&f.name);
         let hits: Vec<usize> = (0..self.entries.len())
-            .filter(|&i| self.entries[i].keys().any(|k| keys.contains(&k)))
+            .filter(|&i| {
+                let e = &self.entries[i];
+                e.keys().any(|k| k == fname) || keys.contains(&normalize_name(&e.name))
+            })
             .collect();
         let Some(&first) = hits.first() else {
             self.entries.push(f);
@@ -125,10 +141,15 @@ impl Roster {
         if k.is_empty() {
             return None;
         }
-        self.entries
-            .iter()
-            .find(|e| normalize_name(&e.name) == k)
-            .or_else(|| self.entries.iter().find(|e| e.keys().any(|x| x == k)))
+        if let Some(e) = self.entries.iter().find(|e| normalize_name(&e.name) == k) {
+            return Some(e);
+        }
+        // 别名只在唯一对应一个角色时才算
+        let mut hits = self.entries.iter().filter(|e| e.keys().any(|x| x == k));
+        match (hits.next(), hits.next()) {
+            (Some(e), None) => Some(e),
+            _ => None,
+        }
     }
 
     /// 给 LLM 看的已知角色（最多 `limit` 个，按加入顺序）。

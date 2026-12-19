@@ -34,7 +34,7 @@ struct Texts {
 const ZH: Texts = Texts {
     roster_system: "你是有声书的选角助手。阅读下面的小说片段，列出【本批】里开口说话的角色（已知角色也要列出）。\n\
 要求：\n\
-1. name 用这个角色在书中最完整、最常用的名字，人名优先；不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
+1. name 用书中最常用来称呼这个角色的人名（不要自己补全书里没用过的姓或名），人名优先；不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
 2. 第一人称叙述者“我”说话时，如果文中或你熟悉的原著能看出“我”的名字，就用名字。\n\
 3. aliases 列出文中对这个角色的其他称呼（昵称、头衔、亲属称谓、外文名等）。\n\
 4. 只被提到、没有开口的人不要列。\n\
@@ -48,7 +48,8 @@ const ZH: Texts = Texts {
 2. 没有标注的连续对话通常在两个人之间轮流。\n\
 3. 台词里被称呼的人（如“妈，……”“老李！”）一般不是说话人自己。\n\
 4. 一段旁白描写某人的动作或神态，紧接着的台词常是这个人说的。\n\
-5. 【规则线索】由简单规则得出，可能有误，仅供参考。",
+5. 引号里又套引号（“‘……’”）是有人在转述别人的话：说话人是正在讲述的那个人，不是被转述的人。\n\
+6. 【规则线索】由简单规则得出，可能有误，仅供参考。",
     context: "【前文】",
     batch: "【本批】",
     narration: "旁白",
@@ -64,7 +65,7 @@ const ZH: Texts = Texts {
 const EN: Texts = Texts {
     roster_system: "You are the casting assistant for an audiobook. Read the novel excerpt and list every character who SPEAKS in the [Batch] section (include known characters who speak).\n\
 Rules:\n\
-1. name: the character's fullest, most common name in the book; prefer proper names. Never use pronouns or descriptions (he, she, I, the man, his wife) as name. Known characters must keep the name from the known-character list.\n\
+1. name: the name the book most often uses for this character (e.g. \"Jo\", not \"Jo March\"; do not add surnames or first names the text does not use); prefer proper names. Never use pronouns or descriptions (he, she, I, the man, his wife) as name. Known characters must keep the name from the known-character list.\n\
 2. If a first-person narrator (\"I\") speaks and the text or the original work you recognize reveals the narrator's name, use that name.\n\
 3. aliases: other ways the text refers to this character (nicknames, titles, relations).\n\
 4. Do not list people who are only mentioned and never speak.\n\
@@ -78,7 +79,8 @@ How to decide the speaker:\n\
 2. Untagged consecutive lines usually alternate between two people.\n\
 3. A person addressed inside the quote (\"My dear Mr. Bennet, ...\") is usually NOT the speaker.\n\
 4. Narration describing someone's action right before or after a quote usually belongs to that speaker.\n\
-5. [Rule hint] comes from simple heuristics and may be wrong.",
+5. A quote that contains a nested quote (“‘...’”) is someone retelling a conversation: the speaker is the person telling it, not the person being quoted.\n\
+6. [Rule hint] comes from simple heuristics and may be wrong.",
     context: "[Earlier text]",
     batch: "[Batch]",
     narration: "Narration",

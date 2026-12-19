@@ -23,3 +23,5 @@ pub use schema::{Verdict, lines_schema, parse_lines, parse_roster, roster_schema
 mod step;
 
 pub use step::{BatchOutcome, LineCast, MAX_KNOWN_CHARACTERS, StepError, cast_batch};
+
+pub mod eval;
