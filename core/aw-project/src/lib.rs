@@ -5,6 +5,7 @@
 
 mod book_voice;
 mod casting_store;
+mod characters;
 mod create;
 mod error;
 mod lexicon;
@@ -18,6 +19,7 @@ mod segments;
 mod write;
 
 pub use casting_store::{CastingJobRow, DraftCharacter, DraftLine};
+pub use characters::CharacterInfo;
 pub use create::{NARRATOR, create_project};
 pub use error::ProjectError;
 pub use lexicon::LexiconEntry;

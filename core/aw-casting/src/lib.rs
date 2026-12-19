@@ -25,3 +25,12 @@ mod step;
 pub use step::{BatchOutcome, LineCast, MAX_KNOWN_CHARACTERS, StepError, cast_batch};
 
 pub mod eval;
+
+mod job;
+mod lock;
+
+pub use job::{
+    CastingConfig, CastingError, CastingEvent, CastingListener, CastingReview, CastingRunner,
+    CastingScope, RecentLine, ReviewCharacter, job_status, review,
+};
+pub use lock::CASTING_LOCK_FILE;

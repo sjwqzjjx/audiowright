@@ -95,3 +95,77 @@ pub fn auto_responder(names: &'static [&'static str]) -> Responder {
         Ok(lines_json(&vec![names[0]; n]))
     })
 }
+
+// ---------- 项目与事件 ----------
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use aw_casting::{CastingEvent, CastingListener};
+
+/// 建一本书：每章 `per_chapter` 句台词（“X说：“第i句。””交替两个人），可再加纯旁白章。
+pub fn make_book(dir: &Path, chapters: usize, per_chapter: usize) -> PathBuf {
+    let mut text = String::new();
+    for c in 0..chapters {
+        text.push_str(&format!("第{}章 第{}章\n\n", c + 1, c + 1));
+        for i in 0..per_chapter {
+            let who = if i % 2 == 0 { "林舟" } else { "苏晴" };
+            text.push_str(&format!("{who}说：“第{c}章第{i}句话。”\n\n"));
+        }
+    }
+    book_from_text(dir, &text)
+}
+
+pub fn book_from_text(dir: &Path, text: &str) -> PathBuf {
+    let src = dir.join("书.txt");
+    std::fs::write(&src, text).unwrap();
+    let book = aw_import::open_source(&src).unwrap();
+    let dest = dir.join("书.awproj");
+    let opts = aw_project::CreateOptions {
+        structure: aw_project::Structure::Flat,
+        language: None,
+    };
+    aw_project::create_project(&book, &dest, &opts, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    dest
+}
+
+/// 把事件转进通道，测试里按需等待。
+pub struct Events(pub Mutex<mpsc::Sender<CastingEvent>>);
+
+impl CastingListener for Events {
+    fn on_event(&self, e: CastingEvent) {
+        let _ = self.0.lock().unwrap().send(e);
+    }
+}
+
+pub fn events() -> (std::sync::Arc<Events>, mpsc::Receiver<CastingEvent>) {
+    let (tx, rx) = mpsc::channel();
+    (std::sync::Arc::new(Events(Mutex::new(tx))), rx)
+}
+
+/// 等到第一个非 Progress 事件（结束、暂停、取消）；返回途中收到的全部事件。
+pub fn wait_terminal(rx: &mpsc::Receiver<CastingEvent>) -> Vec<CastingEvent> {
+    let mut out = Vec::new();
+    loop {
+        let e = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("等事件超时");
+        let done = !matches!(e, CastingEvent::Progress { .. });
+        out.push(e);
+        if done {
+            return out;
+        }
+    }
+}
+
+/// 永远不返回的引擎（测试暂停 / 取消在飞请求）。
+pub struct HangingLlm;
+
+#[async_trait::async_trait]
+impl LlmEngine for HangingLlm {
+    async fn complete_json(&self, _req: LlmJsonRequest) -> Result<String, LlmError> {
+        futures::future::pending().await
+    }
+}
