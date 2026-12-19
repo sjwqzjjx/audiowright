@@ -33,6 +33,7 @@ final class RenderControllerTests: XCTestCase {
     func testEnqueueChapterRendersAll() async throws {
         let engine = FakeEngine()
         let (store, c) = try await make(TestBooks.big(chapters: 2, sentences: 6), engine: engine)
+        await c.enqueueChapter(try XCTUnwrap(store.selectedChapterID))
         try await waitUntil("本章全部合成") { store.segments.allSatisfy { $0.status == .ready } }
         try await waitUntil("进度计数") { c.ready >= UInt32(store.segments.count) }
         let chapter = try XCTUnwrap(store.selectedChapterID)

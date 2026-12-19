@@ -53,7 +53,7 @@ struct SentenceDrawer: View {
         let text = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
         saving = true
         Task {
-            if await store.setSpokenText(segment.id, text) { await model.afterEdit() }
+            if await store.setSpokenText(segment.id, text) { model.afterEdit() }
             saving = false
         }
     }
@@ -63,7 +63,7 @@ struct SentenceDrawer: View {
         Task {
             if await store.updateText(segment.id, segment.textRaw) {
                 store.expandedSegmentID = nil
-                await model.afterEdit()
+                model.afterEdit()
             }
         }
     }

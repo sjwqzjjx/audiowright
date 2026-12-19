@@ -69,7 +69,7 @@ struct SentenceRow: View {
             InlineEditor(initial: segment.textRaw) { text in
                 Task {
                     if text != segment.textRaw, await store.updateText(segment.id, text) {
-                        await model.afterEdit()
+                        model.afterEdit()
                     } else {
                         store.editingSegmentID = nil
                     }

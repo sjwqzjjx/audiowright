@@ -144,4 +144,54 @@ final class AppModelFlowTests: XCTestCase {
         await m.applyRenderSettings()
         try await waitUntil("改模型目录后自动恢复") { store.segments.allSatisfy { $0.status == .ready } }
     }
+
+    // MARK: - I4 切章只聚焦，不入队
+
+    func testBrowsingChaptersDoesNotQueueThem() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 4, sentences: 3), engine: engine)
+        for chapter in store.chapters.dropFirst() { await m.selectChapter(chapter.id) }
+        let current = try XCTUnwrap(store.selectedChapterID)
+        try await waitUntil("当前章照样合成") { store.chapterStatus[current]?.ready == store.chapterStatus[current]?.total }
+        let project = store.project
+        let queue = try await Task.detached { try project.queue() }.value
+        XCTAssertEqual(queue.map(\.chapterId), [], "浏览过的章被排进了队列")
+    }
+
+    func testSwitchingChaptersDoesNotRetryFailedSentences() async throws {
+        let marker = "这一句会失败"
+        let engine = FakeEngine(failMarker: marker)
+        let (m, store) = try await openBook(TestBooks.big(chapters: 2, sentences: 4, failMarker: marker), engine: engine)
+        let first = try XCTUnwrap(store.selectedChapterID)
+        let bad = try XCTUnwrap(store.segments.first { $0.textRaw.contains(marker) })
+        try await waitUntil("先失败", timeout: 30) { store.segment(bad.id)?.status == .failed }
+        let attempts = engine.requests.filter { $0.text.contains(marker) }.count
+        await m.selectChapter(store.chapters[1].id)
+        await m.selectChapter(first)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(engine.requests.filter { $0.text.contains(marker) }.count, attempts, "切章自动重试了失败句")
+        XCTAssertEqual(store.segment(bad.id)?.status, .failed)
+    }
+
+    func testExplicitRenderChapterQueuesIt() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 3, sentences: 3), engine: engine)
+        let last = try XCTUnwrap(store.chapters.last)
+        await m.renderer?.enqueueChapter(last.id)
+        try await waitUntil("明确要求的章合成完") { store.chapterStatus[last.id]?.ready == store.chapterStatus[last.id]?.total }
+        let project = store.project
+        let queue = try await Task.detached { try project.queue() }.value
+        XCTAssertTrue(queue.contains { $0.chapterId == last.id })
+    }
+
+    func testEditedSentenceIsRerenderedAfterIdle() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 3), engine: engine)
+        try await waitUntil("全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        let target = store.segments[1]
+        let ok = await store.updateText(target.id, "改过的一句话。")
+        XCTAssertTrue(ok)
+        m.afterEdit()
+        try await waitUntil("改过的句子重新合成") { engine.requests.contains { $0.text == "改过的一句话。" } }
+    }
 }

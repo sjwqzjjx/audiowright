@@ -51,21 +51,22 @@ extension AppModel {
         showQueue = false
     }
 
-    /// 切到某章：读第一页、告诉渲染器当前章，并把这一章排进队列（默认只渲染当前章）。
+    /// 切到某章：读第一页，告诉渲染器当前章（只聚焦，不入队）。
+    /// 只有用户明确“渲染本章 / 整卷 / 生成有声书”才排进队列；切章不会自动重试失败句。
     func selectChapter(_ id: Int64) async {
         guard let store = project else { return }
         await store.selectChapter(id)
+        guard project === store else { return }
         renderer?.focus(chapter: id)
-        await renderer?.enqueueChapter(id)
         if let recent = currentRecentID {
             recents.update(id: recent, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
     }
 
-    /// 改完一句文字后：句子变成待合成，把这一章重新排队。
-    func afterEdit() async {
+    /// 改完一句文字后：句子变成待合成 / 过时，唤醒渲染器重新聚焦当前章。
+    func afterEdit() {
         guard let chapter = project?.selectedChapterID else { return }
-        await renderer?.enqueueChapter(chapter)
+        renderer?.focus(chapter: chapter)
     }
 
     /// 换旁白声音：写进项目，已合成的句子过时，重启渲染器。

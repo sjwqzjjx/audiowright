@@ -59,7 +59,7 @@ final class RenderController {
     // Renderer（否则 start 抛 Busy）。换配置 / 换声音只记下“想要的状态”，轮到执行时再和当前状态比较：
     // 连点多次时排在前面、还没开始的请求直接用最新的值，后面的变成空操作。关闭之后不会再启动。
 
-    /// 启动渲染器并把当前章交给它。失败时写 lastError，返回 false。
+    /// 启动渲染器并聚焦当前章。失败时写 lastError，返回 false。
     @discardableResult
     func start() async -> Bool { await serially { await self.reconcile() } }
 
@@ -149,10 +149,8 @@ final class RenderController {
             try Renderer.start(project: project, engine: engine, listener: listener, config: config)
         }.value
         state = .running
-        if let chapter = store.selectedChapterID {
-            focus(chapter: chapter)
-            await enqueueChapter(chapter)
-        }
+        // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
+        focus(chapter: store.selectedChapterID)
     }
 
     private func stopRenderer() async {
@@ -174,6 +172,8 @@ final class RenderController {
         await blocking { try $0.regenerate(segmentId: segmentID) }
     }
 
+    /// 当前章：渲染器优先做这一章里待合成 / 过时的句子（不入队、不碰失败句）。
+    /// 同时会唤醒空闲的渲染循环，所以改字之后也用它让渲染器重新取句。
     func focus(chapter: Int64?) { renderer?.focusChapter(chapterId: chapter) }
 
     func pause() {
