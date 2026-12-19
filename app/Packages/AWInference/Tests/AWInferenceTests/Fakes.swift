@@ -191,11 +191,16 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
     private let terminations = Observed<Int>(0)
     private let exitedFlag = Observed<Bool>(false)
 
+    /// 为 true 时 terminate 只记次数、不发 exited，由测试调用 finishExit() 决定进程何时真正退出
+    /// （模拟 SIGKILL 之后进程还要一会儿才消失、内存还没释放）。
+    private let deferExit: Bool
+
     /// 已经发出 exited（terminate 或 crash）。
     var hasExited: Bool { exitedFlag.current }
 
-    init(pid: Int32) {
+    init(pid: Int32, deferExit: Bool = false) {
         self.pid = pid
+        self.deferExit = deferExit
         (events, continuation) = AsyncStream<WorkerEvent>.makeStream()
     }
 
@@ -212,8 +217,15 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
 
     func terminate() {
         terminations.update { $0 += 1 }
-        exitedFlag.update { $0 = true }
-        continuation.yield(.exited(status: 9))
+        if !deferExit { finishExit() }
+    }
+
+    /// 发出 exited（deferExit 时由测试调用；重复调用无效）。
+    func finishExit(status: Int32 = 9) {
+        var first = false
+        exitedFlag.update { if !$0 { $0 = true; first = true } }
+        guard first else { return }
+        continuation.yield(.exited(status: status))
         continuation.finish()
     }
 
@@ -271,11 +283,7 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
         continuation.yield(.message(.completed(id: id, metadata: metadata), payload: Data(text.utf8)))
     }
 
-    func crash(status: Int32 = 1) {
-        exitedFlag.update { $0 = true }
-        continuation.yield(.exited(status: status))
-        continuation.finish()
-    }
+    func crash(status: Int32 = 1) { finishExit(status: status) }
 }
 
 /// 跨启动器的启动记录：每次启动时记下当时还活着的（未退出的）其他进程的种类。
@@ -316,10 +324,13 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
     private let log: LaunchLog?
     private let pidBase: Int32
 
-    init(kind: String = "tts", log: LaunchLog? = nil, pidBase: Int32 = 1000) {
+    private let deferExit: Bool
+
+    init(kind: String = "tts", log: LaunchLog? = nil, pidBase: Int32 = 1000, deferExit: Bool = false) {
         self.kind = kind
         self.log = log
         self.pidBase = pidBase
+        self.deferExit = deferExit
     }
 
     var launched: [FakeWorker] { workers.current }
@@ -338,7 +349,7 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
         if shouldFail { throw LaunchFailure() }
         let alive = workers.current.filter { !$0.hasExited }
         aliveSnapshots.update { $0.append(alive) }
-        let worker = FakeWorker(pid: pidBase + Int32(workers.current.count))
+        let worker = FakeWorker(pid: pidBase + Int32(workers.current.count), deferExit: deferExit)
         log?.record(kind: kind, worker: worker)
         workers.update { $0.append(worker) }
         return worker

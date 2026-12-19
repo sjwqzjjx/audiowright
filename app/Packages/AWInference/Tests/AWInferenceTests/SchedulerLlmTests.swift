@@ -65,13 +65,13 @@ struct SchedulerLlmTests {
     }
 
     func make(limitMB: Int, llmModels: [LlmModelID] = [.qwen3_1_7B, .qwen3_4B], withLlmLauncher: Bool = true,
-              configure: Bool = true) async throws -> H {
+              configure: Bool = true, deferExit: Bool = false) async throws -> H {
         let root = try TestModels.makeRoot()
         try TestModels.install(Self.small, in: root)
         for id in llmModels { try TestModels.installLlm(id, in: root) }
         let log = LaunchLog()
-        let tts = FakeLauncher(kind: "tts", log: log, pidBase: 1000)
-        let llm = FakeLauncher(kind: "llm", log: log, pidBase: 5000)
+        let tts = FakeLauncher(kind: "tts", log: log, pidBase: 1000, deferExit: deferExit)
+        let llm = FakeLauncher(kind: "llm", log: log, pidBase: 5000, deferExit: deferExit)
         let clock = FakeClock()
         let scheduler = Scheduler(launcher: tts, llmLauncher: withLlmLauncher ? llm : nil, now: { clock.now })
         if configure {
@@ -254,6 +254,66 @@ struct SchedulerLlmTests {
         }
         #expect(h.log.entries.map(\.kind) == ["llm", "tts", "llm", "tts"])
         #expect(!h.log.hasOverlap)
+    }
+
+    /// 8 GB 档位的核心不变量：terminate 之后、进程真正退出（.exited）之前，内存还没释放，另一类进程不得启动。
+    @Test func llmWaitsForTtsExitNotJustTerminate() async throws {
+        let h = try await make(limitMB: 4096, deferExit: true); defer { h.cleanup() }
+        let t = await h.submitTts("t1")
+        let ttsWorker = try await h.readyTts(1)
+        #expect(await ttsWorker.waitForSynthesize(count: 1))
+        ttsWorker.emitResult(for: "t1")
+        _ = await t.value
+        let l = await h.submitLlm("l1")
+        #expect(await ttsWorker.waitForTermination())
+        try await Task.sleep(for: .milliseconds(50))
+        await h.scheduler.tick()
+        #expect(h.llm.launched.isEmpty, "TTS 进程还没退出就启动了 LLM")
+        ttsWorker.finishExit()
+        let llmWorker = try await h.readyLlm(1)
+        #expect(await llmWorker.waitForComplete(count: 1))
+        llmWorker.emitCompleted(for: "l1")
+        #expect(await l.value.success != nil)
+        #expect(!h.log.hasOverlap)
+    }
+
+    @Test func ttsWaitsForLlmExitNotJustTerminate() async throws {
+        let h = try await make(limitMB: 4096, deferExit: true); defer { h.cleanup() }
+        let l = await h.submitLlm("l1")
+        let llmWorker = try await h.readyLlm(1)
+        #expect(await llmWorker.waitForComplete(count: 1))
+        llmWorker.emitCompleted(for: "l1")
+        _ = await l.value
+        let t = await h.submitTts("t1")
+        #expect(await llmWorker.waitForTermination())
+        try await Task.sleep(for: .milliseconds(50))
+        await h.scheduler.tick()
+        #expect(h.tts.launched.isEmpty, "LLM 进程还没退出就启动了 TTS")
+        llmWorker.finishExit()
+        let ttsWorker = try await h.readyTts(1)
+        #expect(await ttsWorker.waitForSynthesize(count: 1))
+        ttsWorker.emitResult(for: "t1")
+        #expect(await t.value.success != nil)
+        #expect(!h.log.hasOverlap)
+    }
+
+    /// 忙的 TTS 进程做完那句后被结束，在它真正退出前 LLM 仍不得启动。
+    @Test func llmWaitsForBusyTtsExit() async throws {
+        let h = try await make(limitMB: 4096, deferExit: true); defer { h.cleanup() }
+        let t = await h.submitTts("t1")
+        let ttsWorker = try await h.readyTts(1)
+        #expect(await ttsWorker.waitForSynthesize(count: 1))
+        let l = await h.submitLlm("l1")
+        ttsWorker.emitResult(for: "t1")
+        _ = await t.value
+        #expect(await ttsWorker.waitForTermination())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(h.llm.launched.isEmpty)
+        ttsWorker.finishExit()
+        let llmWorker = try await h.readyLlm(1)
+        #expect(await llmWorker.waitForComplete(count: 1))
+        llmWorker.emitCompleted(for: "l1")
+        #expect(await l.value.success != nil)
     }
 
     // MARK: - 取消
