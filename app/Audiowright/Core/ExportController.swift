@@ -26,12 +26,43 @@ enum ExportSplitChoice: String, CaseIterable, Hashable {
     }
 }
 
+/// 响度预设的界面文案。
+extension LoudnessPreset {
+    var title: String {
+        switch self {
+        case .standard: "标准"
+        case .acx: "ACX"
+        case .podcast: "播客"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .standard: "整章 -18 LUFS，峰值不超过 -3 dBFS。适合自己听或大多数有声书平台。"
+        case .acx: "ACX 要求：RMS -23～-18 dB（目标 -20），峰值不超过 -3 dBFS，底噪不超过 -60 dB。底噪只检测、不降噪，超标时在结果里提示。"
+        case .podcast: "播客常用：-16 LUFS，真峰值不超过 -1 dBTP。"
+        }
+    }
+}
+
+/// 封面来源的界面文案。
+extension ExportCoverChoice {
+    var title: String {
+        switch self {
+        case .imported: "导入时的封面"
+        case .custom: "自选图片"
+        case .noCover: "不嵌入封面"
+        }
+    }
+}
+
 /// 导出面板的状态：选项（拆分、范围、比特率、SRT、输出目录）→ 导出中（分阶段进度，可取消）→ 完成 / 失败。
 /// 导出走 `exportBookCancellable`：取消任务就停下，已写好的文件保留。
 @Observable
 @MainActor
 final class ExportController {
     static let bitrates: [UInt32] = [48, 64, 96, 128]
+    static let loudnessPresets: [LoudnessPreset] = [.standard, .acx, .podcast]
     /// M4B 章节标记上限。
     static let chapterLimit = 255
 
@@ -84,6 +115,8 @@ final class ExportController {
     var bitrate: UInt32 = 64
     var srt = false
     var directory: URL
+    /// 按书保存的导出设置（响度预设、元数据、封面来源）；开始导出时保存。
+    var settings: ExportSettings
     private(set) var phase: Phase = .form
     /// 导出中最近一次进度（完成后仍保留，界面和测试用）。
     private(set) var lastProgress: Progress?
@@ -97,12 +130,37 @@ final class ExportController {
         self.store = store
         self.directory = directory
         selectedVolumes = Set(store.volumes.map(\.id))
+        settings = (try? store.project.exportSettings()) ?? ExportSettings(
+            loudness: .standard,
+            metadata: ExportMetadata(title: store.summary.title, author: store.summary.author ?? "",
+                                     narrator: "", year: "", genre: "", description: ""),
+            cover: .noCover)
         split = !store.volumes.isEmpty && store.structure == .volumes ? .perVolume : .wholeBook
     }
 
     // MARK: - 选项派生
 
     var hasVolumes: Bool { !store.volumes.isEmpty }
+
+    /// 当前封面来源的图片路径（预览用）；不嵌入或没有图片时为 nil。
+    var coverPreviewPath: String? { (try? store.project.exportCoverPath(choice: settings.cover)) ?? nil }
+
+    /// 可选的封面来源（导入时没有封面就不给“导入时的封面”，没选过图片就不给“自选图片”）。
+    var coverChoices: [ExportCoverChoice] {
+        [ExportCoverChoice.imported, .custom, .noCover].filter { choice in
+            choice == .noCover || ((try? store.project.exportCoverPath(choice: choice)) ?? nil) != nil
+        }
+    }
+
+    /// 选一张 JPEG / PNG 作为封面（复制进项目包）；只改封面来源，不丢掉还没保存的其他改动。
+    func chooseCover(url: URL) {
+        do {
+            settings.cover = try store.project.setExportCoverImage(path: url.path).cover
+            notice = nil
+        } catch {
+            notice = "没法使用这张图片：\(CoreErrorText.message(error))"
+        }
+    }
     /// 没有卷的书不显示“每卷”。
     var splits: [ExportSplitChoice] { hasVolumes ? ExportSplitChoice.allCases : [.wholeBook, .perChapter] }
     var allVolumesSelected: Bool { selectedVolumes == Set(store.volumes.map(\.id)) }
@@ -162,6 +220,12 @@ final class ExportController {
     func start() {
         guard canStart else { return }
         notice = nil
+        do {
+            settings = try store.project.saveExportSettings(settings: settings)
+        } catch {
+            phase = .failed(Failure(message: "导出设置有误：\(CoreErrorText.message(error))"))
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {

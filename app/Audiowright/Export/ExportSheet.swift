@@ -16,10 +16,10 @@ struct ExportSheet: View {
 
     var body: some View {
         SheetChrome(icon: "export", title: "导出《\(store.summary.title)》",
-                    subtitle: "选择拆分方式和音质，导出 M4B 有声书（每章一个文件时为 M4A）。",
+                    subtitle: "选择拆分方式、响度和音质，填好元数据，导出 M4B 有声书（每章一个文件时为 M4A）。",
                     width: 900, height: 680) {
             HStack(alignment: .top, spacing: 20) {
-                coverColumn.frame(width: 210)
+                ExportCoverColumn(exporter: exporter).frame(width: 210)
                 ScrollView { ExportForm(exporter: exporter).padding(.trailing, 6) }
             }
             .padding(22)
@@ -69,20 +69,5 @@ struct ExportSheet: View {
         let path = (exporter.directory.path as NSString).abbreviatingWithTildeInPath
         guard count > 0 else { return "没有要导出的章" }
         return "将生成 \(count) 个 .\(ext) 文件 · \(exporter.chapterCount) 章 · \(Format.duration(ms: exporter.estimatedMs)) · 存到 \(path)"
-    }
-
-    private var coverColumn: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            BookCover(title: store.summary.title).frame(height: 260)
-            Text(store.summary.title).font(.system(size: 16, weight: .semibold))
-            Text(authorLine).font(.system(size: 12)).foregroundStyle(p.text2)
-            Text("书名、作者写进文件元数据；没有封面时不嵌入封面。")
-                .font(.system(size: 11)).foregroundStyle(p.text3).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var authorLine: String {
-        let author = store.summary.author.flatMap { $0.isEmpty ? nil : $0 } ?? "佚名"
-        return "\(author) · \(store.summary.language.lowercased().hasPrefix("en") ? "English" : "中文")"
     }
 }
