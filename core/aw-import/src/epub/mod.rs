@@ -3,12 +3,14 @@
 
 //! EPUB 2 / 3 导入：zip + quick-xml 自己读，不用现成的 EPUB crate（设计 §4 方案 C）。
 
-mod assemble;
+pub(crate) mod assemble;
+pub(crate) mod collect;
 mod drm;
 mod opf;
-mod path;
-mod toc;
-mod xhtml;
+pub(crate) mod path;
+mod semantic;
+pub(crate) mod toc;
+pub(crate) mod xhtml;
 mod xml;
 
 use std::fs::File;
@@ -19,14 +21,16 @@ use aw_text::{Lang, detect_lang};
 use zip::ZipArchive;
 
 use crate::build::{BookBuilder, BookMeta};
-use crate::{ImportError, ImportedBook, SourceFormat};
-use assemble::{CutPoints, PlanNode, Target, flatten, same_title};
+use crate::{ChapterKind, ImportError, ImportedBook, SourceFormat};
+use assemble::{PlanNode, flatten};
+use collect::{Collected, Collector, emit};
 use opf::Package;
-use path::resolve;
+use path::{Location, resolve};
 use toc::TocEntry;
 use xhtml::Block;
 
-const PREFACE_TITLE: &str = "正文前";
+pub(crate) use semantic::kind_of;
+
 /// 没有语言元数据时，检测用的正文样本长度。
 const DETECT_SAMPLE_CHARS: usize = 4000;
 
@@ -63,13 +67,6 @@ impl Epub {
     }
 }
 
-/// 每个目录节点收集到的正文和图片。
-#[derive(Default, Clone)]
-struct Collected {
-    paragraphs: Vec<String>,
-    images: Vec<String>,
-}
-
 pub fn read(path: &Path) -> Result<ImportedBook, ImportError> {
     let file = File::open(path)?;
     let zip = ZipArchive::new(file)
@@ -86,16 +83,20 @@ pub fn read(path: &Path) -> Result<ImportedBook, ImportError> {
         .ok_or_else(|| ImportError::Corrupt(format!("找不到 OPF 文件 {opf_path}")))?;
     let pkg = opf::parse_opf(&opf_src, &opf_path);
     let (toc, toc_file) = read_toc(&mut epub, &pkg);
+    let landmarks = read_landmarks(&mut epub, &pkg);
     let mut builder = BookBuilder::default();
     let (plan, collected, preface) = if toc.is_empty() {
         spine_as_chapters(&mut epub, &pkg, &mut builder)
     } else {
         let plan = flatten(&toc);
-        let (collected, preface) = collect(&mut epub, &pkg, &plan, &toc_file, &mut builder);
+        let (collected, preface) =
+            collect(&mut epub, &pkg, &plan, &toc_file, &landmarks, &mut builder);
         (plan, collected, preface)
     };
     let language = book_language(&pkg, &collected, &preface);
-    emit(&mut epub, &mut builder, &plan, collected, preface);
+    emit(&mut builder, &plan, collected, preface, &mut |p| {
+        epub.read_bytes(p)
+    });
     let cover = pkg.cover_path.as_deref().and_then(|p| epub.read_bytes(p));
     let title = pkg.title.clone().unwrap_or_else(|| {
         path.file_stem()
@@ -135,47 +136,53 @@ fn read_toc(epub: &mut Epub, pkg: &Package) -> (Vec<TocEntry>, String) {
     (Vec::new(), String::new())
 }
 
-/// 按 spine 顺序读每个文件，把段落和图片分给当前目录节点。
+/// guide 和 nav landmarks 里声明的位置 → 结构语义。
+fn read_landmarks(epub: &mut Epub, pkg: &Package) -> Vec<(Location, ChapterKind)> {
+    let mut out: Vec<(Location, ChapterKind)> = pkg
+        .guide
+        .iter()
+        .filter_map(|(t, loc)| kind_of(t).map(|k| (loc.clone(), k)))
+        .collect();
+    if let Some(nav) = &pkg.nav_path {
+        let marks = epub
+            .read_text(nav)
+            .map(|s| toc::parse_landmarks(&s))
+            .unwrap_or_default();
+        out.extend(
+            marks
+                .iter()
+                .filter_map(|(t, href)| kind_of(t).map(|k| (resolve(nav, href), k))),
+        );
+    }
+    out
+}
+
+/// 按 spine 顺序读每个文件，把块分给当前目录节点。
 fn collect(
     epub: &mut Epub,
     pkg: &Package,
     plan: &[PlanNode],
     toc_file: &str,
+    landmarks: &[(Location, ChapterKind)],
     builder: &mut BookBuilder,
 ) -> (Vec<Collected>, Collected) {
-    let cuts = CutPoints::new(plan, toc_file);
-    let mut collected = vec![Collected::default(); plan.len()];
-    let mut preface = Collected::default();
-    let mut current = Target::Preface;
+    let mut collector = Collector::new(plan, toc_file);
     for file in &pkg.spine {
         let Some(src) = epub.read_text(file) else {
             builder.warn(format!("EPUB 里缺少文件 {file}，已跳过"));
             continue;
         };
-        if let Some(i) = cuts.at(file, None) {
-            current = Target::Plan(i);
-        }
-        let parsed = xhtml::parse(&src, &cuts.anchors_in(file));
+        collector.start_file(file);
+        let parsed = xhtml::parse(&src, &collector.anchors_in(file));
         if let Some(err) = parsed.error {
             builder.warn(format!("{file} 格式有误，可能缺少部分内容：{err}"));
         }
         for block in parsed.blocks {
-            let slot = match current {
-                Target::Plan(i) => &mut collected[i],
-                Target::Preface => &mut preface,
-            };
-            match block {
-                Block::Anchor(id) => {
-                    if let Some(i) = cuts.at(file, Some(&id)) {
-                        current = Target::Plan(i);
-                    }
-                }
-                Block::Para(p) => slot.paragraphs.push(p),
-                Block::Image(src) => slot.images.push(resolve(file, &src).0),
-            }
+            collector.push(file, block);
         }
     }
-    (collected, preface)
+    collector.apply_landmarks(plan, toc_file, landmarks);
+    collector.finish()
 }
 
 /// 没有目录：spine 里每个文件一章，标题取文件里第一个 h1–h3，没有就叫“第 N 章”。
@@ -201,7 +208,8 @@ fn spine_as_chapters(
             match block {
                 Block::Para(p) => c.paragraphs.push(p),
                 Block::Image(src) => c.images.push(resolve(file, &src).0),
-                Block::Anchor(_) => {}
+                Block::Semantic(kind) if c.paragraphs.is_empty() => c.semantic = Some(kind),
+                Block::Semantic(_) | Block::Heading(_) | Block::Anchor(_) => {}
             }
         }
         plan.push(PlanNode::Chapter {
@@ -231,46 +239,4 @@ fn book_language(pkg: &Package, collected: &[Collected], preface: &Collected) ->
         sample.push_str(p);
     }
     detect_lang(&sample, Lang::Zh)
-}
-
-/// 按目录顺序建卷和章。卷自身的正文建成卷下第一章（计划 R3），第一张图作卷封面。
-fn emit(
-    epub: &mut Epub,
-    builder: &mut BookBuilder,
-    plan: &[PlanNode],
-    collected: Vec<Collected>,
-    preface: Collected,
-) {
-    if !preface.paragraphs.is_empty() {
-        let id = builder.add_chapter(PREFACE_TITLE, None, None, preface.paragraphs);
-        builder.mark_front(id);
-    }
-    let mut volume_ids: Vec<Option<u32>> = vec![None; plan.len()];
-    for (i, (node, c)) in plan.iter().zip(collected).enumerate() {
-        match node {
-            PlanNode::Volume { title, href } => {
-                let cover = c.images.first().and_then(|p| epub.read_bytes(p));
-                let id = builder.add_volume(title, href.clone(), cover);
-                volume_ids[i] = Some(id);
-                if !c.paragraphs.is_empty() {
-                    builder.add_chapter(title, Some(id), href.clone(), dedup(title, c.paragraphs));
-                }
-            }
-            PlanNode::Chapter {
-                title,
-                href,
-                volume,
-            } => {
-                let parent = volume.and_then(|v| volume_ids[v]);
-                builder.add_chapter(title, parent, href.clone(), dedup(title, c.paragraphs));
-            }
-        }
-    }
-}
-
-fn dedup(title: &str, mut paragraphs: Vec<String>) -> Vec<String> {
-    if paragraphs.first().is_some_and(|p| same_title(p, title)) {
-        paragraphs.remove(0);
-    }
-    paragraphs
 }

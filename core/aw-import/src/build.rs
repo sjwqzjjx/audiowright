@@ -126,7 +126,6 @@ impl BookBuilder {
     }
 
     /// 记下某章里的图片数（封面判据用）。
-    #[allow(dead_code)] // E2 接入 EPUB 后使用
     pub fn add_images(&mut self, id: Option<u32>, n: u32) {
         if let Some(id) = id {
             let s = self.signals.entry(id).or_default();

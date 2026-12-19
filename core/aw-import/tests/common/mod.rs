@@ -42,6 +42,8 @@ pub struct EpubBuilder {
     nav: Option<Vec<Toc>>,
     ncx: Option<Vec<Toc>>,
     raw_body: bool,
+    guide: Vec<(String, String)>,
+    landmarks: Vec<(String, String)>,
 }
 
 impl EpubBuilder {
@@ -85,6 +87,18 @@ impl EpubBuilder {
         self
     }
 
+    /// EPUB 2 的 OPF `<guide><reference type href>`（href 相对 OPF）。
+    pub fn guide(mut self, kind: &str, href: &str) -> Self {
+        self.guide.push((kind.to_string(), href.to_string()));
+        self
+    }
+
+    /// EPUB 3 nav 里的 `<nav epub:type="landmarks">`（href 相对 nav.xhtml）。需要同时有 nav。
+    pub fn landmark(mut self, kind: &str, href: &str) -> Self {
+        self.landmarks.push((kind.to_string(), href.to_string()));
+        self
+    }
+
     pub fn nav(mut self, entries: Vec<Toc>) -> Self {
         self.nav = Some(entries);
         self
@@ -119,8 +133,18 @@ impl EpubBuilder {
             put(name, bytes);
         }
         if let Some(nav) = &self.nav {
+            let landmarks: String = self
+                .landmarks
+                .iter()
+                .map(|(k, h)| format!(r#"<li><a epub:type="{k}" href="{h}">{k}</a></li>"#))
+                .collect();
+            let landmarks = if landmarks.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<nav epub:type="landmarks"><ol>{landmarks}</ol></nav>"#)
+            };
             let body = format!(
-                r#"<nav epub:type="toc" id="toc"><h1>目录</h1><ol>{}</ol></nav>"#,
+                r#"<nav epub:type="toc" id="toc"><h1>目录</h1><ol>{}</ol></nav>{landmarks}"#,
                 nav_items(nav)
             );
             put("OEBPS/nav.xhtml", xhtml(&body).as_bytes());
@@ -171,8 +195,18 @@ impl EpubBuilder {
             .author
             .as_ref()
             .map_or(String::new(), |a| format!("<dc:creator>{a}</dc:creator>"));
+        let guide: String = self
+            .guide
+            .iter()
+            .map(|(k, h)| format!(r#"<reference type="{k}" title="{k}" href="{h}"/>"#))
+            .collect();
+        let guide = if guide.is_empty() {
+            String::new()
+        } else {
+            format!("<guide>{guide}</guide>")
+        };
         format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{}</dc:title>{author}<dc:language>{}</dc:language></metadata><manifest>{manifest}</manifest><spine{toc_attr}>{spine}</spine></package>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{}</dc:title>{author}<dc:language>{}</dc:language></metadata><manifest>{manifest}</manifest><spine{toc_attr}>{spine}</spine>{guide}</package>"#,
             self.title, self.language
         )
     }

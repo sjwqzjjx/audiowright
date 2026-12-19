@@ -139,3 +139,36 @@ fn set_src(stack: &mut [TocEntry], e: &quick_xml::events::BytesStart<'_>) {
         top.href.get_or_insert(src);
     }
 }
+
+/// 解析 nav.xhtml 里的 `<nav epub:type="landmarks">`：(epub:type, href 原始写法)。
+pub fn parse_landmarks(src: &str) -> Vec<(String, String)> {
+    let mut r = reader(src);
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = local_name(&e);
+                if depth > 0 {
+                    depth += 1;
+                } else if name == "nav"
+                    && attr(&e, "type")
+                        .is_some_and(|t| t.split_whitespace().any(|x| x == "landmarks"))
+                {
+                    depth = 1;
+                    continue;
+                }
+                if depth > 0
+                    && name == "a"
+                    && let (Some(kind), Some(href)) = (attr(&e, "type"), attr(&e, "href"))
+                {
+                    out.push((kind, href));
+                }
+            }
+            Ok(Event::End(_)) if depth > 0 => depth -= 1,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
+}

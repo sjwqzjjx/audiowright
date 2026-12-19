@@ -84,6 +84,12 @@ impl Verdict {
             maybe_front: false,
         }
     }
+    const fn back() -> Self {
+        Self {
+            kind: ChapterKind::Back,
+            maybe_front: false,
+        }
+    }
     const fn hint() -> Self {
         Self {
             kind: ChapterKind::Body,
@@ -146,7 +152,8 @@ struct Page<'f, 'a> {
 fn front_zone(page: &Page<'_, '_>, names: &Names) -> (Verdict, bool) {
     let f = page.facts;
     match f.semantic {
-        Some(ChapterKind::Front | ChapterKind::Back) => return (Verdict::front(), false),
+        Some(ChapterKind::Front) => return (Verdict::front(), false),
+        Some(ChapterKind::Back) => return (Verdict::back(), false),
         Some(ChapterKind::Body) => return (Verdict::body(), true),
         None => {}
     }
@@ -172,10 +179,7 @@ fn front_zone(page: &Page<'_, '_>, names: &Names) -> (Verdict, bool) {
 
 /// 正文开始之后：只看结构语义和关键词，命中就是后置。
 fn after_body(f: &ChapterFacts<'_>) -> Verdict {
-    let back = Verdict {
-        kind: ChapterKind::Back,
-        maybe_front: false,
-    };
+    let back = Verdict::back();
     match f.semantic {
         Some(ChapterKind::Front | ChapterKind::Back) => back,
         Some(ChapterKind::Body) => Verdict::body(),
@@ -202,11 +206,13 @@ impl Names {
         }
     }
 
-    fn appear_in(&self, text: &str) -> bool {
+    /// 书名、作者名在文字里出现了几个（0–2）。
+    fn count_in(&self, text: &str) -> usize {
         [&self.title, &self.author]
             .into_iter()
             .flatten()
-            .any(|n| text.contains(n.as_str()))
+            .filter(|n| text.contains(n.as_str()))
+            .count()
     }
 }
 
@@ -231,8 +237,16 @@ fn content_evidence(f: &ChapterFacts<'_>, size: u64, names: &Names) -> Evidence 
     if toc >= TOC_FRONT_PERCENT {
         return Evidence::Strong;
     }
-    let title_page = size <= TITLE_PAGE_MAX_CHARS && names.appear_in(&squash(&text));
-    if weak == 1 || toc >= TOC_HINT_PERCENT || title_page {
+    // 书名页：标题和正文里同时有书名和作者名 → 前置；只有一个 → 提示
+    let names_hit = if size <= TITLE_PAGE_MAX_CHARS {
+        names.count_in(&squash(&format!("{}\n{text}", f.title)))
+    } else {
+        0
+    };
+    if names_hit >= 2 {
+        return Evidence::Strong;
+    }
+    if weak == 1 || toc >= TOC_HINT_PERCENT || names_hit == 1 {
         return Evidence::Weak;
     }
     Evidence::None
@@ -422,12 +436,12 @@ mod tests {
 
     #[test]
     fn title_page_is_hint() {
-        let v = run(&[
-            ch("扉", paras("山海旧事\n林知远 著")),
-            ch("风起", long_body()),
-        ]);
+        let v = run(&[ch("扉", paras("山海旧事")), ch("风起", long_body())]);
         assert_eq!(kinds(&v), [Body, Body]);
         assert!(v[0].maybe_front);
+        // 书名和作者都在（含章标题）→ 书名页，判前置
+        let v = run(&[ch("山海旧事", paras("林知远 著")), ch("风起", long_body())]);
+        assert_eq!(kinds(&v), [Front, Body]);
     }
 
     #[test]
@@ -451,6 +465,12 @@ mod tests {
         colophon.semantic = Some(Back);
         let v = run(&[copyright, body, ch("书讯", paras("ISBN 1")), colophon]);
         assert_eq!(kinds(&v), [Front, Body, Body, Back]);
+        let mut early_back = ch("尾页", paras("没有关键词"));
+        early_back.semantic = Some(Back);
+        assert_eq!(
+            kinds(&run(&[early_back, ch("风起", long_body())])),
+            [Back, Body]
+        );
     }
 
     #[test]
