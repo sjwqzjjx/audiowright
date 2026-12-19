@@ -1,0 +1,19 @@
+[package]
+name = "aw-cloud"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+# idna 的 Unicode 后端钉到 1.0（只认 ASCII 域名）：默认 1.2 会拉进 Unicode-3.0 许可的 ICU4X。接口地址用 ASCII 域名
+idna_adapter = "~1.0.0"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net", "io-util", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "io-util", "macros", "sync"] }
