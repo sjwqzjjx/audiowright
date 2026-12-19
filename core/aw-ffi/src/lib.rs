@@ -46,8 +46,8 @@ pub use export::{
     UnreadySegment, export_book,
 };
 pub use import::{
-    ChapterKind, ImportNodeKind, ImportPreview, ImportProgressListener, ImportSession, PreviewNode,
-    SourceFormat,
+    ChapterKind, ImportNodeKind, ImportPreview, ImportProgressListener, ImportSession, PdfMeta,
+    PdfOutlineEntry, PreviewNode, SourceFormat,
 };
 pub use llm::{
     LlmEngine, LlmError, LlmJsonRequest, OpenAiCompatConfig, SecretStore, openai_compatible_engine,
