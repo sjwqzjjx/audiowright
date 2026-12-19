@@ -9,6 +9,9 @@ pub struct TtsRequest {
     pub voice_id: String,
     pub language: String,
     pub seed: u64,
+    /// Qwen3-TTS CustomVoice 的情绪指令（设计 §4，由情绪与强度档位决定）；nil 表示平静、不传。
+    #[uniffi(default = None)]
+    pub instruct: Option<String>,
 }
 
 /// 单声道 PCM 音频。采样用小端 Float32 字节传递：UniFFI 对 `Vec<f32>` 逐元素序列化，

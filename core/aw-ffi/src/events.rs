@@ -41,6 +41,18 @@ pub enum CoreEvent {
     /// 渲染器：存放位置不可用（磁盘满、外置盘断开、只读），循环已暂停，句子不计失败；
     /// 用户处理后调 `resume()` 继续。`message` 是中文，可以直接显示。
     StorageUnavailable { message: String },
+    /// 渲染器：本书云端花费到了上限，循环已暂停（在飞的做完）。提高上限
+    /// （`Project.set_cloud_spend_limit`）后调 `resume()` 继续。金额单位微元（百万分之一元）；
+    /// `message` 是中文，可以直接显示。
+    CloudSpendLimitReached {
+        spent_micro_yuan: u64,
+        limit_micro_yuan: u64,
+        message: String,
+    },
+    /// 渲染器：有句子要用云端声音，但“只用本机”已打开或没配置火山引擎。渲染已暂停（只通知一次），
+    /// 句子留在待合成；`segments` 是本书待合成的云端句数，`message` 是可以直接显示的中文。
+    /// 换成本机声音后 `resume()`；改“只用本机”或火山配置要用新配置重启渲染器。
+    CloudVoiceBlocked { segments: u32, message: String },
     /// 渲染器：没有可做的事了。
     Idle,
 }

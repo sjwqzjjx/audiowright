@@ -119,22 +119,34 @@ pub struct VoiceInfo {
     pub style: String,
 }
 
-/// 自动分配声音用的目录（M2-A：Qwen3-TTS 内置音色；火山音色在段 C 加入）。
+fn to_ffi(v: &aw_casting::VoiceInfo) -> VoiceInfo {
+    VoiceInfo {
+        id: v.id.to_string(),
+        engine: match v.engine {
+            aw_casting::VoiceEngineKind::Local => VoiceEngineKind::Local,
+            aw_casting::VoiceEngineKind::Volc => VoiceEngineKind::Volc,
+        },
+        display_name: v.display_name.to_string(),
+        gender: v.gender.into(),
+        age: v.age.into(),
+        languages: v.languages.iter().map(|s| s.to_string()).collect(),
+        style: v.style.to_string(),
+    }
+}
+
+/// 完整声音目录：Qwen3-TTS 内置音色在前，火山引擎音色（`volc:` 前缀，未经真实接口验证）在后。
+/// 给自动分配和按 id 查名字用；**界面上的声音下拉列表请用 `voice_catalog_for(local_only)`**，
+/// 否则“只用本机”时也会列出火山音色。
 #[uniffi::export]
 pub fn voice_catalog() -> Vec<VoiceInfo> {
-    aw_casting::builtin_voices()
+    aw_casting::voice_catalog().iter().map(to_ffi).collect()
+}
+
+/// 列表用的声音目录：`local_only`（“只用本机”）为真时不含火山音色。
+#[uniffi::export]
+pub fn voice_catalog_for(local_only: bool) -> Vec<VoiceInfo> {
+    aw_casting::catalog_for(local_only)
         .iter()
-        .map(|v| VoiceInfo {
-            id: v.id.to_string(),
-            engine: match v.engine {
-                aw_casting::VoiceEngineKind::Local => VoiceEngineKind::Local,
-                aw_casting::VoiceEngineKind::Volc => VoiceEngineKind::Volc,
-            },
-            display_name: v.display_name.to_string(),
-            gender: v.gender.into(),
-            age: v.age.into(),
-            languages: v.languages.iter().map(|s| s.to_string()).collect(),
-            style: v.style.to_string(),
-        })
+        .map(to_ffi)
         .collect()
 }

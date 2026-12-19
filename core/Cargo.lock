@@ -147,6 +147,7 @@ name = "aw-cloud"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "idna_adapter",
  "reqwest",
  "serde",
@@ -189,6 +190,7 @@ dependencies = [
  "aw-text",
  "futures",
  "hound",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

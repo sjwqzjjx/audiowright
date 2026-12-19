@@ -40,6 +40,20 @@ pub enum RenderEvent {
     StorageUnavailable {
         message: String,
     },
+    /// 本书云端花费到了上限：循环已暂停（在飞的做完），提高上限后调 `resume()` 继续。
+    /// 金额单位微元（百万分之一元）；`message` 是可以直接显示的中文。
+    CloudSpendLimitReached {
+        spent_micro: u64,
+        limit_micro: u64,
+        message: String,
+    },
+    /// 有句子要用云端声音，但“只用本机”已打开或没配置火山引擎：循环已暂停（只通知一次），
+    /// 句子留在待合成。`segments` 是本书还没就绪、要用云端声音的句数。
+    /// 换声音后调 `resume()`；改“只用本机”或火山配置要用新配置重启渲染器。
+    CloudVoiceBlocked {
+        segments: u32,
+        message: String,
+    },
     /// 没有可做的事了。
     Idle,
 }

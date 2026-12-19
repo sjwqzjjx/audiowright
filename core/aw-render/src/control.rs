@@ -11,6 +11,8 @@ use crate::scheduler::{Hint, Scheduler};
 
 impl Scheduler {
     pub fn handle(&mut self, cmd: Command) {
+        // 命令可能带来新的活（排队、换一版、提示、继续）：下一轮重新扫描
+        self.starved = false;
         match cmd {
             Command::Enqueue(target, reply) => {
                 let r = self.enqueue(target).map_err(RenderError::from);
@@ -46,6 +48,7 @@ impl Scheduler {
                 self.paused = false;
                 self.engine_down = false;
                 self.idle_sent = false;
+                self.reload_spend();
             }
             Command::Regenerate(seg, reply) => {
                 let r = self.regenerate(seg).map_err(RenderError::from);
@@ -83,6 +86,7 @@ impl Scheduler {
         for id in ids {
             if let Some(f) = self.in_flight.remove(&id) {
                 f.abort.abort();
+                self.release(f.cost);
                 // 句子期间被改过或删掉时不动它（改过的已是 Stale）
                 self.project.mark_pending(id, f.rev)?;
             }

@@ -15,6 +15,7 @@ use crate::cache::GcStats;
 use crate::engine::Synth;
 use crate::events::{RenderEvent, RenderListener};
 use crate::lock::RenderLock;
+use crate::routing::{CloudOptions, Engines};
 use crate::scheduler::Scheduler;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,10 +93,29 @@ impl Renderer {
         listener: Arc<dyn RenderListener>,
         config: RendererConfig,
     ) -> Result<Self, ProjectError> {
+        Self::start_with_cloud(
+            project_dir,
+            engine,
+            CloudOptions::default(),
+            listener,
+            config,
+        )
+    }
+
+    /// 同 [`Renderer::start`]，另带云端引擎：`volc:` 前缀的声音交给 `cloud.engine`，
+    /// 本机与云端各自按自己的并发上限（本机 = `config.concurrency`，云端 = `cloud.concurrency`）。
+    pub fn start_with_cloud(
+        project_dir: &Path,
+        engine: Arc<dyn Synth>,
+        cloud: CloudOptions,
+        listener: Arc<dyn RenderListener>,
+        config: RendererConfig,
+    ) -> Result<Self, ProjectError> {
         let lock = RenderLock::acquire(project_dir)?;
         let project = Project::open(project_dir)?;
         project.reset_rendering()?;
-        let scheduler = Scheduler::new(project, lock, engine, Arc::clone(&listener), config)?;
+        let engines = Engines::new(engine, config.concurrency, cloud);
+        let scheduler = Scheduler::new(project, lock, engines, Arc::clone(&listener), config)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = std::thread::Builder::new()
             .name("aw-render".into())

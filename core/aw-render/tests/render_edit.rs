@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aw_project::{Project, SegmentStatus};
-use aw_render::{RenderEvent, VOICE_VERSION, render_key, segment_seed};
+use aw_render::{EngineKind, KeyParts, RenderEvent, VOICE_VERSION, render_key, segment_seed};
 use common::{FakeEngine, Recorder};
 
 /// 按句子当前的朗读文本算出应有的缓存键（nonce 为 0、旁白默认声音）。
@@ -18,14 +18,16 @@ fn expected_key(path: &Path, id: i64) -> String {
     let p = Project::open(path).unwrap();
     let spoken = p.segment(id).unwrap().text_spoken;
     let seed = segment_seed(p.book_seed().unwrap(), &spoken, 0);
-    render_key(
-        &spoken,
-        common::VOICE,
-        VOICE_VERSION,
-        "zh",
+    render_key(&KeyParts {
+        text_spoken: &spoken,
+        voice_id: common::VOICE,
+        voice_version: VOICE_VERSION,
+        language: "zh",
         seed,
-        common::PROFILE,
-    )
+        model_profile: common::PROFILE,
+        style: None,
+        engine: EngineKind::Local,
+    })
 }
 
 fn stored_key(path: &Path, id: i64) -> Option<String> {

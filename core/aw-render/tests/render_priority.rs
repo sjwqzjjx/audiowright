@@ -123,3 +123,42 @@ fn regenerate_unknown_segment_errors() {
     assert!(r.regenerate(999_999).is_err());
     common::shutdown(r);
 }
+
+/// 本机通道占满时点“换一版”：这一句要留在换一版队列里，通道空出来后照样重做（M1 行为）。
+#[test]
+fn regen_while_local_busy_is_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 2, 3);
+    let ch = common::chapter_ids(&path);
+    let engine = Arc::new(FakeEngine::new(1));
+    let rec = Arc::new(Recorder::default());
+    let r = common::start(&path, &engine, &rec, 1);
+    r.enqueue_chapter(ch[0]).unwrap();
+    rec.wait_chapter(ch[0]);
+    let seg = common::segments(&path, ch[0])[1].id;
+    // 卡住第 2 章的一句，本机通道占满
+    let held = common::segments(&path, ch[1])
+        .into_iter()
+        .find(|s| s.kind != aw_project::SegmentKind::Pause && !s.text_spoken.trim().is_empty())
+        .unwrap();
+    engine.hold(&held.text_spoken);
+    rec.clear();
+    r.enqueue_chapter(ch[1]).unwrap();
+    rec.wait("开始卡住句", |e| {
+        e.iter().any(|x| {
+            matches!(x, RenderEvent::SegmentStarted { segment_id, .. } if *segment_id == held.id)
+        })
+    });
+    r.regenerate(seg).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    engine.release();
+    rec.wait_chapter(ch[1]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    common::shutdown(r);
+    let st = common::segments(&path, ch[0])[1].status;
+    assert_eq!(
+        st,
+        aw_project::SegmentStatus::Ready,
+        "换一版的句子被丢下：{st:?}"
+    );
+}

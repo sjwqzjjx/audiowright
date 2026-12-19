@@ -25,6 +25,7 @@ fn seg(id: i64, para: u32, kind: SegmentKind, text: &str) -> SegmentInfo {
         intensity: None,
         confidence: 1.0,
         speaker_locked: false,
+        voice_override: None,
     }
 }
 

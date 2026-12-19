@@ -73,11 +73,13 @@ pub struct SegmentInfo {
     pub confidence: f32,
     /// 用户手动改过说话人：选角和批量改都跳过它。
     pub speaker_locked: bool,
+    /// 单句换声音（最优先于角色和书的声音）。
+    pub voice_override: Option<String>,
 }
 
 const SEGMENT_COLUMNS: &str = "id, chapter_id, idx, para_idx, kind, text_raw, text_spoken, \
      spoken_override, lang, pause_ms, status, character_id, emotion, intensity, confidence, \
-     speaker_locked";
+     speaker_locked, voice_override";
 
 type RawSegment = (SegmentInfo, String, String, String, Option<String>);
 
@@ -102,6 +104,7 @@ fn segment_from_row(r: &Row<'_>) -> rusqlite::Result<RawSegment> {
         intensity: r.get::<_, Option<f64>>(13)?.map(|v| v as f32),
         confidence: r.get::<_, f64>(14)? as f32,
         speaker_locked: r.get(15)?,
+        voice_override: r.get(16)?,
     };
     Ok((info, kind, lang, status, r.get(12)?))
 }

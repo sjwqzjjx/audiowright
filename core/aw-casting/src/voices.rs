@@ -130,6 +130,125 @@ pub fn builtin_voices() -> &'static [VoiceInfo] {
     BUILTIN
 }
 
+const fn volc(
+    id: &'static str,
+    display_name: &'static str,
+    gender: Gender,
+    age: AgeGroup,
+    languages: &'static [&'static str],
+    style: &'static str,
+) -> VoiceInfo {
+    VoiceInfo {
+        id,
+        engine: VoiceEngineKind::Volc,
+        display_name,
+        gender,
+        age,
+        languages,
+        style,
+    }
+}
+
+/// 火山引擎（豆包语音合成）常用音色。id = `volc:` + 接口的 voice_type。
+/// 按公开音色列表整理，**未经真实接口验证**；除 BV001 / BV002 外，用之前要在火山控制台开通。
+static VOLC: &[VoiceInfo] = &[
+    volc(
+        "volc:BV001_streaming",
+        "通用女声",
+        Gender::Female,
+        AgeGroup::Adult,
+        &["zh"],
+        "通用",
+    ),
+    volc(
+        "volc:BV002_streaming",
+        "通用男声",
+        Gender::Male,
+        AgeGroup::Adult,
+        &["zh"],
+        "通用",
+    ),
+    volc(
+        "volc:BV700_streaming",
+        "灿灿",
+        Gender::Female,
+        AgeGroup::Young,
+        &["zh", "en"],
+        "多情感",
+    ),
+    volc(
+        "volc:BV701_streaming",
+        "擎苍",
+        Gender::Male,
+        AgeGroup::Adult,
+        &["zh"],
+        "有声阅读",
+    ),
+    volc(
+        "volc:BV406_streaming",
+        "梓梓",
+        Gender::Female,
+        AgeGroup::Young,
+        &["zh"],
+        "自然",
+    ),
+    volc(
+        "volc:BV407_streaming",
+        "燃燃",
+        Gender::Male,
+        AgeGroup::Young,
+        &["zh"],
+        "自然",
+    ),
+    volc(
+        "volc:BV102_streaming",
+        "儒雅青年",
+        Gender::Male,
+        AgeGroup::Young,
+        &["zh"],
+        "儒雅",
+    ),
+    volc(
+        "volc:BV503_streaming",
+        "Ariana",
+        Gender::Female,
+        AgeGroup::Young,
+        &["en"],
+        "活力",
+    ),
+    volc(
+        "volc:BV504_streaming",
+        "Jackson",
+        Gender::Male,
+        AgeGroup::Young,
+        &["en"],
+        "活力",
+    ),
+];
+
+/// 支持情绪参数的火山音色（多情感音色）。其余音色不传情绪，改情绪也不重做。
+static VOLC_EMOTIONAL: &[&str] = &["volc:BV700_streaming", "volc:BV701_streaming"];
+
+pub fn volc_voices() -> &'static [VoiceInfo] {
+    VOLC
+}
+
+/// 完整声音目录：本机内置音色在前，火山音色在后。
+pub fn voice_catalog() -> &'static [VoiceInfo] {
+    static ALL: std::sync::OnceLock<Vec<VoiceInfo>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| BUILTIN.iter().chain(VOLC).cloned().collect())
+}
+
+/// 列表用的目录：“只用本机”时不含火山音色。
+pub fn catalog_for(local_only: bool) -> &'static [VoiceInfo] {
+    if local_only { BUILTIN } else { voice_catalog() }
+}
+
+/// 这个火山声音是否支持情绪参数。
+pub fn volc_supports_emotion(voice_id: &str) -> bool {
+    VOLC_EMOTIONAL.contains(&voice_id)
+}
+
 /// 台词数低于这个数的是次要角色。
 pub const MINOR_LINE_COUNT: u32 = 3;
 const AGE_FIT_WEIGHT: f32 = 1.5;
