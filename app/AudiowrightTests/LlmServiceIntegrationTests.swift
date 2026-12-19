@@ -188,7 +188,8 @@ final class LlmServiceIntegrationTests: XCTestCase {
         let fixture = try CastingFixture.load("zh-01")
         let client = LiveService.makeClient(modelsRoot: modelsRoot, limit: MemoryLimitBox(LiveService.smallTierMB))
         _ = try await client.completeJSON(fixture.request(model: nil))   // 预热：加载完模型
-        let pid = try XCTUnwrap(try await client.status().llmWorker?.pid)
+        let warm = try await client.status()
+        let pid = try XCTUnwrap(warm.llmWorker?.pid)
 
         let task = Task { try await client.completeJSON(fixture.request(model: nil)) }
         try await Task.sleep(for: .milliseconds(800))
@@ -200,16 +201,19 @@ final class LlmServiceIntegrationTests: XCTestCase {
         if case .success = result { XCTFail("应被取消") }
         XCTAssertEqual((result.failureValue as? InferenceError)?.kind, .cancelled)
 
-        var next: LlmOutput?
-        let nextWall = try await clock.measure { next = try await client.completeJSON(fixture.request(model: nil)) }
-        _ = try fixture.check(try XCTUnwrap(next).text)
-        XCTAssertEqual(try await client.status().llmWorker?.pid, pid, "工作进程不应被杀掉重启")
+        var output: LlmOutput?
+        let nextWall = try await clock.measure { output = try await client.completeJSON(fixture.request(model: nil)) }
+        let next = try XCTUnwrap(output)
+        _ = try fixture.check(next.text)
+        let after = try await client.status()
+        XCTAssertEqual(after.llmWorker?.pid, pid, "工作进程不应被杀掉重启")
+        let overhead = LiveService.seconds(nextWall) - next.metadata.generationSeconds
         print(String(format: "M2-METRIC llm cancel returned in %.0fms, next request wall=%.2fs gen=%.2fs",
                      LiveService.seconds(cancelElapsed) * 1000, LiveService.seconds(nextWall),
-                     try XCTUnwrap(next).metadata.generationSeconds))
+                     next.metadata.generationSeconds))
         XCTAssertLessThan(cancelElapsed, .milliseconds(500))
         // 下一个请求不用等被取消的那次跑完：墙钟接近它自己的生成时间
-        XCTAssertLessThan(LiveService.seconds(nextWall) - try XCTUnwrap(next).metadata.generationSeconds, 0.5)
+        XCTAssertLessThan(overhead, 0.5)
     }
 
     /// 8 GB 档位（4096 MB）：LLM → TTS → LLM 交替，两类工作进程从未同时存在，合计峰值 ≤ 6 GB。
