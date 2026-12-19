@@ -65,12 +65,20 @@ const BACK: &[&str] = &[
     "glossary",
 ];
 
-/// 标题是否以关键词开头。英文关键词后面不能紧跟字母或数字（`contents` 不匹配 `Contentment`）。
+/// 标题是否以关键词开头。英文关键词后面不能紧跟字母或数字（`contents` 不匹配 `Contentment`）；
+/// 中文关键词比较时忽略空白（“目　录”“版 权 页”）。
 fn starts_with_keyword(title: &str, keyword: &str) -> bool {
+    if !keyword.is_ascii() {
+        return squash_ws(title).starts_with(keyword);
+    }
     let Some(rest) = title.strip_prefix(keyword) else {
         return false;
     };
-    !keyword.is_ascii() || !rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+    !rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+}
+
+fn squash_ws(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// 标题命中哪张关键词表（不看位置）。
@@ -91,10 +99,16 @@ pub fn classify_title(title: &str) -> ChapterKind {
     keyword_kind(title).unwrap_or(ChapterKind::Body)
 }
 
-/// 标题完全等于某个前置 / 后置关键词（可带冒号）。TXT 里用它把这类单独成行的标题当作章。
-pub fn is_exact_keyword(line: &str) -> bool {
+/// 整行等于某个前置 / 后置关键词（可带冒号）时返回关键词的标准写法（中文去掉中间的空白）。
+/// TXT 里用它把这类单独成行的标题当作章。
+pub(crate) fn exact_keyword(line: &str) -> Option<&'static str> {
     let t = line.trim().trim_end_matches([':', '：']).to_lowercase();
-    FRONT.contains(&t.as_str()) || BACK.contains(&t.as_str())
+    let squashed = squash_ws(&t);
+    FRONT
+        .iter()
+        .chain(BACK)
+        .find(|k| **k == t || (!k.is_ascii() && **k == squashed))
+        .copied()
 }
 
 /// 中文朗读速度：每秒字数。

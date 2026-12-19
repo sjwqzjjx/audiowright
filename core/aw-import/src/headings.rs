@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classify::is_exact_keyword;
+use crate::classify::exact_keyword;
 
 /// 标题行（去掉首尾空白后）最多这么多个字。
 pub const MAX_HEADING_CHARS: usize = 40;
@@ -79,8 +79,14 @@ fn raw_heading(line: &str) -> Option<(Level, String)> {
         Some((Level::Volume, t.to_string()))
     } else if is(&CHAPTER) {
         Some((Level::Chapter, t.to_string()))
-    } else if is_exact_keyword(t) {
-        Some((Level::Keyword, t.trim_end_matches([':', '：']).to_string()))
+    } else if let Some(k) = exact_keyword(t) {
+        // 中文关键词去掉中间空白（“目　录” → “目录”）；英文保留原写法
+        let title = if k.is_ascii() {
+            t.trim_end_matches([':', '：'])
+        } else {
+            k
+        };
+        Some((Level::Keyword, title.to_string()))
     } else {
         None
     }

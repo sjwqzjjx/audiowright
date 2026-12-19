@@ -14,6 +14,7 @@ mod markdown;
 mod matter;
 mod mobi;
 mod model;
+mod pdf;
 mod stats;
 mod txt;
 
@@ -25,6 +26,7 @@ pub use error::ImportError;
 pub use model::{
     ChapterKind, ImportPreview, ImportWarning, ImportedBook, NodeKind, PreviewNode, SourceFormat,
 };
+pub use pdf::{PdfExtract, PdfOutlineEntry, import_pdf_extracted};
 pub use stats::recompute;
 
 /// 没有任何可朗读正文时的提示。

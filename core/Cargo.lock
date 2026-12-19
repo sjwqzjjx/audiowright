@@ -205,6 +205,8 @@ dependencies = [
  "pulldown-cmark",
  "quick-xml",
  "regex",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "zip",
