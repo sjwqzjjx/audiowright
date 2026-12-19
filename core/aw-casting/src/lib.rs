@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 自动选角（设计 §3）。
+//! 自动选角（设计 §3）：规则预标注 → LLM 两步约束 → 合并角色表 → 后台任务 → 审核应用 →
+//! 自动分配声音；另有人工修正的辅助函数和评测。
+
+mod line;
+mod rules;
+
+pub use line::{Line, LineKind, lines_from_segments};
+pub use rules::{HintSource, RuleHint, rule_hints};

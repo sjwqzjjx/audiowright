@@ -134,6 +134,7 @@ dependencies = [
  "aw-project",
  "aw-text",
  "futures",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

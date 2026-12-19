@@ -11,6 +11,7 @@ aw-project = { path = "../aw-project" }
 aw-text = { path = "../aw-text" }
 async-trait.workspace = true
 futures.workspace = true
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

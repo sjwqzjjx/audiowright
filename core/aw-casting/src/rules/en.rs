@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 英文说话标签：`said Holmes.` / `Jo said,` / `Amy asked,` / `he asked`。
+//! 名字是大写开头的名词短语（可带 Mr. Mrs. Dr. 等头衔，最多 3 个词）；he / she 只记代词线索；
+//! `his wife`、`our strange visitor` 这类小写描述不当候选。
+
+use std::sync::LazyLock;
+
+use aw_project::Gender;
+use regex::Regex;
+
+use super::Tag;
+
+pub const EN_SPEECH_VERBS: &[&str] = &[
+    "said", "says", "asked", "asks", "replied", "returned", "answered", "cried", "exclaimed",
+    "shouted", "whispered", "murmured", "muttered", "added", "continued", "called", "observed",
+    "remarked", "repeated", "rejoined", "interrupted", "began", "went on", "retorted", "snapped",
+    "sighed", "laughed", "demanded", "inquired", "enquired", "urged", "pleaded", "protested",
+    "explained", "declared", "growled", "roared", "screamed", "sobbed", "suggested", "thought",
+];
+
+const TITLES: &str = r"(?:Mr|Mrs|Ms|Miss|Dr|Sir|Lady|Lord|Madam|Madame|Monsieur|Mademoiselle|Captain|Aunt|Uncle|Professor|Father|Mother)\.?";
+/// 大写开头的冠词、物主词等：后面跟的是描述性称呼（The Count、His wife），不当候选。
+const NOT_NAMES: &[&str] = &[
+    "The", "A", "An", "His", "Her", "My", "Our", "Their", "Your", "This", "That", "It", "They",
+    "We", "You", "Some", "One", "Each",
+];
+/// 句首连接词：去掉后再看（Then Meg said → Meg）。
+const LEADING_FILLERS: &[&str] = &["Then", "But", "And", "So", "Yet", "Now", "Here", "There", "At", "Still"];
+
+fn verbs() -> String {
+    EN_SPEECH_VERBS
+        .iter()
+        .map(|v| regex::escape(v))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn name_pattern() -> String {
+    let word = r"[A-Z][a-zA-Z'’\-]+";
+    format!(r"(?:{TITLES}\s+{word}(?:\s+{word})?|{word}(?:\s+{word}){{0,2}}|he|she|He|She|I)")
+}
+
+/// `said X` / `X said` 出现在旁白开头。
+static AFTER: LazyLock<Regex> = LazyLock::new(|| {
+    let (v, n) = (verbs(), name_pattern());
+    Regex::new(&format!(
+        r"^(?:(?:{v})\s+(?P<x1>{n})\b|(?P<x2>{n})\s+(?:{v})\b)"
+    ))
+    .expect("英文标签正则")
+});
+
+/// `X said,` / `said X:` 出现在旁白末尾（引号前）。
+static BEFORE: LazyLock<Regex> = LazyLock::new(|| {
+    let (v, n) = (verbs(), name_pattern());
+    Regex::new(&format!(
+        r"(?:^|[\s,;.])(?:(?P<x1>{n})\s+(?:{v})(?:\s+[a-z]+ly)?|(?:{v})\s+(?P<x2>{n}))\s*[,:]?\s*$"
+    ))
+    .expect("英文标签正则")
+});
+
+pub fn tag_after(text: &str) -> Tag {
+    capture(&AFTER, text.trim())
+}
+
+pub fn tag_before(text: &str) -> Tag {
+    capture(&BEFORE, text.trim())
+}
+
+fn capture(re: &Regex, text: &str) -> Tag {
+    let Some(caps) = re.captures(text) else {
+        return Tag::None;
+    };
+    let Some(x) = caps.name("x1").or_else(|| caps.name("x2")) else {
+        return Tag::None;
+    };
+    classify(x.as_str())
+}
+
+fn classify(x: &str) -> Tag {
+    match x {
+        "he" | "He" => return Tag::Pronoun(Gender::Male),
+        "she" | "She" => return Tag::Pronoun(Gender::Female),
+        "I" => return Tag::None,
+        _ => {}
+    }
+    let words: Vec<&str> = x
+        .split_whitespace()
+        .skip_while(|w| LEADING_FILLERS.contains(w))
+        .collect();
+    match words.first() {
+        None => Tag::None,
+        Some(first) if NOT_NAMES.contains(first) => Tag::None,
+        Some(_) => classify_words(&words),
+    }
+}
+
+fn classify_words(words: &[&str]) -> Tag {
+    match words {
+        ["he" | "He"] => Tag::Pronoun(Gender::Male),
+        ["she" | "She"] => Tag::Pronoun(Gender::Female),
+        ["I"] => Tag::None,
+        _ => Tag::Name(words.join(" ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_and_before() {
+        assert_eq!(tag_after("said he."), Tag::Pronoun(Gender::Male));
+        assert_eq!(tag_after("murmured Holmes, settling down."), Tag::Name("Holmes".into()));
+        assert_eq!(tag_after("returned she;"), Tag::Pronoun(Gender::Female));
+        assert_eq!(tag_before("Then Meg said quietly,"), Tag::Name("Meg".into()));
+        assert_eq!(tag_before("He looked at her and said,"), Tag::None);
+        assert_eq!(tag_after("Mr. Bennet replied that he had not."), Tag::Name("Mr. Bennet".into()));
+    }
+}
