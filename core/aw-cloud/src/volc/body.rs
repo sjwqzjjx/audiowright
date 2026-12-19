@@ -76,13 +76,13 @@ pub(super) enum Outcome {
     Fatal(VolcError),
 }
 
-/// 服务端说明里去掉凭据（以防服务端回显），截短。
+/// 服务端说明里去掉凭据（以防服务端回显），再截短：先截再替换会漏出跨过截断处的凭据前缀。
 fn snippet(message: &str, secrets: &[&str]) -> String {
-    let mut s: String = message.chars().take(SNIPPET_CHARS).collect();
+    let mut s = message.to_string();
     for secret in secrets.iter().filter(|x| !x.is_empty()) {
         s = s.replace(secret, "***");
     }
-    s
+    s.chars().take(SNIPPET_CHARS).collect()
 }
 
 pub(super) fn classify(status: u16, text: &str, voice: &str, secrets: &[&str]) -> Outcome {

@@ -274,3 +274,61 @@ fn rejects_bad_endpoint() {
     assert!(VolcTts::new(VolcConfig::new("ftp://x"), secrets.clone()).is_err());
     assert!(VolcTts::new(VolcConfig::new(""), secrets).is_err());
 }
+
+fn reply(status: u16, code: i64, message: &str) -> Reply {
+    Reply::json(
+        status,
+        &serde_json::json!({"reqid": "r", "code": code, "message": message}).to_string(),
+    )
+}
+
+async fn fail_with(replies: Vec<Reply>) -> (VolcError, usize) {
+    let server = FakeServer::start(replies).await;
+    let e = client(&server)
+        .synthesize(request("你好。"))
+        .await
+        .unwrap_err();
+    assert_no_secret(&e);
+    (e, server.requests().len())
+}
+
+/// 服务端回显的凭据正好跨过截断位置：也不能漏出前缀。
+#[tokio::test]
+async fn echoed_secret_across_cut_is_hidden() {
+    let message = format!("{}{TOKEN} {APPID}", "x".repeat(110));
+    let (e, _) = fail_with(vec![reply(400, 3011, &message)]).await;
+    assert!(matches!(e, VolcError::InvalidText(_)), "{e:?}");
+    assert!(!e.to_string().contains(&TOKEN[..8]), "凭据前缀漏出：{e}");
+}
+
+#[tokio::test]
+async fn business_codes_map_to_errors() {
+    let (e, n) = fail_with(vec![reply(400, 3050, "voice query failed")]).await;
+    assert!(matches!(e, VolcError::VoiceNotFound(_)), "{e:?}");
+    assert_eq!(n, 1);
+    let (e, _) = fail_with(vec![reply(400, 3001, "access denied")]).await;
+    assert!(
+        matches!(e, VolcError::Auth(_)) && e.is_unavailable(),
+        "{e:?}"
+    );
+    // HTTP 200 但业务码不是成功
+    let (e, n) = fail_with(vec![reply(200, 3001, "invalid request")]).await;
+    assert!(matches!(e, VolcError::Other(_)), "{e:?}");
+    assert!(e.to_string().contains("3001"), "{e}");
+    assert_eq!(n, 1, "不可重试的错误不重试");
+}
+
+#[tokio::test]
+async fn server_errors_exhausted_are_unavailable() {
+    let (e, n) = fail_with(vec![reply(503, 3005, "busy"); 4]).await;
+    assert!(matches!(e, VolcError::Unavailable(_)), "{e:?}");
+    assert!(e.is_unavailable());
+    assert_eq!(n, 4);
+}
+
+#[tokio::test]
+async fn bad_base64_audio_is_reported() {
+    let body = serde_json::json!({"reqid": "r", "code": 3000, "message": "Success", "data": "@@@"});
+    let (e, _) = fail_with(vec![Reply::json(200, &body.to_string())]).await;
+    assert!(e.to_string().contains("base64"), "{e}");
+}
