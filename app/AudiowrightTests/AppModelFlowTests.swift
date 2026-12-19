@@ -64,4 +64,39 @@ final class AppModelFlowTests: XCTestCase {
         let missing = spokenTexts(store).filter { !ryan.contains($0) }
         XCTAssertEqual(missing, [], "这些句子没有按新声音重新合成")
     }
+
+    // MARK: - I1 重启串行化
+
+    func testRapidSettingsChangesEndOnLatestProfileWithoutBusy() async throws {
+        let engine = FakeEngine(delay: .milliseconds(30))
+        let (m, _) = try await openBook(TestBooks.big(chapters: 1, sentences: 30), engine: engine)
+        var tasks: [Task<Void, Never>] = []
+        for lanes in [1, 3, 2, 4, 1, 3] {
+            m.settings.maxLanes = lanes
+            tasks.append(Task { await m.applyRenderSettings() })
+        }
+        m.settings.memoryLimitMB = 10_000
+        tasks.append(Task { await m.applyRenderSettings() })
+        for t in tasks { await t.value }
+        XCTAssertNil(m.banner)
+        XCTAssertNil(m.renderer?.lastError)
+        XCTAssertEqual(m.renderer?.profile, m.settings.renderProfile, "渲染器档位与设置不一致")
+        XCTAssertEqual(m.renderer?.isRunning, true)
+    }
+
+    func testCloseDuringRestartThenReopenIsNotBusy() async throws {
+        let engine = FakeEngine(delay: .milliseconds(30))
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 30), engine: engine)
+        let url = store.url
+        let old = try XCTUnwrap(m.renderer)
+        m.settings.maxLanes = 3
+        let restart = Task { await m.applyRenderSettings() }
+        await Task.yield()
+        await m.closeProject()
+        await restart.value
+        XCTAssertFalse(old.isRunning, "关闭项目后旧渲染器还挂着")
+        await m.open(url: url)
+        XCTAssertNil(m.banner, "重新打开同一本书报错")
+        XCTAssertEqual(m.renderer?.isRunning, true)
+    }
 }

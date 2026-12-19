@@ -36,11 +36,7 @@ extension AppModel {
     private func startRenderer(for store: ProjectStore) async {
         let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile)
         renderer = controller
-        do {
-            try await controller.start()
-        } catch {
-            banner = "渲染器没有启动：\(CoreErrorText.message(error))"
-        }
+        if !(await controller.start()) { banner = controller.lastError }
     }
 
     /// 关闭当前项目：停渲染器，把进度记回书架。
@@ -79,11 +75,7 @@ extension AppModel {
             _ = await store.setVoice(id)
             return
         }
-        do {
-            _ = try await renderer.changeVoice(id)
-        } catch {
-            banner = "渲染器重启失败：\(CoreErrorText.message(error))"
-        }
+        await renderer.changeVoice(id)
     }
 
     /// 推理设置（内存上限、通道数、模型目录）改了：推给服务、按新档位重启渲染器。
@@ -93,18 +85,8 @@ extension AppModel {
             _ = try? await client.reconfigure()
             await engine.refresh(client: client)
         }
-        let profile = settings.renderProfile
-        guard let renderer, renderer.profile != profile else { return }
-        await restartRenderer(profile: profile)
-    }
-
-    private func restartRenderer(profile: RenderProfile?) async {
-        guard let renderer else { return }
-        do {
-            try await renderer.restart(profile: profile)
-        } catch {
-            banner = "渲染器重启失败：\(CoreErrorText.message(error))"
-        }
+        // 连续改设置时渲染器只按最后一次的值重启（RenderController 串行合并）
+        await renderer?.apply(profile: settings.renderProfile)
     }
 
     // MARK: - 导入

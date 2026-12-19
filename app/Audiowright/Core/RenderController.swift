@@ -36,6 +36,10 @@ final class RenderController {
 
     @ObservationIgnored private let engine: any TtsEngine
     @ObservationIgnored private var renderer: Renderer?
+    @ObservationIgnored private var lifecycleTail: Task<Void, Never>?
+    @ObservationIgnored private var desiredProfile: RenderProfile
+    @ObservationIgnored private var desiredVoice: String?
+    @ObservationIgnored private var closed = false
     @ObservationIgnored private var queueRefreshQueued = false
     @ObservationIgnored private var refreshingQueue = false
 
@@ -43,14 +47,81 @@ final class RenderController {
         self.store = store
         self.engine = engine
         self.profile = profile
+        desiredProfile = profile
     }
 
     var isRunning: Bool { renderer != nil }
     var fraction: Double { queued == 0 ? 0 : Double(ready) / Double(queued) }
 
-    /// 启动渲染器并把当前章排进队列（打开项目默认只渲染当前章）。
-    func start() async throws {
-        guard renderer == nil else { return }
+    // MARK: - 生命周期（串行）
+    //
+    // 启动、换配置、换声音、关闭都排进同一条任务链，一个做完再做下一个，同一项目不会同时有两个
+    // Renderer（否则 start 抛 Busy）。换配置 / 换声音只记下“想要的状态”，轮到执行时再和当前状态比较：
+    // 连点多次时排在前面、还没开始的请求直接用最新的值，后面的变成空操作。关闭之后不会再启动。
+
+    /// 启动渲染器并把当前章交给它。失败时写 lastError，返回 false。
+    @discardableResult
+    func start() async -> Bool { await serially { await self.reconcile() } }
+
+    /// 换档位或通道数（profile 与当前相同时什么也不做）。
+    @discardableResult
+    func apply(profile: RenderProfile) async -> Bool {
+        desiredProfile = profile
+        return await serially { await self.reconcile() }
+    }
+
+    /// 换旁白声音：先停渲染器，再写库（已就绪句标过时），再按新声音启动。
+    /// 顺序不能反：旧渲染器只在启动时读一次书的声音，还在跑时会把过时句按旧声音从缓存标回就绪。
+    @discardableResult
+    func changeVoice(_ id: String) async -> Bool {
+        desiredVoice = id
+        return await serially { await self.reconcile() }
+    }
+
+    /// 关闭：等前面排着的操作做完，停掉渲染器（在飞的句子取消并改回待合成）；之后不再启动。
+    func shutdown() async {
+        closed = true
+        await serially { await self.stopRenderer() }
+    }
+
+    private func serially<T: Sendable>(_ op: @escaping @MainActor () async -> T) async -> T {
+        let previous = lifecycleTail
+        let task = Task { @MainActor in
+            await previous?.value
+            return await op()
+        }
+        lifecycleTail = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// 让渲染器达到想要的状态：没在跑就启动；档位或声音变了就停、改、再启动。
+    private func reconcile() async -> Bool {
+        guard !closed else {
+            await stopRenderer()
+            return false
+        }
+        let target = desiredProfile
+        let voice = desiredVoice.flatMap { $0 == store.voiceID ? nil : $0 }
+        desiredVoice = nil
+        if renderer != nil, target == profile, voice == nil { return true }
+        let wasPaused = state == .paused
+        await stopRenderer()
+        var stale = false
+        if let voice { stale = await store.writeVoice(voice) }
+        profile = target
+        guard !closed else { return false }
+        do {
+            try await launch()
+        } catch {
+            lastError = "渲染器没有启动：\(CoreErrorText.message(error))"
+            return false
+        }
+        if wasPaused { pause() }
+        if stale { await store.refreshAfterStaleChange() }
+        return true
+    }
+
+    private func launch() async throws {
         let listener = EventCoalescer { [weak self] events in self?.handle(events) }
         let config = RendererConfig(concurrency: UInt32(max(profile.lanes, 1)), voiceIdDefault: store.voiceID,
                                     lookahead: 8, modelProfile: profile.modelID.rawValue)
@@ -60,35 +131,18 @@ final class RenderController {
             try Renderer.start(project: project, engine: engine, listener: listener, config: config)
         }.value
         state = .running
+        lastError = nil
         if let chapter = store.selectedChapterID {
             focus(chapter: chapter)
             await enqueueChapter(chapter)
         }
     }
 
-    /// 停掉渲染器（在飞的句子取消并改回待合成）。
-    func shutdown() async {
+    private func stopRenderer() async {
         guard let r = renderer else { return }
         renderer = nil
         await r.shutdown()
         state = .stopped
-    }
-
-    /// 换配置：先停再起（同一项目只能有一个渲染器）。profile 为 nil 时沿用原档位（例如换了声音）。
-    func restart(profile: RenderProfile?) async throws {
-        await shutdown()
-        if let profile { self.profile = profile }
-        try await start()
-    }
-
-    /// 换旁白声音：先停渲染器，再写库（已就绪句标过时），再按新声音启动。
-    /// 顺序不能反：旧渲染器只在启动时读一次书的声音，还在跑时会把过时句按旧声音从缓存标回就绪。
-    func changeVoice(_ id: String) async throws -> Bool {
-        await shutdown()
-        let ok = await store.writeVoice(id)
-        try await start()
-        if ok { await store.refreshAfterStaleChange() }
-        return ok
     }
 
     // MARK: - 排队

@@ -25,7 +25,8 @@ final class RenderControllerTests: XCTestCase {
         let store = try await ProjectStore.open(url: try await tmp.createProject(text, structure: structure))
         let c = RenderController(store: store, engine: engine, profile: profile)
         controller = c
-        try await c.start()
+        let started = await c.start()
+        XCTAssertTrue(started, c.lastError ?? "")
         return (store, c)
     }
 
@@ -77,9 +78,8 @@ final class RenderControllerTests: XCTestCase {
         let engine = FakeEngine()
         let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
         try await waitUntil("第一轮合成完") { store.segments.allSatisfy { $0.status == .ready } }
-        let ok = await store.setVoice("qwen3:ryan")
+        let ok = await c.changeVoice("qwen3:ryan")
         XCTAssertTrue(ok)
-        try await c.restart(profile: nil)
         try await waitUntil("换声音后重新合成") { engine.requests.contains { $0.voiceId == "qwen3:ryan" } }
         try await waitUntil("再次全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
     }
