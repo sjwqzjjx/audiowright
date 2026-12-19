@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AWCore
+import Foundation
+import Observation
+
+/// 渲染队列面板的一卷：卷内排过队的章。
+struct VolumeQueueSummary: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let ready: UInt32
+    let total: UInt32
+    let chapters: [QueuedChapter]
+
+    var fraction: Double { total == 0 ? 0 : Double(ready) / Double(total) }
+}
+
+/// 一个项目的渲染器包装：启动 / 停止、排队、暂停继续、取消、换一版；
+/// 事件经 EventCoalescer 合并后交给 ProjectStore 并更新计数和队列。
+/// Renderer 的阻塞方法（enqueue_* / regenerate）一律放后台线程。
+@Observable
+@MainActor
+final class RenderController {
+    enum State: Equatable {
+        case stopped, running, paused, idle, engineUnavailable(String)
+        /// 存放位置不可用（磁盘满、外置盘断开、只读）：渲染已暂停，用户处理后点“重试”。
+        case storageUnavailable(String)
+    }
+
+    let store: ProjectStore
+    private(set) var profile: RenderProfile
+    var state: State = .stopped
+    var queued: UInt32 = 0
+    var ready: UInt32 = 0
+    var failed: UInt32 = 0
+    var queue: [QueuedChapter] = []
+    var volumeSummaries: [VolumeQueueSummary] = []
+    var lastError: String?
+
+    @ObservationIgnored private let engine: any TtsEngine
+    @ObservationIgnored private var renderer: Renderer?
+    @ObservationIgnored private var lifecycleTail: Task<Void, Never>?
+    @ObservationIgnored private var desiredProfile: RenderProfile
+    @ObservationIgnored private var desiredVoice: String?
+    @ObservationIgnored private var closed = false
+    /// 队列查询次数（测试用来确认只在抽屉打开时查、且节流）。
+    @ObservationIgnored private(set) var queueQueryCount = 0
+    /// 队列抽屉是否打开；关着时不查队列，打开时立刻查一次。
+    var queueVisible = false {
+        didSet { if queueVisible && !oldValue { scheduleQueueRefresh() } }
+    }
+    /// 队列查询最小间隔（每章两个 COUNT 子查询，全书排队后很重）。
+    @ObservationIgnored var queueRefreshInterval: Duration = .seconds(1)
+    @ObservationIgnored private var lastQueueQuery: ContinuousClock.Instant?
+    @ObservationIgnored private var queueRefreshQueued = false
+    @ObservationIgnored private var refreshingQueue = false
+
+    init(store: ProjectStore, engine: any TtsEngine, profile: RenderProfile) {
+        self.store = store
+        self.engine = engine
+        self.profile = profile
+        desiredProfile = profile
+    }
+
+    var isRunning: Bool { renderer != nil }
+    var fraction: Double { queued == 0 ? 0 : Double(ready) / Double(queued) }
+
+    // MARK: - 生命周期（串行）
+    //
+    // 启动、换配置、换声音、关闭都排进同一条任务链，一个做完再做下一个，同一项目不会同时有两个
+    // Renderer（否则 start 抛 Busy）。换配置 / 换声音只记下“想要的状态”，轮到执行时再和当前状态比较：
+    // 连点多次时排在前面、还没开始的请求直接用最新的值，后面的变成空操作。关闭之后不会再启动。
+
+    /// 启动渲染器并聚焦当前章。失败时写 lastError，返回 false。
+    @discardableResult
+    func start() async -> Bool { await serially { await self.reconcile() } }
+
+    /// 换档位或通道数（profile 与当前相同时什么也不做）。模型变了时，旧档位合成的句子按新模型重做。
+    @discardableResult
+    func apply(profile: RenderProfile) async -> Bool {
+        desiredProfile = profile
+        let running = await serially { await self.reconcile() }
+        // 设置改了（例如模型目录修好了）但档位没变：引擎不可用的渲染器要显式 resume 才会再试
+        if running, state.isUnavailable { resume() }
+        return running
+    }
+
+    /// 换旁白声音：先停渲染器，再写库（已就绪句标过时），再按新声音启动。
+    /// 顺序不能反：旧渲染器只在启动时读一次书的声音，还在跑时会把过时句按旧声音从缓存标回就绪。
+    @discardableResult
+    func changeVoice(_ id: String) async -> Bool {
+        desiredVoice = id
+        return await serially { await self.reconcile() }
+    }
+
+    /// 关闭：等前面排着的操作做完，停掉渲染器（在飞的句子取消并改回待合成）；之后不再启动。
+    func shutdown() async {
+        closed = true
+        await serially { await self.stopRenderer() }
+    }
+
+    private func serially<T: Sendable>(_ op: @escaping @MainActor () async -> T) async -> T {
+        let previous = lifecycleTail
+        let task = Task { @MainActor in
+            await previous?.value
+            return await op()
+        }
+        lifecycleTail = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// 让渲染器达到想要的状态：没在跑就启动；档位或声音变了就停、改、再启动。
+    private func reconcile() async -> Bool {
+        guard !closed else {
+            await stopRenderer()
+            return false
+        }
+        let target = desiredProfile
+        let voice = desiredVoice.flatMap { $0 == store.voiceID ? nil : $0 }
+        desiredVoice = nil
+        if renderer != nil, target == profile, voice == nil { return true }
+        let wasPaused = state == .paused
+        lastError = nil
+        await stopRenderer()
+        var stale = false
+        if let voice { stale = await store.writeVoice(voice) }
+        // 每次启动前都按当前档位核对一次：项目关着时档位变了（改了内存上限、8 GB 机器自动降档），
+        // 打开时也要把旧档位合成的句子标过时。档位一致时 UPDATE 命中 0 行，不写库。
+        stale = await markStale(unless: target) || stale
+        profile = target
+        guard !closed else { return false }
+        do {
+            try await launch()
+        } catch {
+            lastError = "渲染器没有启动：\(CoreErrorText.message(error))"
+            return false
+        }
+        if wasPaused { pause() }
+        if stale { await store.refreshAfterStaleChange() }
+        return true
+    }
+
+    /// 别的档位合成的就绪句标过时，按当前档位重做（只改通道数不影响）。返回是否真的标了句子。
+    private func markStale(unless target: RenderProfile) async -> Bool {
+        let project = store.project
+        let id = target.modelID.rawValue
+        do {
+            let changed = try await Task.detached { try project.markStaleUnlessProfile(modelProfile: id) }.value
+            return changed > 0
+        } catch {
+            lastError = "换模型后没能标记要重做的句子：\(CoreErrorText.message(error))"
+            return false
+        }
+    }
+
+    private func launch() async throws {
+        let listener = EventCoalescer { [weak self] events in self?.handle(events) }
+        let config = RendererConfig(concurrency: UInt32(max(profile.lanes, 1)), voiceIdDefault: store.voiceID,
+                                    lookahead: 8, modelProfile: profile.modelID.rawValue)
+        let project = store.project
+        let engine = engine
+        renderer = try await Task.detached {
+            try Renderer.start(project: project, engine: engine, listener: listener, config: config)
+        }.value
+        state = .running
+        // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
+        focus(chapter: store.selectedChapterID)
+    }
+
+    private func stopRenderer() async {
+        guard let r = renderer else { return }
+        renderer = nil
+        await r.shutdown()
+        state = .stopped
+    }
+
+    // MARK: - 排队
+
+    func enqueueChapter(_ id: Int64) async { await blocking { try $0.enqueueChapter(chapterId: id) } }
+    func enqueueVolume(_ id: Int64) async { await blocking { try $0.enqueueVolume(volumeId: id) } }
+    /// “生成有声书”：全书朗读的章按顺序排队。
+    func enqueueBook() async { await blocking { try $0.enqueueBook() } }
+
+    func regenerate(_ segmentID: Int64) async {
+        store.failureReasons[segmentID] = nil
+        await blocking { try $0.regenerate(segmentId: segmentID) }
+    }
+
+    /// 删掉不被任何句子引用的缓存文件，在渲染线程上做（不会和正在写的文件冲突）。
+    func gcCache() async throws -> CacheGcStats {
+        guard let r = renderer else { throw RendererError.Stopped(message: "渲染器没有在运行") }
+        return try await Task.detached { try r.gcCache() }.value
+    }
+
+    /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
+    func hintPlayback(_ segmentID: Int64) {
+        renderer?.hintPlayback(segmentId: segmentID)
+    }
+
+    /// 当前章：渲染器优先做这一章里待合成 / 过时的句子（不入队、不碰失败句）。
+    /// 同时会唤醒空闲的渲染循环，所以改字之后也用它让渲染器重新取句。
+    func focus(chapter: Int64?) { renderer?.focusChapter(chapterId: chapter) }
+
+    func pause() {
+        renderer?.pause()
+        if renderer != nil { state = .paused }
+    }
+
+    func resume() {
+        renderer?.resume()
+        if renderer != nil { state = .running }
+    }
+
+    /// 引擎不可用时界面上的“重试连接”：渲染器在跑就 resume，没启动起来就再启动一次。
+    func retryConnection() async {
+        guard !closed else { return }
+        if renderer == nil {
+            await start()
+        } else {
+            resume()
+        }
+    }
+
+    /// “重试”按钮的文字：存放位置的问题不是“连接”。
+    var retryTitle: String {
+        if case .storageUnavailable = state { return "重试" }
+        return "重试连接"
+    }
+
+    /// 需要用户点“重试连接”的状态：引擎不可用，或渲染器没启动起来。
+    var needsRetry: Bool {
+        if state.isUnavailable { return true }
+        return state == .stopped && !closed
+    }
+
+    func cancelChapter(_ id: Int64) {
+        renderer?.cancelChapter(chapterId: id)
+        scheduleQueueRefresh()
+    }
+
+    func cancelAll() {
+        renderer?.cancelAll()
+        scheduleQueueRefresh()
+    }
+
+    private func blocking(_ call: @escaping @Sendable (Renderer) throws -> some Sendable) async {
+        guard let r = renderer else {
+            lastError = closed ? "项目已经关闭" : "渲染器没有在运行，请先点“重试连接”"
+            return
+        }
+        do {
+            _ = try await Task.detached { try call(r) }.value
+            // 只把“队列已空”改回合成中；暂停、引擎不可用要等用户继续 / 重试
+            if state == .idle { state = .running }
+            lastError = nil
+        } catch {
+            lastError = CoreErrorText.message(error)
+        }
+        scheduleQueueRefresh()
+    }
+
+    // MARK: - 事件
+
+    private func handle(_ events: [CoreEvent]) {
+        store.apply(events)
+        for event in events {
+            switch event {
+            case let .progress(q, r, f):
+                queued = q
+                ready = r
+                failed = f
+            case .idle:
+                if state == .running { state = .idle }
+            case .engineUnavailable(let message):
+                state = .engineUnavailable(message)
+            case .storageUnavailable(let message):
+                state = .storageUnavailable(message)
+            case .segmentStarted:
+                if state == .idle { state = .running }
+            default:
+                break
+            }
+        }
+        scheduleQueueRefresh()
+    }
+
+    func scheduleQueueRefresh() {
+        guard queueVisible else { return }
+        queueRefreshQueued = true
+        guard !refreshingQueue else { return }
+        refreshingQueue = true
+        Task { await drainQueueRefresh() }
+    }
+
+    private func drainQueueRefresh() async {
+        let project = store.project
+        while queueRefreshQueued && queueVisible {
+            if let last = lastQueueQuery {
+                let wait = last + queueRefreshInterval - .now
+                if wait > .zero { try? await Task.sleep(for: wait) }
+            }
+            queueRefreshQueued = false
+            queueQueryCount += 1
+            lastQueueQuery = .now
+            do {
+                let fresh = try await Task.detached { try project.queue() }.value
+                if fresh != queue {
+                    queue = fresh
+                    volumeSummaries = Self.group(fresh)
+                }
+            } catch {
+                lastError = "读取渲染队列失败：\(CoreErrorText.message(error))"
+            }
+        }
+        refreshingQueue = false
+    }
+
+    /// 按卷名分组，保持队列顺序；没有卷的归“未分卷”。
+    static func group(_ queue: [QueuedChapter]) -> [VolumeQueueSummary] {
+        var order: [String] = []
+        var buckets: [String: [QueuedChapter]] = [:]
+        for item in queue {
+            let key = item.volumeTitle ?? "未分卷"
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(item)
+        }
+        return order.map { key in
+            let items = buckets[key] ?? []
+            return VolumeQueueSummary(id: key, title: key, ready: items.reduce(0) { $0 + $1.ready },
+                                      total: items.reduce(0) { $0 + $1.total }, chapters: items)
+        }
+    }
+}
+
+extension RenderController.State {
+    /// 引擎或存放位置不可用：渲染循环已暂停，要用户处理后重试。
+    var isUnavailable: Bool {
+        switch self {
+        case .engineUnavailable, .storageUnavailable: true
+        default: false
+        }
+    }
+}

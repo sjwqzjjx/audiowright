@@ -3,18 +3,55 @@
 
 //! 核心推送给界面的事件。Swift 实现监听器后注册，自己切到 MainActor 再更新界面。
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreEvent {
+    /// 过时：只由 `render_batch` 使用（M0/M1 测试），新代码用 `Renderer` 的事件。
     SegmentDone { index: u32, duration_ms: u32 },
+    /// 过时：只由 `render_batch` 使用。
     SegmentFailed { index: u32, message: String },
+    /// 过时：只由 `render_batch` 使用。
     SegmentCancelled { index: u32 },
+    /// 渲染器：一句提交给引擎。
+    SegmentStarted { segment_id: i64, chapter_id: i64 },
+    /// 渲染器：一句就绪。`cached` 表示没有调用引擎（缓存命中、停顿句、空白句）。
+    SegmentReady {
+        segment_id: i64,
+        chapter_id: i64,
+        duration_ms: u32,
+        cached: bool,
+    },
+    /// 渲染器：一句失败（设计里叫 SegmentFailed，与上面的旧变体重名，所以改名）。
+    /// `will_retry` 为 false 时句子已标为 Failed。
+    SegmentRenderFailed {
+        segment_id: i64,
+        chapter_id: i64,
+        message: String,
+        will_retry: bool,
+    },
+    /// 渲染器：一章全部就绪。
+    ChapterReady { chapter_id: i64 },
+    /// 渲染器：队列进度，至多每 250 ms 一次。
+    Progress {
+        queued_segments: u32,
+        ready_segments: u32,
+        failed_segments: u32,
+    },
+    /// 渲染器：引擎不可用（或项目读写失败），循环已暂停，调 `resume()` 继续。
+    EngineUnavailable { message: String },
+    /// 渲染器：存放位置不可用（磁盘满、外置盘断开、只读），循环已暂停，句子不计失败；
+    /// 用户处理后调 `resume()` 继续。`message` 是中文，可以直接显示。
+    StorageUnavailable { message: String },
+    /// 渲染器：没有可做的事了。
+    Idle,
 }
 
-/// 每句结束（完成、失败或取消）时恰好推送一个事件；`render_batch` 的返回值是最终状态。
+/// `render_batch`：每句结束（完成、失败或取消）时恰好推送一个事件，返回值是最终状态。
+/// `Renderer`：推送上面标“渲染器”的事件。
 ///
-/// **线程约束**：`on_event` 在驱动渲染的那个线程上同步调用，必须立即返回。
+/// **线程约束**：`on_event` 在驱动渲染的那个线程（`Renderer` 是它自己的渲染线程）上同步调用，必须立即返回。
 /// 不要在里面阻塞（例如 `DispatchQueue.main.sync`），需要更新界面时自己派发到 `MainActor`。
-/// 可以在回调里调用 `CancelToken::cancel()`。
+/// 可以在回调里调用 `CancelToken::cancel()` 和 `Renderer` 的非阻塞方法；
+/// `Renderer` 的阻塞方法（enqueue_*、regenerate、gc_cache）在回调里调用会返回 `Reentrant` 错误。
 #[uniffi::export(with_foreign)]
 pub trait CoreEventListener: Send + Sync {
     fn on_event(&self, event: CoreEvent);

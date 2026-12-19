@@ -103,6 +103,9 @@ targets:
         product: AWCore
       - package: AWInference
         product: AWInferenceProtocol
+      # 只用 MemoryBudget / ModelCatalog（纯 Swift，不含 MLX）
+      - package: AWInference
+        product: AWInference
   AudiowrightTests:
     type: bundle.unit-test
     platform: macOS

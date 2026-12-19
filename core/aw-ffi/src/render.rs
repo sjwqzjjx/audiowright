@@ -61,6 +61,13 @@ impl CancelToken {
     }
 }
 
+impl CancelToken {
+    /// 给 Rust 内部的同步代码（如建项目）直接检查用。
+    pub(crate) fn flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+}
+
 /// 一句待合成的文本及其声音、语言、seed。
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RenderItem {

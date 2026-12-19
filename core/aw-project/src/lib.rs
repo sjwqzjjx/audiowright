@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! `.awproj` 项目包：SQLite 表结构、建项目、打开、按章分页读句子、改文字和词典。
+
+mod book_voice;
+mod create;
+mod error;
+mod lexicon;
+mod model;
+mod project;
+mod read;
+mod render_query;
+mod render_state;
+mod schema;
+mod segments;
+mod write;
+
+pub use create::{NARRATOR, create_project};
+pub use error::ProjectError;
+pub use lexicon::LexiconEntry;
+pub use model::{
+    ChapterKind, CreateOptions, JobState, Progress, ProjectSummary, SegmentKind, SegmentStatus,
+    Structure,
+};
+pub use project::Project;
+pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
+pub use render_query::{
+    AUDIO_CACHE_DIR, AssemblyDigest, AssemblySegment, ChapterProgress, QueuedChapter, RenderStatus,
+    aggregate_scans, cache_file,
+};
+pub use render_state::{ReadyInfo, RenderCandidate};
+pub use schema::SCHEMA_VERSION;

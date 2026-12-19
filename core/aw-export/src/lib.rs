@@ -7,21 +7,33 @@
 
 mod chapters;
 mod mp4;
+mod writer;
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chapters::{ChapterSpan, MAX_CHAPTERS};
-use mp4::{AudioTrack, MOVIE_TIMESCALE, SAMPLES_PER_AAC_FRAME, container, u32_len};
+use mp4::{AudioTrack, MOVIE_TIMESCALE, SAMPLES_PER_AAC_FRAME, container};
+use writer::MDAT_HEADER_LEN;
+
+pub use writer::{FileKind, M4bWriter};
 
 const CHAPTER_TRACK_ID: u32 = 2;
-const MDAT_HEADER_LEN: u64 = 8;
+
+/// 一个文件里音频数据的上限（字节）：`mdat`、`stco` 用 32 位偏移，超过就写不了。
+pub const MAX_AUDIO_BYTES: u64 = u32::MAX as u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chapter {
     pub title: String,
     pub start_ms: u64,
+}
+
+/// AAC 前导与有效样本数（每声道）：写 `elst` 和 `iTunSMPB`，让播放器跳过前导、去掉尾部补齐。
+/// 前导数由编码器给出（Swift `AacEncoder.primingSamples`），有效样本数是喂给编码器的 PCM 帧数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gapless {
+    pub priming_samples: u32,
+    pub valid_samples: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,10 +55,21 @@ pub enum ExportError {
     ChaptersNotSorted,
     #[error("第一章必须从 0 毫秒开始")]
     FirstChapterNotAtZero,
-    #[error("章节太多：{count} 章，最多 255 章")]
+    #[error("章节太多：{count} 章，最多 255 章；请改用每卷一个文件")]
     TooManyChapters { count: usize },
     #[error("文件太大：超过 4 GB")]
     TooLarge,
+    #[error("M4A（每章一个文件）不能带章节")]
+    ChaptersInM4a,
+    #[error(
+        "无缝播放信息不对：前导 {priming_samples} + 有效样本 {valid_samples} \
+         须大于 0 且不超过已编码的 {encoded_samples} 个样本"
+    )]
+    InvalidGapless {
+        priming_samples: u32,
+        valid_samples: u64,
+        encoded_samples: u64,
+    },
     #[error("不支持的音频格式：{sample_rate} Hz，{channels} 声道")]
     UnsupportedFormat { sample_rate: u32, channels: u8 },
 }
@@ -76,7 +99,7 @@ pub fn aac_lc_config(sample_rate: u32, channels: u8) -> Result<[u8; 2], ExportEr
 }
 
 /// 写出 M4B。`aac_frames` 是一帧一个元素的原始 AAC（每帧 1024 个采样，不带 ADTS 头）。
-/// 先写到同目录下的临时文件，成功后再改名，避免留下写了一半的文件。
+/// 一次性版本，内部就是 [`M4bWriter`]：先写临时文件，成功后再改名，失败不留残缺文件。
 pub fn write_m4b(
     out: &Path,
     aac_frames: &[Vec<u8>],
@@ -85,39 +108,43 @@ pub fn write_m4b(
     chapters: &[Chapter],
     meta: &M4bMeta,
 ) -> Result<(), ExportError> {
-    if aac_frames.is_empty() || sample_rate == 0 {
-        return Err(ExportError::EmptyAudio);
-    }
-    let duration_ms = audio_duration_ms(aac_frames.len(), sample_rate)?;
-    let spans = chapter_spans(chapters, duration_ms)?;
-    let text_samples = chapters::text_samples(&spans);
-    let layout = Layout::new(
-        aac_frames,
-        &text_samples,
-        audio_specific_config,
-        sample_rate,
-    );
-    let head = layout.ftyp_and_moov(&spans, meta, duration_ms)?;
-
-    let tmp = partial_path(out);
-    let result = write_file(
-        &tmp,
-        &head,
-        layout.mdat_payload_len,
-        &text_samples,
-        aac_frames,
-    );
-    match result {
-        Ok(()) => std::fs::rename(&tmp, out).map_err(ExportError::from),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    let mut writer = M4bWriter::create(out, sample_rate, audio_specific_config)?;
+    writer.push_frames(aac_frames)?;
+    writer.finish(chapters, meta)
 }
 
-fn audio_duration_ms(frames: usize, sample_rate: u32) -> Result<u32, ExportError> {
-    let samples = frames as u64 * u64::from(SAMPLES_PER_AAC_FRAME);
+/// 有前导信息时的展示时长：有效样本数换算成毫秒（四舍五入）。
+/// 同时校验前导 + 有效样本不超过已编码的样本，前导能放进 elst 的有符号 32 位 media_time。
+fn gapless_duration_ms(g: Gapless, frames: u64, sample_rate: u32) -> Result<u32, ExportError> {
+    let encoded_samples = frames * u64::from(SAMPLES_PER_AAC_FRAME);
+    let fits = g.valid_samples > 0
+        && i32::try_from(g.priming_samples).is_ok()
+        && u64::from(g.priming_samples) + g.valid_samples <= encoded_samples;
+    if !fits {
+        return Err(ExportError::InvalidGapless {
+            priming_samples: g.priming_samples,
+            valid_samples: g.valid_samples,
+            encoded_samples,
+        });
+    }
+    let rate = u64::from(sample_rate);
+    let ms = (g.valid_samples * u64::from(MOVIE_TIMESCALE) + rate / 2) / rate;
+    u32::try_from(ms).map_err(|_| ExportError::TooLarge)
+}
+
+/// iTunSMPB 的值；尾部补齐 = 已编码样本 − 前导 − 有效样本（已由 `gapless_duration_ms` 校验）。
+fn gapless_smpb(g: Gapless, frames: u64) -> String {
+    let encoded = frames * u64::from(SAMPLES_PER_AAC_FRAME);
+    let padding = encoded - u64::from(g.priming_samples) - g.valid_samples;
+    mp4::itun_smpb(
+        g.priming_samples,
+        u32::try_from(padding).unwrap_or(u32::MAX),
+        g.valid_samples,
+    )
+}
+
+fn audio_duration_ms(frames: u64, sample_rate: u32) -> Result<u32, ExportError> {
+    let samples = frames * u64::from(SAMPLES_PER_AAC_FRAME);
     let ms = samples * u64::from(MOVIE_TIMESCALE) / u64::from(sample_rate);
     u32::try_from(ms).map_err(|_| ExportError::TooLarge)
 }
@@ -164,11 +191,19 @@ struct Layout {
     mdat_payload_len: u64,
     audio_specific_config: [u8; 2],
     sample_rate: u32,
+    kind: FileKind,
+    gapless: Option<Gapless>,
 }
 
 impl Layout {
-    fn new(frames: &[Vec<u8>], text: &[Vec<u8>], asc: [u8; 2], sample_rate: u32) -> Self {
-        let frame_sizes: Vec<u32> = frames.iter().map(|f| u32_len(f.len())).collect();
+    fn new(
+        frame_sizes: Vec<u32>,
+        text: &[Vec<u8>],
+        asc: [u8; 2],
+        sample_rate: u32,
+        kind: FileKind,
+        gapless: Option<Gapless>,
+    ) -> Self {
         let text_sizes = chapters::sample_sizes(text);
         let text_len: u64 = text_sizes.iter().map(|&s| u64::from(s)).sum();
         let audio_len: u64 = frame_sizes.iter().map(|&s| u64::from(s)).sum();
@@ -179,6 +214,8 @@ impl Layout {
             mdat_payload_len: text_len + audio_len,
             audio_specific_config: asc,
             sample_rate,
+            kind,
+            gapless,
         }
     }
 
@@ -189,7 +226,7 @@ impl Layout {
         meta: &M4bMeta,
         duration_ms: u32,
     ) -> Result<Vec<u8>, ExportError> {
-        let ftyp = mp4::ftyp();
+        let ftyp = mp4::ftyp(self.kind);
         let probe = self.moov(spans, meta, duration_ms, 0);
         let data_start = (ftyp.len() + probe.len()) as u64 + MDAT_HEADER_LEN;
         if data_start + self.mdat_payload_len > u64::from(u32::MAX) {
@@ -210,6 +247,7 @@ impl Layout {
             data_offset: audio_offset,
             chapter_track_id: has_chapters.then_some(CHAPTER_TRACK_ID),
             avg_bitrate: self.avg_bitrate(duration_ms),
+            priming_samples: self.gapless.map(|g| g.priming_samples),
         };
         let next_track_id = if has_chapters {
             CHAPTER_TRACK_ID + 1
@@ -217,10 +255,13 @@ impl Layout {
             2
         };
         let mut children = vec![mp4::mvhd(duration_ms, next_track_id), audio.to_trak()];
+        let frames = self.frame_sizes.len() as u64;
+        let smpb = self.gapless.map(|g| gapless_smpb(g, frames));
         let mut udta = vec![mp4::meta(
             &meta.title,
             &meta.author,
             meta.cover_jpeg.as_deref(),
+            smpb.as_deref(),
         )];
         if has_chapters {
             let sizes = &self.text_sizes;
@@ -242,30 +283,4 @@ impl Layout {
         let bps = audio_bytes * 8 * 1000 / u64::from(duration_ms.max(1));
         u32::try_from(bps).unwrap_or(u32::MAX)
     }
-}
-
-fn partial_path(out: &Path) -> PathBuf {
-    let mut name = out.file_name().unwrap_or_default().to_os_string();
-    name.push(".partial");
-    out.with_file_name(name)
-}
-
-fn write_file(
-    path: &Path,
-    head: &[u8],
-    payload_len: u64,
-    text_samples: &[Vec<u8>],
-    frames: &[Vec<u8>],
-) -> Result<(), ExportError> {
-    let mut w = BufWriter::new(File::create(path)?);
-    w.write_all(head)?;
-    let mdat_size =
-        u32::try_from(payload_len + MDAT_HEADER_LEN).map_err(|_| ExportError::TooLarge)?;
-    w.write_all(&mdat_size.to_be_bytes())?;
-    w.write_all(b"mdat")?;
-    for chunk in text_samples.iter().chain(frames) {
-        w.write_all(chunk)?;
-    }
-    w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    Ok(())
 }

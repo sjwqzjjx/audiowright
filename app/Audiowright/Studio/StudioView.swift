@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import SwiftUI
+
+/// 制作页：面包屑页头 + 章节栏 + 编辑器卡片 + 可折叠检查器，窗口底部一行灰色状态。
+struct StudioView: View {
+    @Environment(AppModel.self) private var model
+    let store: ProjectStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            StudioHeader(store: store)
+            if let renderer = model.renderer, case .storageUnavailable(let message) = renderer.state {
+                StorageBanner(text: message) { Task { await renderer.retryConnection() } }
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+                    .transition(.opacity)
+            }
+            if let message = model.studioMessage {
+                NoticeBanner(text: message) { model.dismissStudioMessage() }
+                    .padding(.horizontal, 18).padding(.bottom, 8)
+                    .transition(.opacity)
+            }
+            if store.chapters.isEmpty {
+                EmptyProjectView(message: "这个项目里还没有章节。")
+            } else {
+                HStack(spacing: 0) {
+                    ChapterSidebar(store: store).frame(width: Metrics.sidebarWidth)
+                    EditorView(store: store)
+                    if model.showInspector {
+                        InspectorView(store: store)
+                            .frame(width: Metrics.inspectorWidth)
+                            .padding(.trailing, 12)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                StudioStatusLine(store: store)
+            }
+        }
+    }
+}
+
+/// 窗口底部一行灰色状态：渲染进度、模型档位、操作提示。
+private struct StudioStatusLine: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.palette) private var p
+    let store: ProjectStore
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(dotColor).frame(width: 6, height: 6)
+            Text(RenderText.line(model.renderer, store: store))
+            Text("·")
+            Text(model.renderer?.profile.summary ?? model.settings.renderProfile.summary)
+            Spacer()
+            Text("单击选择 · 双击编辑 · ⌘↩ 展开 · ⌘R 重合成")
+        }
+        .font(.system(size: 11.5).monospacedDigit())
+        .foregroundStyle(p.text3)
+        .lineLimit(1)
+        .padding(.horizontal, 18)
+        .frame(height: 30)
+    }
+
+    private var dotColor: Color {
+        switch model.renderer?.state {
+        case .running: p.amber
+        case .engineUnavailable, .storageUnavailable: p.red
+        case .idle: p.green
+        default: p.text3
+        }
+    }
+}
+
+/// 渲染状态的中文说明（状态行、卡片下方共用）。
+enum RenderText {
+    @MainActor
+    static func line(_ renderer: RenderController?, store: ProjectStore) -> String {
+        guard let renderer else { return "渲染器没有运行" }
+        let chapter = store.selectedChapter?.displayTitle ?? ""
+        let failed = renderer.failed > 0 ? "，\(renderer.failed) 句失败可重试" : ""
+        if let text = state(renderer.state) { return text }
+        switch renderer.state {
+        case .idle: return "队列已空\(failed)"
+        default:
+            let eta = store.chapterStatus[store.selectedChapterID ?? -1].map { "，\(Format.duration(ms: $0.estRemainingMs))" } ?? ""
+            return "合成中：\(chapter) \(Format.percent(chapterFraction(store)))\(eta)\(failed)"
+        }
+    }
+
+    /// 不依赖进度的状态说明（合成中、队列已空返回 nil）。
+    static func state(_ state: RenderController.State) -> String? {
+        switch state {
+        case .stopped: "渲染器已停止"
+        case .paused: "已暂停：已合成的句子会保留，“继续渲染”接着做"
+        case .engineUnavailable(let message): CoreErrorText.engineUnavailable(message)
+        case .storageUnavailable(let message): message
+        case .running, .idle: nil
+        }
+    }
+
+    @MainActor
+    static func chapterFraction(_ store: ProjectStore) -> Double {
+        guard let id = store.selectedChapterID, let s = store.chapterStatus[id], s.total > 0 else { return 0 }
+        return Double(s.ready) / Double(s.total)
+    }
+}
+
+/// 存放位置不可用（磁盘满、外置盘断开）：红色横幅，不能关，只能处理后点“重试”。
+struct StorageBanner: View {
+    @Environment(\.palette) private var p
+    let text: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AWIcon("status-failed", size: 15).foregroundStyle(p.red)
+            Text(text).font(.system(size: 12.5)).lineLimit(2).textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button("重试", action: onRetry).buttonStyle(GhostButtonStyle(height: 28))
+                .help("腾出空间或接好外置盘后，从暂停处继续合成")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(p.elevated))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.red.opacity(0.5)))
+    }
+}

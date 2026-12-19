@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! project.sqlite 表结构（设计 §5.4，M1 子集；以后加列走迁移）。
+
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, params};
+
+use crate::ProjectError;
+
+/// 当前表结构版本。v1：M1-② 导入与项目库；v2：M1-③ 渲染列与任务表；
+/// v3：书的“建完”标记；v4：句子的内容版本号 rev（渲染结果写回时比对）和合成时的模型档位。
+pub const SCHEMA_VERSION: u32 = 4;
+
+/// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub const DB_FILE: &str = "project.sqlite";
+
+/// v1 建表语句。新建项目先建 v1 再走迁移，保证新旧项目表结构一致。
+const SCHEMA_V1: &str = "
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE book (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT,
+    language TEXT NOT NULL,
+    structure TEXT NOT NULL,
+    cover_path TEXT,
+    source_path TEXT NOT NULL,
+    normalizer_version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    settings_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE volume (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    idx INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    cover_path TEXT
+);
+CREATE TABLE chapter (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    volume_id INTEGER REFERENCES volume(id),
+    idx INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    narrate INTEGER NOT NULL,
+    source_ref TEXT,
+    char_count INTEGER NOT NULL,
+    est_duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL
+);
+CREATE TABLE character (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    name TEXT NOT NULL,
+    voice_id TEXT,
+    line_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE segment (
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL REFERENCES chapter(id),
+    idx INTEGER NOT NULL,
+    para_idx INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text_raw TEXT NOT NULL,
+    text_spoken TEXT NOT NULL,
+    spoken_override INTEGER NOT NULL DEFAULT 0,
+    lang TEXT NOT NULL,
+    character_id INTEGER REFERENCES character(id),
+    pause_ms INTEGER,
+    render_key TEXT,
+    status TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    normalizer_version INTEGER NOT NULL
+);
+CREATE TABLE lexicon (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES book(id),
+    term TEXT NOT NULL,
+    reading TEXT NOT NULL,
+    UNIQUE (book_id, term)
+);
+CREATE INDEX segment_chapter_idx ON segment (chapter_id, idx);
+CREATE INDEX chapter_book_idx ON chapter (book_id, idx);
+";
+
+/// 打开连接后的通用设置：WAL、synchronous=NORMAL、外键。
+pub fn configure(conn: &Connection) -> Result<(), ProjectError> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(())
+}
+
+/// v1 → v2：书的种子与默认声音、句子的渲染列、渲染任务表。
+const MIGRATE_V2: &str = "
+ALTER TABLE book ADD COLUMN book_seed INTEGER;
+ALTER TABLE book ADD COLUMN default_voice_id TEXT;
+ALTER TABLE segment ADD COLUMN nonce INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE segment ADD COLUMN model_id TEXT;
+ALTER TABLE segment ADD COLUMN duration_ms INTEGER;
+ALTER TABLE segment ADD COLUMN error TEXT;
+ALTER TABLE segment ADD COLUMN rendered_at INTEGER;
+CREATE TABLE render_job (
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL REFERENCES chapter(id),
+    priority INTEGER NOT NULL,
+    enqueued_at INTEGER NOT NULL,
+    state TEXT NOT NULL
+);
+CREATE INDEX segment_render_key_idx ON segment (render_key);
+CREATE INDEX render_job_state_idx ON render_job (state, priority);
+";
+
+/// v2 → v3：建项目最后一步才把 import_complete 置 1。迁移前已有的项目都是建完的，默认 1。
+const MIGRATE_V3: &str = "ALTER TABLE book ADD COLUMN import_complete INTEGER NOT NULL DEFAULT 1;";
+
+/// v3 → v4：句子内容每变一次 rev + 1，渲染器提交请求时记下 rev，写回时不同就丢弃结果；
+/// model_profile 记合成时的首选模型档位（进缓存键），换档位时据此置过时。
+const MIGRATE_V4: &str = "
+ALTER TABLE segment ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE segment ADD COLUMN model_profile TEXT;
+";
+
+pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
+    conn.execute_batch(SCHEMA_V1)?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
+    migrate(conn)
+}
+
+/// 按顺序把旧表结构迁到当前版本（一个事务）。已是当前版本时什么都不做。
+pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
+    let version: u32 = conn.query_row("SELECT version FROM schema_version", [], |r| r.get(0))?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    if version < 2 {
+        tx.execute_batch(MIGRATE_V2)?;
+        tx.execute(
+            "UPDATE book SET book_seed = ?1 WHERE book_seed IS NULL",
+            params![seed_to_sql(new_book_seed())],
+        )?;
+    }
+    if version < 3 {
+        tx.execute_batch(MIGRATE_V3)?;
+    }
+    if version < 4 {
+        tx.execute_batch(MIGRATE_V4)?;
+    }
+    tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 建书时随机生成的种子（非 0）。用标准库每进程随机的哈希密钥，不引入随机数依赖。
+pub fn new_book_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    RandomState::new().hash_one(nanos).max(1)
+}
+
+/// SQLite 只有有符号整数，种子按位存成 i64。
+pub fn seed_to_sql(seed: u64) -> i64 {
+    i64::from_ne_bytes(seed.to_ne_bytes())
+}
+
+pub fn seed_from_sql(v: i64) -> u64 {
+    u64::from_ne_bytes(v.to_ne_bytes())
+}
