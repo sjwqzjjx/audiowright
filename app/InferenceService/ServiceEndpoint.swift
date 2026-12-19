@@ -50,6 +50,33 @@ final class ServiceEndpoint: NSObject, InferenceServiceXPC, Sendable {
         }
     }
 
+    func completeJSON(_ request: Data, reply: @escaping (_ text: Data?, _ metadata: Data?, _ error: Data?) -> Void) {
+        let box = Reply(callback: reply)
+        let decoded: LlmRequest
+        do {
+            decoded = try JSONDecoder().decode(LlmRequest.self, from: request)
+        } catch {
+            fail(box, InferenceError(.invalidRequest, "请求无法解析：\(error.localizedDescription)"))
+            return
+        }
+        guard let scheduler else {
+            fail(box, InferenceError(.serviceUnavailable, Self.workerMissingMessage))
+            return
+        }
+        Task {
+            switch await scheduler.submitLlm(decoded) {
+            case .success(let output):
+                guard let metadata = Self.encode(output.metadata) else {
+                    self.fail(box, InferenceError(.generationFailed, "结果元数据编码失败"))
+                    return
+                }
+                box.callback(Data(output.text.utf8), metadata, nil)
+            case .failure(let error):
+                self.fail(box, error)
+            }
+        }
+    }
+
     func cancel(requestID: String) {
         guard let scheduler else { return }
         Task { await scheduler.cancel(id: requestID) }

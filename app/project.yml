@@ -25,6 +25,13 @@ packages:
   MLXSwift:
     url: https://github.com/ml-explore/mlx-swift.git
     from: "0.33.0"
+  # 本机 LLM（aw-llm-worker）：约束解码用的 MLXGuidedGeneration；版本与 M0 spike 验证过的一致
+  MLXSwiftLM:
+    url: https://github.com/ml-explore/mlx-swift-lm.git
+    exactVersion: "3.33.0"
+  SwiftTransformers:
+    url: https://github.com/huggingface/swift-transformers.git
+    from: "1.4.0"
 targets:
   # MLX 工作进程：嵌进 InferenceService.xpc 的 Contents/MacOS
   TtsWorker:
@@ -48,6 +55,34 @@ targets:
         product: MLXAudioCore
       - package: MLXSwift
         product: MLX
+  # 本机 LLM 工作进程：同样嵌进 InferenceService.xpc 的 Contents/MacOS，与 aw-tts-worker 共用 XPC 里的 metallib
+  LlmWorker:
+    type: tool
+    platform: macOS
+    sources: [LlmWorker]
+    settings:
+      base:
+        PRODUCT_NAME: aw-llm-worker
+    # 列出 LlmWorker/*.swift 直接 import 的全部模块
+    dependencies:
+      - package: AWInference
+        product: AWInference
+      - package: AWInference
+        product: AWInferenceProtocol
+      - package: AWInference
+        product: AWWorkerProtocol
+      - package: MLXSwift
+        product: MLX
+      - package: MLXSwiftLM
+        product: MLXLLM
+      - package: MLXSwiftLM
+        product: MLXLMCommon
+      - package: MLXSwiftLM
+        product: MLXHuggingFace
+      - package: MLXSwiftLM
+        product: MLXGuidedGeneration
+      - package: SwiftTransformers
+        product: Tokenizers
   # 调度者：不链接 MLX
   InferenceService:
     type: xpc-service
@@ -60,7 +95,7 @@ targets:
     # 工作进程是 tool，Xcode 不会替它拷 SwiftPM 资源包。MLX 按“可执行文件/../Resources/mlx-swift_Cmlx.bundle”
     # 找 default.metallib，工作进程的 Bundle.main 也是外层 .xpc，所以放进 XPC 的 Contents/Resources。
     postCompileScripts:
-      - name: 拷贝 MLX metallib 给 aw-tts-worker
+      - name: 拷贝 MLX metallib 给 aw-tts-worker 与 aw-llm-worker
         script: |
           set -euo pipefail
           dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
@@ -81,6 +116,11 @@ targets:
       - package: AWInference
         product: AWInference
       - target: TtsWorker
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+      - target: LlmWorker
         embed: true
         codeSign: true
         copy:
