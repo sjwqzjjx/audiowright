@@ -609,6 +609,21 @@ async fn too_large_is_reported_before_encoding() {
     assert!(names(out.path()).is_empty());
 }
 
+/// 跨段 I-3：文件太大要在读全书句子、检查就绪之前就报（只用各章估计时长）。
+#[tokio::test]
+async fn too_large_is_reported_before_readiness_check() {
+    let f = create();
+    // 一句都没合成：旧流程先读完全部句子报“未就绪”，用户改完再导出才知道文件太大
+    let out = tempfile::tempdir().unwrap();
+    let mut opts = options(out.path(), ExportSplit::WholeBook, false);
+    opts.bitrate_kbps = 4_000_000_000;
+    let (r, _) = simple(&f, opts).await;
+    let Err(ExportError::TooLarge { message }) = r else {
+        panic!("应先报文件太大：{r:?}");
+    };
+    assert!(message.contains("4 GB"), "{message}");
+}
+
 /// 第一次 encode 时报告“开始了”，然后等取消令牌被触发（最多 5 秒）。
 struct WaitCancelEncoder {
     inner: FakeEncoder,

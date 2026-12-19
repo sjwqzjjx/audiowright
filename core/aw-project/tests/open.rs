@@ -158,3 +158,18 @@ fn open_incomplete_import_is_corrupt() {
         other => panic!("应报 Corrupt：{:?}", other.err()),
     }
 }
+
+/// 导出用的只读连接：读得到章和句子，按主键判断章是否存在，写不进去。
+#[test]
+fn read_only_connection_reads_and_checks_chapters() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let (dest, _) = create(dir.path(), SAMPLE);
+    let rw = Project::open(&dest).expect("打开");
+    let ro = Project::open_read_only(&dest).expect("只读打开");
+    let chapters = ro.chapters().expect("章");
+    assert_eq!(chapters, rw.chapters().expect("章"));
+    let first = chapters[0].id;
+    assert!(ro.has_chapter(first).expect("查章"));
+    assert!(!ro.has_chapter(9_999).expect("查章"));
+    assert!(ro.set_default_voice_id(Some("x")).is_err(), "只读连接不该能写");
+}

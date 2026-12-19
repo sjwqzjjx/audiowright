@@ -16,7 +16,7 @@ use crate::ProjectError;
 pub const SCHEMA_VERSION: u32 = 4;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const DB_FILE: &str = "project.sqlite";
 

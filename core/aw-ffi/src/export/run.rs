@@ -45,8 +45,10 @@ fn too_large(name: &str, bytes: u64) -> ExportError {
     }
 }
 
-/// 导出要用的全部项目数据（在项目锁里一次读完）。
+/// 导出要用的全部项目数据。用自己的只读连接读，不占界面共用的项目锁（读全书句子可能要几秒）。
 struct Context {
+    /// 导出专用的只读连接（读句子、字幕文本）。
+    reader: aw_project::Project,
     project_dir: PathBuf,
     out_dir: PathBuf,
     meta_author: String,
@@ -54,8 +56,6 @@ struct Context {
     files: Vec<FilePlan>,
     inputs: HashMap<i64, ChapterInput>,
     titles: HashMap<i64, String>,
-    /// 各章按文字估计的时长（毫秒），开始编码前预估文件大小用。
-    est_ms: HashMap<i64, u64>,
     warnings: Vec<String>,
     bitrate_kbps: u32,
     srt: bool,
@@ -71,13 +71,37 @@ fn read_cover(project_dir: &Path, book: &BookInfo, warnings: &mut Vec<String>) -
             None
         }
         Err(e) => {
-            warnings.push(format!("读封面失败（{e}），没有写进文件"));
+            warnings.push(format!(
+                "读封面失败（{}），没有写进文件",
+                aw_text::sys_error::io_message(&e)
+            ));
             None
         }
     }
 }
 
+/// 开始读句子之前，按各章估计时长和码率预估每个文件的大小，超过上限就报错。
+fn check_sizes(
+    files: &[FilePlan],
+    est_ms: &HashMap<i64, u64>,
+    bitrate_kbps: u32,
+) -> Result<(), ExportError> {
+    for f in files {
+        let ms: u64 = f
+            .chapters
+            .iter()
+            .map(|c| est_ms.get(&c.chapter_id).copied().unwrap_or(0))
+            .sum();
+        let bytes = estimated_bytes(ms, bitrate_kbps);
+        if bytes > aw_export::MAX_AUDIO_BYTES {
+            return Err(too_large(&f.base_name, bytes));
+        }
+    }
+    Ok(())
+}
+
 impl Context {
+    /// 一次读章列表（带每章句数），先按估计时长预判 4 GB，再逐章读句子（每章一条按索引的查询）。
     fn load(project: &Project, opts: &ExportOptions) -> Result<Self, ExportError> {
         let out_dir = PathBuf::from(&opts.out_dir);
         if !out_dir.is_dir() {
@@ -85,59 +109,47 @@ impl Context {
                 message: format!("输出目录不存在：{}", opts.out_dir),
             });
         }
-        let p = project.lock()?;
-        let book = p.book()?;
-        let chapters = p.chapters()?;
+        let reader = project.open_reader()?;
+        let book = reader.book()?;
+        let chapters = reader.chapters()?;
         let files = plan_files(
             &book,
-            &p.volumes()?,
+            &reader.volumes()?,
             &chapters,
             opts.split,
             opts.volume_ids.as_deref(),
         )?;
+        let bitrate_kbps = if opts.bitrate_kbps == 0 {
+            DEFAULT_BITRATE_KBPS
+        } else {
+            opts.bitrate_kbps
+        };
+        let est_ms: HashMap<i64, u64> =
+            chapters.iter().map(|c| (c.id, c.est_duration_ms)).collect();
+        check_sizes(&files, &est_ms, bitrate_kbps)?;
         let mut inputs = HashMap::new();
         for c in files.iter().flat_map(|f| &f.chapters) {
-            inputs.insert(c.chapter_id, load_chapter(&p, c.chapter_id)?);
+            inputs.insert(c.chapter_id, load_chapter(&reader, c.chapter_id)?);
         }
-        let project_dir = p.path().to_path_buf();
+        let project_dir = reader.path().to_path_buf();
         let mut warnings = Vec::new();
         let cover = read_cover(&project_dir, &book, &mut warnings);
         Ok(Self {
+            reader,
             project_dir,
             out_dir,
             meta_author: book.author.unwrap_or_default(),
             cover,
             files,
             inputs,
-            est_ms: chapters.iter().map(|c| (c.id, c.est_duration_ms)).collect(),
             titles: chapters
                 .into_iter()
                 .map(|c| (c.id, c.display_title))
                 .collect(),
             warnings,
-            bitrate_kbps: if opts.bitrate_kbps == 0 {
-                DEFAULT_BITRATE_KBPS
-            } else {
-                opts.bitrate_kbps
-            },
+            bitrate_kbps,
             srt: opts.srt,
         })
-    }
-
-    /// 开始写任何文件之前，按各章估计时长和码率预估每个文件的大小，超过上限就报错。
-    fn check_sizes(&self) -> Result<(), ExportError> {
-        for f in &self.files {
-            let ms: u64 = f
-                .chapters
-                .iter()
-                .map(|c| self.est_ms.get(&c.chapter_id).copied().unwrap_or(0))
-                .sum();
-            let bytes = estimated_bytes(ms, self.bitrate_kbps);
-            if bytes > aw_export::MAX_AUDIO_BYTES {
-                return Err(too_large(&f.base_name, bytes));
-            }
-        }
-        Ok(())
     }
 
     fn chapter_total(&self) -> u32 {
@@ -220,7 +232,6 @@ struct Encoding {
 
 struct Job<'a> {
     ctx: &'a Context,
-    project: &'a Project,
     encoder: &'a dyn AacFrameEncoder,
     cancel: &'a CancelToken,
 }
@@ -287,8 +298,8 @@ impl Job<'_> {
         offset_ms: u64,
     ) -> Result<Vec<Cue>, ExportError> {
         let texts: HashMap<i64, (SegmentKind, String)> = self
-            .project
-            .lock()?
+            .ctx
+            .reader
             .segments(chapter_id, 0, u32::MAX)?
             .into_iter()
             .map(|s| (s.id, (s.kind, s.text_raw)))
@@ -464,10 +475,8 @@ pub(crate) fn export(
     }
     let ctx = Context::load(project, opts)?;
     ctx.check_ready()?;
-    ctx.check_sizes()?;
     let job = Job {
         ctx: &ctx,
-        project,
         encoder,
         cancel,
     };
@@ -486,4 +495,56 @@ pub(crate) fn export(
         done.push(file);
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::export::ExportSplit;
+
+    const BOOK: &str = "测试书\n第一章 开始\n\u{3000}\u{3000}天气很好。他说：“走吧。”\n\
+        第二章 继续\n\u{3000}\u{3000}第二章正文。又一句。\n";
+
+    fn fixture(dir: &Path) -> Arc<Project> {
+        let src = dir.join("书.txt");
+        std::fs::write(&src, BOOK).unwrap();
+        let book = aw_import::open_source(&src).unwrap();
+        let path = dir.join("书.awproj");
+        let opts = aw_project::CreateOptions {
+            structure: aw_project::Structure::Flat,
+            language: None,
+        };
+        aw_project::create_project(&book, &path, &opts, &mut |_| {}, &AtomicBool::new(false))
+            .unwrap();
+        Project::open(path.to_string_lossy().into_owned()).unwrap()
+    }
+
+    /// 跨段 I-3：导出读句子期间不占界面共用的项目锁（用自己的只读连接）。
+    #[test]
+    fn loading_does_not_hold_the_shared_project_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = fixture(dir.path());
+        let opts = ExportOptions {
+            split: ExportSplit::WholeBook,
+            volume_ids: None,
+            out_dir: dir.path().to_string_lossy().into_owned(),
+            bitrate_kbps: 64,
+            srt: false,
+        };
+        // 模拟界面正在用这条连接（翻页、查状态）
+        let guard = project.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = Arc::clone(&project);
+        std::thread::spawn(move || {
+            let _ = tx.send(Context::load(&p, &opts).map(|c| c.inputs.len()));
+        });
+        let loaded = rx.recv_timeout(Duration::from_secs(5));
+        drop(guard);
+        let n = loaded.expect("导出加载在等界面共用的项目锁").unwrap();
+        assert_eq!(n, 2);
+    }
 }

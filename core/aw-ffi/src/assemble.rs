@@ -53,7 +53,7 @@ pub(crate) fn load_chapter(
     project: &aw_project::Project,
     chapter_id: i64,
 ) -> Result<ChapterInput, AudioError> {
-    if !project.chapters()?.iter().any(|c| c.id == chapter_id) {
+    if !project.has_chapter(chapter_id)? {
         return Err(AudioError::Invalid {
             message: format!("章不存在：{chapter_id}"),
         });

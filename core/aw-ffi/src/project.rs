@@ -200,6 +200,8 @@ fn chapter(c: aw_project::ChapterInfo) -> ChapterInfo {
 #[derive(uniffi::Object)]
 pub struct Project {
     inner: Mutex<aw_project::Project>,
+    /// 项目包路径（不变），取它不用拿锁。
+    dir: PathBuf,
 }
 
 impl Project {
@@ -211,7 +213,12 @@ impl Project {
 
     /// 项目包路径（渲染器用它打开自己的写连接）。
     pub(crate) fn path(&self) -> Result<PathBuf, ProjectError> {
-        Ok(self.lock()?.path().to_path_buf())
+        Ok(self.dir.clone())
+    }
+
+    /// 另开一条只读连接，给导出这类长时间读取用，不占界面共用的这把锁。
+    pub(crate) fn open_reader(&self) -> Result<aw_project::Project, ProjectError> {
+        Ok(aw_project::Project::open_read_only(&self.dir)?)
     }
 }
 
@@ -221,8 +228,10 @@ impl Project {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, ProjectError> {
         let inner = aw_project::Project::open(&PathBuf::from(path))?;
+        let dir = inner.path().to_path_buf();
         Ok(Arc::new(Self {
             inner: Mutex::new(inner),
+            dir,
         }))
     }
 

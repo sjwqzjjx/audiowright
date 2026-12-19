@@ -66,6 +66,43 @@ impl Project {
         Ok(project)
     }
 
+    /// 只读打开一个已经由 `open` 打开过（迁移、建完）的项目：导出等长时间的读取用它，
+    /// 不占界面共用的连接。不迁移、不重算朗读文本；表结构版本不是当前版本时报错。
+    pub fn open_read_only(path: &Path) -> Result<Self, ProjectError> {
+        let db = path.join(DB_FILE);
+        if let Err(e) = std::fs::metadata(&db) {
+            return Err(match e.kind() {
+                std::io::ErrorKind::NotFound => ProjectError::NotFound,
+                _ => e.into(),
+            });
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(&db, flags)?;
+        conn.busy_timeout(crate::schema::BUSY_TIMEOUT)?;
+        let version: u32 =
+            conn.query_row("SELECT version FROM schema_version", [], |r| r.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(ProjectError::Invalid(
+                "项目需要先在声剧坊里打开一次再导出".into(),
+            ));
+        }
+        let book_id: i64 =
+            conn.query_row("SELECT id FROM book ORDER BY id LIMIT 1", [], |r| r.get(0))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            conn,
+            book_id,
+        })
+    }
+
+    /// 这一章是否属于本书（一次主键查询，不扫句子）。
+    pub fn has_chapter(&self, chapter_id: i64) -> Result<bool, ProjectError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT 1 FROM chapter WHERE id = ?1 AND book_id = ?2")?;
+        Ok(stmt.exists(params![chapter_id, self.book_id])?)
+    }
+
     /// 上次崩溃或退出时正在合成的句子回到待合成。只能由拿到渲染锁的渲染器调用：
     /// 打开项目时不做，否则界面另开一个连接会把正在运行的渲染器的句子复位。
     pub fn reset_rendering(&self) -> Result<u32, ProjectError> {
