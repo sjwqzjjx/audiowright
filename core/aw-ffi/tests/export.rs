@@ -608,3 +608,88 @@ async fn too_large_is_reported_before_encoding() {
     assert_eq!(*enc.begins.lock().unwrap(), 0, "不应开始编码");
     assert!(names(out.path()).is_empty());
 }
+
+/// 第一次 encode 时报告“开始了”，然后等取消令牌被触发（最多 5 秒）。
+struct WaitCancelEncoder {
+    inner: FakeEncoder,
+    started: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    cancel: Arc<CancelToken>,
+}
+
+impl AacFrameEncoder for WaitCancelEncoder {
+    fn begin(&self, r: u32, c: u32, k: u32) -> Result<AacEncoderSetup, EncoderError> {
+        self.inner.begin(r, c, k)
+    }
+
+    fn encode(&self, pcm_f32le: Vec<u8>) -> Result<Vec<Vec<u8>>, EncoderError> {
+        if let Some(tx) = self.started.lock().unwrap().take() {
+            tx.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !self.cancel.is_cancelled() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        self.inner.encode(pcm_f32le)
+    }
+
+    fn finish(&self) -> Result<Vec<Vec<u8>>, EncoderError> {
+        self.inner.finish()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_export_future_cancels_export() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::new();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let enc = Arc::new(WaitCancelEncoder {
+        inner: FakeEncoder::default(),
+        started: Mutex::new(Some(tx)),
+        cancel: cancel.clone(),
+    });
+    let fut = export_book(
+        f.project.clone(),
+        options(out.path(), ExportSplit::WholeBook, true),
+        enc,
+        Arc::new(Progress::default()),
+        cancel.clone(),
+    );
+    let started = tokio::task::spawn_blocking(move || rx.recv().unwrap());
+    // 导出开始编码后丢掉它的 future（相当于调用方的任务被取消）
+    tokio::select! {
+        r = fut => panic!("不应先完成：{r:?}"),
+        _ = started => {}
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !(cancel.is_cancelled() && names(out.path()).is_empty()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "丢掉 future 后导出没有停：cancelled={} files={:?}",
+            cancel.is_cancelled(),
+            names(out.path())
+        );
+        tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(10)))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn already_cancelled_token_stops_before_anything() {
+    let f = create();
+    let out = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    // 句子都没就绪：先看到取消，而不是 NotReady
+    let r = run(
+        &f,
+        options(out.path(), ExportSplit::WholeBook, false),
+        Arc::new(FakeEncoder::default()),
+        Arc::new(Progress::default()),
+        cancel,
+    )
+    .await;
+    assert!(matches!(r, Err(ExportError::Cancelled { .. })), "{r:?}");
+}

@@ -459,6 +459,9 @@ pub(crate) fn export(
     listener: &dyn ExportListener,
     cancel: &CancelToken,
 ) -> Result<Vec<ExportedFile>, ExportError> {
+    if cancel.is_cancelled() {
+        return Err(ExportError::cancelled());
+    }
     let ctx = Context::load(project, opts)?;
     ctx.check_ready()?;
     ctx.check_sizes()?;

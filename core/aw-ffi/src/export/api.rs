@@ -253,12 +253,33 @@ pub struct ExportedFile {
     pub warnings: Vec<String>,
 }
 
+/// future 被丢弃（调用方的任务被取消）时触发取消令牌；正常完成后解除。
+struct CancelOnDrop(Option<Arc<CancelToken>>);
+
+impl CancelOnDrop {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(c) = &self.0 {
+            c.cancel();
+        }
+    }
+}
+
 /// 导出整本 / 每卷 / 每章。在后台线程上跑，不阻塞调用方；取消用 `cancel`（在块之间生效，
-/// 删除正在写的文件，已写完的文件保留并已逐个通过 `ExportListener::on_file_finished` 告知）。只导出朗读的章；有句子没就绪时一个文件都不写，
-/// 报 `NotReady`。
+/// 删除正在写的文件，已写完的文件保留并已逐个通过 `ExportListener::on_file_finished` 告知）。
+/// 只导出朗读的章；有句子没就绪时一个文件都不写，报 `NotReady`。
 ///
 /// 每个输出文件开始写之前先用空的占位文件原子地占住文件名，同时进行的另一个导出或同名新文件
 /// 会让本次改用“ (2)”等序号，不会互相覆盖；失败或取消时删掉占位。
+///
+/// 取消：UniFFI 不会把 Swift 的 Task 取消传到 Rust，Swift 请用 AWCore 的
+/// `exportBookCancellable`（它在 `withTaskCancellationHandler` 里调 `cancel.cancel()`），
+/// 或自己这样包一层。Rust 调用方丢弃这个 future 时也会自动触发 `cancel`。
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn export_book(
     project: Arc<Project>,
@@ -267,6 +288,7 @@ pub async fn export_book(
     listener: Arc<dyn ExportListener>,
     cancel: Arc<CancelToken>,
 ) -> Result<Vec<ExportedFile>, ExportError> {
+    let guard = CancelOnDrop(Some(cancel.clone()));
     let task = tokio::task::spawn_blocking(move || {
         super::run::export(
             &project,
@@ -276,7 +298,9 @@ pub async fn export_book(
             &cancel,
         )
     });
-    task.await.map_err(|e| ExportError::Invalid {
+    let result = task.await.map_err(|e| ExportError::Invalid {
         message: format!("内部错误：{e}"),
-    })?
+    });
+    guard.disarm();
+    result?
 }

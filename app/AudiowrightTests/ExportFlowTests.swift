@@ -72,6 +72,35 @@ final class ExportFlowTests: XCTestCase {
         XCTAssertEqual(AacFrameEncoderAdapter.floats(bytes.dropFirst()), values)
     }
 
+    /// Task 取消要传到 Rust：用 exportBookCancellable 时，任务一取消导出就停（不必真渲染）。
+    func testTaskCancellationCancelsExport() async throws {
+        let txt = dir.appendingPathComponent("小书.txt")
+        try "小书\n第一章 开始\n\u{3000}\u{3000}一句。\n".write(to: txt, atomically: true, encoding: .utf8)
+        let session = try ImportSession.open(path: txt.path)
+        let dest = dir.appendingPathComponent("小书.awproj").path
+        _ = try await session.createProject(dest: dest, options: ProjectCreateOptions(structure: .flat, language: nil),
+                                            listener: Silent(), cancel: CancelToken())
+        let project = try Project.open(path: dest)
+        let out = dir.appendingPathComponent("cancel", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let token = CancelToken()
+        let options = ExportOptions(split: .wholeBook, volumeIds: nil, outDir: out.path, bitrateKbps: 64, srt: false)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await exportBookCancellable(project: project, options: options,
+                                                   encoder: AacFrameEncoderAdapter(), listener: ProgressLog(),
+                                                   cancel: token)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("任务取消后导出应停下")
+        } catch ExportError.Cancelled {
+            // 预期：取消先于“句子未就绪”的检查
+        }
+        XCTAssertTrue(token.isCancelled())
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+    }
+
     // MARK: - 端到端
 
     private static var samplePath: String {
