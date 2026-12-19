@@ -16,8 +16,10 @@ extension RenderController {
         switch event {
         case let .cloudVoiceBlocked(segments, message):
             cloudBlock = CloudBlock(segments: segments, message: message)
+            pauseForAlert()
         case let .cloudSpendLimitReached(_, _, message):
             spendLimitMessage = message
+            pauseForAlert()
         case let .renderStalled(sinceMs):
             stalledSinceMs = sinceMs
         case .segmentReady, .segmentRenderFailed:
@@ -27,7 +29,15 @@ extension RenderController {
         }
     }
 
+    /// 渲染器已经自己暂停了：状态跟着显示“已暂停”。
+    private func pauseForAlert() {
+        guard state == .running || state == .idle else { return }
+        state = .paused
+        pausedForAlert = true
+    }
+
     func clearAlerts() {
+        pausedForAlert = false
         cloudBlock = nil
         spendLimitMessage = nil
         stalledSinceMs = nil

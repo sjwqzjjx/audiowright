@@ -59,6 +59,8 @@ final class RenderController {
     @ObservationIgnored private var forceRestart = false
     /// 选角运行时暂停渲染；选角结束后只在这里记着的暂停才自动继续。
     @ObservationIgnored var pausedForCasting = false
+    /// 渲染器自己因云端被拦 / 花费到上限暂停：重启后不保持暂停（用户已处理）。
+    @ObservationIgnored var pausedForAlert = false
     @ObservationIgnored private var closed = false
     /// 队列查询次数（测试用来确认只在抽屉打开时查、且节流）。
     @ObservationIgnored private(set) var queueQueryCount = 0
@@ -157,7 +159,7 @@ final class RenderController {
         let force = forceRestart
         forceRestart = false
         if renderer != nil, target == profile, voice == nil, cloudTarget == cloud, !force { return true }
-        let wasPaused = state == .paused
+        let wasPaused = state == .paused && !pausedForAlert
         lastError = nil
         await stopRenderer()
         var stale = false
@@ -260,6 +262,7 @@ final class RenderController {
 
     func resume() {
         pausedForCasting = false
+        pausedForAlert = false
         renderer?.resume()
         if renderer != nil { state = .running }
     }

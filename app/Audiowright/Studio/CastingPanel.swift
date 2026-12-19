@@ -104,6 +104,7 @@ private struct JobCard: View {
                 }
             }
             .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(p.field))
         }
     }

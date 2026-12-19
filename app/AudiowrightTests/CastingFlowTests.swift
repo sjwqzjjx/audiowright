@@ -205,8 +205,10 @@ final class CastingFlowTests: XCTestCase {
         let renderer = try XCTUnwrap(m.renderer)
         try await waitUntil("云端被拦") { renderer.cloudBlock != nil }
         XCTAssertGreaterThan(renderer.cloudBlock?.segments ?? 0, 0)
+        XCTAssertEqual(renderer.state, .paused, "被拦后显示已暂停")
         await m.replaceCloudVoices()
         XCTAssertNil(renderer.cloudBlock)
+        XCTAssertNotEqual(renderer.state, .paused, "换成本机声音后接着合成")
         let left = try await Task.detached { [project = store.project] in try project.cloudVoicesInUse() }.value
         XCTAssertTrue(left.isEmpty)
         XCTAssertEqual(store.segment(line.id)?.voiceOverride.map { $0.hasPrefix("volc:") }, false)
