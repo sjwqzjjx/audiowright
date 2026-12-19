@@ -333,3 +333,21 @@ fn review_lists_characters_and_counts() {
     );
     assert_eq!(r.unknown_lines, 1);
 }
+
+#[test]
+fn lock_is_released_before_terminal_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 1, 4);
+    let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["林舟", "苏晴"])));
+    let (listener, rx) = events();
+    let runner =
+        CastingRunner::start(&path, CastingScope::Book, llm, "fake", listener, SMALL).unwrap();
+    assert!(matches!(
+        wait_terminal(&rx).last(),
+        Some(CastingEvent::ReadyForReview { .. })
+    ));
+    // runner 还活着、线程可能还没退出：收到事件时锁必须已经放掉
+    let project = Project::open(&path).unwrap();
+    aw_casting::discard_casting(&project).expect("收到待审核事件就能放弃");
+    drop(runner);
+}

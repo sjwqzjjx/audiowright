@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! Rust 核心对外的 UniFFI 导出层：推理回调、渲染器、批量渲染（过时）、导入会话和项目。
+//! Rust 核心对外的 UniFFI 导出层：推理回调、渲染器、批量渲染（过时）、导入会话、项目、
+//! 选角任务与 LLM 引擎。
 
 mod assemble;
 mod audio_errors;
 mod cache;
+mod casting;
+mod casting_types;
+mod characters;
 mod engine;
 mod errors;
 mod events;
 mod export;
 mod import;
+mod llm;
 mod project;
 mod project_voice;
 mod render;
@@ -23,6 +28,15 @@ mod stream_source;
 pub use assemble::{ChapterTimeline, SkippedSegment, StreamOptions, TimelineEntry};
 pub use audio_errors::AudioError;
 pub use cache::CacheUsage;
+pub use casting::{
+    ApplyCastingResult, CastingDecision, CastingError, CastingEvent, CastingJobInfo,
+    CastingJobState, CastingListener, CastingReview, CastingRunner, CastingScope, MergeSuggestion,
+    RecentLine, ReviewCharacter, VoiceAssignOptions,
+};
+pub use casting_types::{
+    AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
+    voice_catalog,
+};
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};
@@ -34,6 +48,9 @@ pub use export::{
 pub use import::{
     ChapterKind, ImportNodeKind, ImportPreview, ImportProgressListener, ImportSession, PreviewNode,
     SourceFormat,
+};
+pub use llm::{
+    LlmEngine, LlmError, LlmJsonRequest, OpenAiCompatConfig, SecretStore, openai_compatible_engine,
 };
 pub use project::{
     ChapterInfo, LexiconEntry, Project, ProjectCreateOptions, ProjectStructure, ProjectSummary,

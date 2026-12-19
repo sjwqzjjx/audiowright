@@ -4,7 +4,7 @@
 //! 选角任务线程：读章 → 分批 → 逐批两步调用 → 存草稿、推进游标、推进度；
 //! 批失败 / 暂停 → Paused（游标停在这一批）；取消 → 清空；全部完成 → PendingReview。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aw_cloud::LlmEngine;
 use aw_project::{CastingState, DraftCharacter, DraftLine, Project, ProjectError};
@@ -30,7 +30,8 @@ struct ChapterPlan {
 
 pub(crate) struct Worker {
     project: Project,
-    _lock: CastingLock,
+    /// 发终态事件（暂停、待审核、取消）前先放锁：监听器收到事件就能立刻应用 / 放弃 / 续跑。
+    lock: Mutex<Option<CastingLock>>,
     scope: CastingScope,
     engine: Arc<dyn LlmEngine>,
     listener: Arc<dyn CastingListener>,
@@ -54,11 +55,17 @@ impl Worker {
     ) -> Self {
         Self {
             project,
-            _lock: lock,
+            lock: Mutex::new(Some(lock)),
             scope,
             engine,
             listener,
             config,
+        }
+    }
+
+    fn release_lock(&self) {
+        if let Ok(mut l) = self.lock.lock() {
+            l.take();
         }
     }
 
@@ -71,6 +78,7 @@ impl Worker {
         let _ = self
             .project
             .update_casting_job(CastingState::Paused, None, Some(reason));
+        self.release_lock();
         self.listener.on_event(CastingEvent::Paused {
             reason: reason.to_string(),
         });
@@ -130,6 +138,7 @@ impl Worker {
         }
         self.project
             .update_casting_job(CastingState::PendingReview, None, None)?;
+        self.release_lock();
         let new = roster
             .entries()
             .iter()
@@ -179,6 +188,7 @@ impl Worker {
         match cmd {
             Some(Command::Cancel) => {
                 self.project.discard_casting()?;
+                self.release_lock();
                 self.listener.on_event(CastingEvent::Cancelled);
             }
             Some(Command::Pause) => self.pause_with("已暂停"),

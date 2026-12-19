@@ -43,4 +43,7 @@ pub use voices::{
 
 mod apply;
 
-pub use apply::{ReviewDecision, apply_review, same_rule_pattern_segments, segment_rule_candidate};
+pub use apply::{
+    ReviewDecision, apply_review, discard_casting, same_rule_pattern_segments,
+    segment_rule_candidate,
+};

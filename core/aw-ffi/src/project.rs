@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use aw_text::Lang;
 
+use crate::casting_types::Emotion;
 use crate::errors::ProjectError;
 use crate::import::ChapterKind;
 
@@ -112,7 +113,7 @@ pub struct ChapterInfo {
     pub segment_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SegmentInfo {
     pub id: i64,
     pub chapter_id: i64,
@@ -126,6 +127,15 @@ pub struct SegmentInfo {
     pub lang: String,
     pub pause_ms: Option<u32>,
     pub status: SegmentStatus,
+    /// 说话人（角色 id）；未分配为 nil。
+    pub character_id: Option<i64>,
+    pub emotion: Option<Emotion>,
+    /// 情绪强度 0–1。
+    pub intensity: Option<f32>,
+    /// 选角置信度 0–1。
+    pub confidence: f32,
+    /// 手动改过说话人：选角和批量改跳过它。
+    pub speaker_locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -174,6 +184,11 @@ fn segment(s: aw_project::SegmentInfo) -> SegmentInfo {
             S::Failed => SegmentStatus::Failed,
             S::Stale => SegmentStatus::Stale,
         },
+        character_id: s.character_id,
+        emotion: s.emotion.map(Into::into),
+        intensity: s.intensity,
+        confidence: s.confidence,
+        speaker_locked: s.speaker_locked,
     }
 }
 

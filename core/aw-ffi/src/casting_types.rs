@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+//! 选角相关的枚举与记录（情绪、性别、年龄段、角色、声音目录）。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Emotion {
+    Neutral,
+    Happy,
+    Sad,
+    Angry,
+    Fearful,
+    Surprised,
+    Disgusted,
+    Tender,
+    Serious,
+    Excited,
+}
+
+macro_rules! mirror {
+    ($ffi:ident, $core:path, [$($v:ident),+]) => {
+        impl From<$core> for $ffi {
+            fn from(v: $core) -> Self {
+                use $core as C;
+                match v { $(C::$v => Self::$v),+ }
+            }
+        }
+        impl From<$ffi> for $core {
+            fn from(v: $ffi) -> Self {
+                use $core as C;
+                match v { $($ffi::$v => C::$v),+ }
+            }
+        }
+    };
+}
+
+mirror!(
+    Emotion,
+    aw_project::Emotion,
+    [
+        Neutral, Happy, Sad, Angry, Fearful, Surprised, Disgusted, Tender, Serious, Excited
+    ]
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Gender {
+    Male,
+    Female,
+    Unknown,
+}
+
+mirror!(Gender, aw_project::Gender, [Male, Female, Unknown]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AgeGroup {
+    Child,
+    Young,
+    Adult,
+    Elder,
+    Unknown,
+}
+
+mirror!(
+    AgeGroup,
+    aw_project::AgeGroup,
+    [Child, Young, Adult, Elder, Unknown]
+);
+
+/// 情绪的中文名（界面显示）。
+#[uniffi::export]
+pub fn emotion_label_zh(emotion: Emotion) -> String {
+    aw_project::Emotion::from(emotion).label_zh().to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CharacterInfo {
+    pub id: i64,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub gender: Gender,
+    pub age: AgeGroup,
+    pub description: String,
+    pub is_narrator: bool,
+    pub voice_id: Option<String>,
+    pub line_count: u32,
+}
+
+impl From<aw_project::CharacterInfo> for CharacterInfo {
+    fn from(c: aw_project::CharacterInfo) -> Self {
+        Self {
+            id: c.id,
+            name: c.name,
+            aliases: c.aliases,
+            gender: c.gender.into(),
+            age: c.age.into(),
+            description: c.description,
+            is_narrator: c.is_narrator,
+            voice_id: c.voice_id,
+            line_count: c.line_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VoiceEngineKind {
+    Local,
+    Volc,
+}
+
+/// 可选的声音。`languages` 第一个是母语。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VoiceInfo {
+    pub id: String,
+    pub engine: VoiceEngineKind,
+    pub display_name: String,
+    pub gender: Gender,
+    pub age: AgeGroup,
+    pub languages: Vec<String>,
+    pub style: String,
+}
+
+/// 自动分配声音用的目录（M2-A：Qwen3-TTS 内置音色；火山音色在段 C 加入）。
+#[uniffi::export]
+pub fn voice_catalog() -> Vec<VoiceInfo> {
+    aw_casting::builtin_voices()
+        .iter()
+        .map(|v| VoiceInfo {
+            id: v.id.to_string(),
+            engine: match v.engine {
+                aw_casting::VoiceEngineKind::Local => VoiceEngineKind::Local,
+                aw_casting::VoiceEngineKind::Volc => VoiceEngineKind::Volc,
+            },
+            display_name: v.display_name.to_string(),
+            gender: v.gender.into(),
+            age: v.age.into(),
+            languages: v.languages.iter().map(|s| s.to_string()).collect(),
+            style: v.style.to_string(),
+        })
+        .collect()
+}

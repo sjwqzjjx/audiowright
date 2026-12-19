@@ -167,3 +167,9 @@ pub fn same_rule_pattern_segments(
         .flat_map(|(ids, _)| ids)
         .collect())
 }
+
+/// 放弃选角（清空任务与草稿）。有任务正在运行时返回 `Busy`（先取消或暂停它）。
+pub fn discard_casting(project: &Project) -> Result<(), CastingError> {
+    let _lock = acquire(project.path())?;
+    Ok(project.discard_casting()?)
+}

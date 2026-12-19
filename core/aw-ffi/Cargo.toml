@@ -11,6 +11,8 @@ name = "aw_ffi"
 
 [dependencies]
 uniffi = { workspace = true, features = ["tokio"] }
+aw-casting = { path = "../aw-casting" }
+aw-cloud = { path = "../aw-cloud" }
 aw-dsp = { path = "../aw-dsp" }
 aw-export = { path = "../aw-export" }
 aw-import = { path = "../aw-import" }
