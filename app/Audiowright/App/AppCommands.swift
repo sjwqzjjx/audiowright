@@ -43,6 +43,21 @@ struct AppCommands: Commands {
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(model.project?.selectedSegmentID == nil)
         }
+        CommandMenu("播放") {
+            Button(model.player?.state == .playing ? "暂停（空格）" : "播放（空格）") { Task { await model.togglePlayback() } }
+                .disabled(model.player == nil || model.project == nil)
+            Button("上一句") { Task { await model.stepPlayback(-1) } }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .disabled(model.player == nil)
+            Button("下一句") { Task { await model.stepPlayback(1) } }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .disabled(model.player == nil)
+            Divider()
+            Picker("倍速", selection: Binding(get: { model.player?.rate ?? 1 }, set: { model.player?.setRate($0) })) {
+                ForEach(ChapterPlayer.rates, id: \.self) { Text(PlayerBar.label($0)).tag($0) }
+            }
+            .disabled(model.player == nil)
+        }
         CommandGroup(after: .toolbar) {
             Button(model.settings.isDark ? "切换到浅色" : "切换到深色") { model.settings.isDark.toggle() }
                 .keyboardShortcut("l", modifiers: [.command, .shift])

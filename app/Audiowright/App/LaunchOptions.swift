@@ -8,6 +8,7 @@ enum SmokePage: String, CaseIterable {
     case shelf, shelfList = "shelf-list", empty
     case import1, import2, import3, importProgress = "import-progress"
     case studio, studioFlat = "studio-flat", drawer, queue, settings
+    case play, buffering
 }
 
 /// 启动参数：--ui-smoke=<页面>、--settings-tab=<分类>、--theme=<配色>、--light。

@@ -133,4 +133,19 @@ final class ProjectStoreTests: XCTestCase {
         let core = try await Task.detached { try project.bookRenderStatus() }.value
         XCTAssertEqual(store.bookStatus, core)
     }
+
+    /// 播放高亮跑到还没读入的分页时，先补读到那一句。
+    func testEnsureLoadedPagesUntilSegment() async throws {
+        let store = try await open(TestBooks.big(chapters: 1, sentences: 450))
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        XCTAssertEqual(store.segments.count, 200)
+        let project = store.project
+        let far = try await Task.detached { try project.segments(chapterId: chapter, offset: 420, limit: 1) }.value[0]
+        let found = await store.ensureLoaded(far.id)
+        XCTAssertTrue(found)
+        XCTAssertNotNil(store.segment(far.id))
+        XCTAssertGreaterThan(store.segments.count, 400)
+        let missing = await store.ensureLoaded(-5)
+        XCTAssertFalse(missing, "不在本章的句子：读完为止，返回 false")
+    }
 }

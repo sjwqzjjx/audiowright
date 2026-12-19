@@ -181,6 +181,11 @@ final class RenderController {
         await blocking { try $0.regenerate(segmentId: segmentID) }
     }
 
+    /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
+    func hintPlayback(_ segmentID: Int64) {
+        renderer?.hintPlayback(segmentId: segmentID)
+    }
+
     /// 当前章：渲染器优先做这一章里待合成 / 过时的句子（不入队、不碰失败句）。
     /// 同时会唤醒空闲的渲染循环，所以改字之后也用它让渲染器重新取句。
     func focus(chapter: Int64?) { renderer?.focusChapter(chapterId: chapter) }

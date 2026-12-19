@@ -26,7 +26,7 @@ enum SmokeFixture {
             model.beginImport()
         case .import2, .import3, .importProgress:
             await openImport(page, model)
-        case .studio, .studioFlat, .drawer, .queue, .settings:
+        case .studio, .studioFlat, .drawer, .queue, .settings, .play, .buffering:
             await openStudio(page, model, launch: launch)
         }
     }
@@ -89,8 +89,23 @@ enum SmokeFixture {
             model.showQueue = true
         case .settings:
             model.openSettings(launch.settingsTab.flatMap(SettingsTab.init(rawValue:)) ?? .general)
+        case .play:
+            // 等前 8 句合成好，从第 3 句开始播（假引擎出静音）
+            await waitReady(store, count: 8)
+            store.selectedSegmentID = store.segments.dropFirst(2).first?.id
+            await model.togglePlayback()
+        case .buffering:
+            // 暂停渲染后从章首播：第一句还没合成，播放条显示“等待合成”
+            model.renderer?.pause()
+            await model.togglePlayback()
         default:
             break
+        }
+    }
+
+    private static func waitReady(_ store: ProjectStore, count: Int) async {
+        for _ in 0..<300 where store.segments.prefix(count).contains(where: { $0.status != .ready }) {
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 

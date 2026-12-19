@@ -109,6 +109,19 @@ final class ProjectStore {
         isLoadingPage = false
     }
 
+    /// 确保本章已读入某句（播放高亮跑到后面的分页时用）：没读到就继续往下读，直到读到或读完。
+    func ensureLoaded(_ id: Int64) async -> Bool {
+        let chapter = selectedChapterID
+        while segmentIndex[id] == nil, hasMore, selectedChapterID == chapter {
+            if isLoadingPage {
+                try? await Task.sleep(for: .milliseconds(20))
+            } else {
+                await loadNextPage()
+            }
+        }
+        return segmentIndex[id] != nil
+    }
+
     /// 重新读已加载的这些句子（换声音后状态变了）。
     func reloadLoadedSegments() async {
         guard let chapter = selectedChapterID else { return }

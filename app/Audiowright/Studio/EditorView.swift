@@ -4,9 +4,10 @@
 import AWCore
 import SwiftUI
 
-/// 中间编辑器：工具条（本章搜索 + 统计），一张大圆角卡片装句子列表，卡片底部是播放条（占位），
-/// 卡片下方是渲染状态、暂停 / 继续、生成有声书、导出（占位）。
+/// 中间编辑器：工具条（本章搜索 + 统计），一张大圆角卡片装句子列表，卡片底部是播放条，
+/// 卡片下方是渲染状态、暂停 / 继续、生成有声书、导出。播放时列表跟着当前句自动滚动（设置里可关）。
 struct EditorView: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let store: ProjectStore
     @State private var search = ""
@@ -25,7 +26,7 @@ struct EditorView: View {
                 Hairline()
                 list
                 Hairline()
-                PlaybackPlaceholder()
+                PlayerBar(store: store)
             }
             .background(RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous).fill(p.card))
             .clipShape(RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous))
@@ -73,6 +74,17 @@ struct EditorView: View {
                 search = ""
                 if let first = store.segments.first { proxy.scrollTo(first.id, anchor: .top) }
             }
+            .onChange(of: model.player?.currentSegmentID) { _, id in follow(id, proxy: proxy) }
+        }
+    }
+
+    /// 跟读：当前句不在已读入的分页里就先补读，再滚到列表中间。
+    private func follow(_ id: Int64?, proxy: ScrollViewProxy) {
+        guard model.settings.autoScroll, let id, let player = model.player,
+              player.chapterID == store.selectedChapterID else { return }
+        Task {
+            guard await store.ensureLoaded(id) else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
         }
     }
 
@@ -132,26 +144,5 @@ private struct RenderActions: View {
                 .help("导出 M4B 下一步接入")
         }
         .padding(.bottom, 2)
-    }
-}
-
-/// 播放条占位：外观照正式版，全部禁用，提示下一步接入。
-struct PlaybackPlaceholder: View {
-    @Environment(\.palette) private var p
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "backward.end.fill").font(.system(size: 11))
-            Image(systemName: "play.fill").font(.system(size: 13))
-                .frame(width: 30, height: 30).background(Circle().fill(p.hover))
-            Image(systemName: "forward.end.fill").font(.system(size: 11))
-            Text("0:00").font(.system(size: 12).monospacedDigit())
-            Capsule().fill(p.line).frame(height: 3)
-            Text("播放下一步接入").font(.system(size: 11.5)).foregroundStyle(p.text3)
-            Text("1.0×").font(.system(size: 11.5).monospacedDigit())
-        }
-        .foregroundStyle(p.text3)
-        .padding(.horizontal, 14).frame(height: 50)
-        .help("播放下一步接入")
     }
 }

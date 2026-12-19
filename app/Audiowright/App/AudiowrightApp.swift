@@ -71,8 +71,15 @@ enum AppBootstrap {
                         configBox: ServiceConfigBox(settings.serviceConfig), makeEngine: { SmokeEngine() })
     }
 
+    private static let spaceKey = SpaceKeyMonitor()
+
     static func start(_ model: AppModel, launch: LaunchOptions, delegate: AppDelegate) async {
         delegate.model = model
+        spaceKey.install { [weak model] in
+            guard let model, model.acceptsSpaceForPlayback else { return false }
+            Task { await model.togglePlayback() }
+            return true
+        }
         if let page = launch.smoke {
             await SmokeFixture.apply(page, to: model, launch: launch)
         } else {

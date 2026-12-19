@@ -36,6 +36,9 @@ final class AppModel {
 
     var project: ProjectStore?
     var renderer: RenderController?
+    /// 当前项目的章节播放器（打开项目时建，关闭时放掉）。
+    var player: ChapterPlayer?
+    @ObservationIgnored let nowPlaying = NowPlayingBridge()
     var importStore: ImportStore?
     var currentRecentID: UUID?
     var isOpening = false
@@ -69,11 +72,12 @@ final class AppModel {
     }
 
     /// 制作页顶部横幅：项目操作（改字、分页、换声音…）和渲染器（入队、换一版、启动…）的错误。
-    var studioMessage: String? { project?.banner ?? renderer?.lastError }
+    var studioMessage: String? { project?.banner ?? renderer?.lastError ?? player?.error }
 
     func dismissStudioMessage() {
         project?.banner = nil
         renderer?.lastError = nil
+        player?.error = nil
     }
 
     var palette: Palette { settings.palette }

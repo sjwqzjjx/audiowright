@@ -35,6 +35,11 @@ struct SentenceRow: View {
     private var isSelected: Bool { store.selectedSegmentID == segment.id }
     private var isEditing: Bool { store.editingSegmentID == segment.id }
     private var isExpanded: Bool { store.expandedSegmentID == segment.id }
+    /// 正在朗读这一句（跟读高亮）。
+    private var isPlaying: Bool {
+        guard let player = model.player, player.isActive, player.chapterID == segment.chapterId else { return false }
+        return player.currentSegmentID == segment.id
+    }
     private var editable: Bool { segment.kind != .pause }
     private var tint: Color { segment.kind.roleIndex.map { p.role($0) } ?? p.text3 }
 
@@ -58,6 +63,7 @@ struct SentenceRow: View {
         .onTapGesture { store.selectedSegmentID = segment.id }
         .onHover { hovering = $0 }
         .contextMenu {
+            Button("从这里播放") { Task { await model.play(from: segment.id) } }.disabled(model.player == nil)
             Button("编辑句子") { store.editingSegmentID = segment.id }.disabled(!editable)
             Button("重新合成") { regenerate() }.disabled(model.renderer == nil)
             Button(isExpanded ? "收起" : "展开朗读设置") { toggleDrawer() }.disabled(!editable)
@@ -103,6 +109,16 @@ struct SentenceRow: View {
                     .background(Capsule().fill(p.red.opacity(0.12)))
                     .disabled(model.renderer == nil)
             }
+            Button { Task { await model.play(from: segment.id) } } label: {
+                Image(systemName: isPlaying ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(isPlaying ? p.accent : p.text2)
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(p.hover))
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering || isPlaying ? 1 : 0)
+            .disabled(model.player == nil)
+            .help("从这里播放")
             SegmentStatusIcon(status: segment.status)
             Button(action: toggleDrawer) {
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
@@ -120,8 +136,10 @@ struct SentenceRow: View {
 
     private var background: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.rowRadius + 1, style: .continuous)
-        let fill: Color = segment.status == .failed ? p.red.opacity(0.06) : ((isSelected || hovering) ? p.hover : .clear)
-        return shape.fill(fill).overlay(shape.strokeBorder(isSelected ? p.line : .clear, lineWidth: 1))
+        let fill: Color = isPlaying ? p.accent.opacity(0.14)
+            : segment.status == .failed ? p.red.opacity(0.06) : ((isSelected || hovering) ? p.hover : .clear)
+        let stroke: Color = isPlaying ? p.accent.opacity(0.45) : (isSelected ? p.line : .clear)
+        return shape.fill(fill).overlay(shape.strokeBorder(stroke, lineWidth: 1))
     }
 
     private func regenerate() {

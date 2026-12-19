@@ -28,6 +28,7 @@ extension AppModel {
             go(.studio)
             banner = nil
             await startRenderer(for: store)
+            makePlayer(for: store)
         } catch {
             banner = CoreErrorText.message(error)
         }
@@ -46,6 +47,9 @@ extension AppModel {
         if let store = project, let id = currentRecentID {
             recents.update(id: id, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
+        player?.shutdown()
+        player = nil
+        nowPlaying.detach()
         await renderer?.shutdown()
         renderer = nil
         project = nil
@@ -55,8 +59,10 @@ extension AppModel {
 
     /// 切到某章：读第一页，告诉渲染器当前章（只聚焦，不入队）。
     /// 只有用户明确“渲染本章 / 整卷 / 生成有声书”才排进队列；切章不会自动重试失败句。
-    func selectChapter(_ id: Int64) async {
+    /// 用户切到别的章时停止播放；播放器章末自动换章时（fromPlayer）不停。
+    func selectChapter(_ id: Int64, fromPlayer: Bool = false) async {
         guard let store = project else { return }
+        if !fromPlayer, let player, player.isActive, player.chapterID != id { player.stop() }
         await store.selectChapter(id)
         guard project === store else { return }
         renderer?.focus(chapter: id)
