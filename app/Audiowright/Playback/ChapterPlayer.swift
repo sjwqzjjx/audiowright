@@ -62,7 +62,7 @@ final class ChapterPlayer {
     @ObservationIgnored private var lastHint: Int64?
     @ObservationIgnored private var lastTimelineRefresh: ContinuousClock.Instant?
     @ObservationIgnored private var timelineTask: Task<Void, Never>?
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ticker: PlayerTicker?
     @ObservationIgnored private let ticking: Bool
 
     private struct Scheduled {
@@ -181,8 +181,8 @@ final class ChapterPlayer {
         state = .stopped
         currentSegmentID = nil
         positionMs = 0
-        timer?.invalidate()
-        timer = nil
+        ticker?.stop()
+        ticker = nil
         onTick?()
     }
 
@@ -388,9 +388,9 @@ final class ChapterPlayer {
     }
 
     private func startTimer() {
-        guard ticking, timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
+        guard ticking, ticker == nil else { return }
+        let t = PlayerTicker(interval: 1.0 / 30) { [weak self] in self?.tick() }
+        t.start()
+        ticker = t
     }
 }
