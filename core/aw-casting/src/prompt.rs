@@ -245,10 +245,16 @@ mod tests {
         let zh = "只判断说话人与人物属性，不改写、不续写、不总结原文";
         let en = "Only identify speakers and character attributes; never rewrite, continue or summarize the text";
         for system in [ZH.roster_system, ZH.lines_system] {
-            assert!(system.contains(zh), "中文提示词缺少禁止改写的要求：{system}");
+            assert!(
+                system.contains(zh),
+                "中文提示词缺少禁止改写的要求：{system}"
+            );
         }
         for system in [EN.roster_system, EN.lines_system] {
-            assert!(system.contains(en), "英文提示词缺少禁止改写的要求：{system}");
+            assert!(
+                system.contains(en),
+                "英文提示词缺少禁止改写的要求：{system}"
+            );
         }
     }
 }

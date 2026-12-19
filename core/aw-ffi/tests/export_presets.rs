@@ -94,10 +94,9 @@ async fn export(
 
 fn hash(samples: &[f32]) -> u64 {
     samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
-        v.to_bits()
-            .to_le_bytes()
-            .iter()
-            .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+        v.to_bits().to_le_bytes().iter().fold(h, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
     })
 }
 
@@ -110,5 +109,8 @@ async fn standard_preset_export_pcm_is_unchanged_from_m1() {
     let (r, enc) = export(&f, out.path(), ExportSplit::WholeBook).await;
     r.expect("导出");
     let pcm = enc.files.lock().unwrap()[0].clone();
-    assert_eq!((pcm.len(), hash(&pcm)), (557_760, 4_368_939_203_660_359_564));
+    assert_eq!(
+        (pcm.len(), hash(&pcm)),
+        (557_760, 4_368_939_203_660_359_564)
+    );
 }

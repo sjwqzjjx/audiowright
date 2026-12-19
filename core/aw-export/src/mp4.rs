@@ -4,7 +4,7 @@
 //! ISO BMFF / QuickTime box 的写入工具，以及音频轨、电影头、元数据相关的 box。
 //! 结构参照 ffmpeg `-f ipod` 的输出。
 
-use crate::FileKind;
+use crate::{CoverFormat, FileKind, M4bMeta, cover_format};
 
 /// 电影和章节轨统一用毫秒作为时间单位。
 pub(crate) const MOVIE_TIMESCALE: u32 = 1000;
@@ -280,25 +280,57 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// desc（短简介）的上限，超过的部分只放 ldes。
+const SHORT_DESCRIPTION_BYTES: usize = 255;
+
+/// 截到不超过 `max` 字节的字符边界。
+fn truncate_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// iTunes 风格的元数据（`udta/meta/ilst`）。`itun_smpb` 是 iTunSMPB 的值（无缝播放信息）。
-pub(crate) fn meta(
-    title: &str,
-    author: &str,
-    cover_jpeg: Option<&[u8]>,
-    itun_smpb: Option<&str>,
-) -> Vec<u8> {
+/// 只有 M1 字段时输出与 M1 逐字节相同（新加的项都在空时不写）。
+pub(crate) fn meta(m: &M4bMeta, itun_smpb: Option<&str>) -> Vec<u8> {
     const UTF8: u32 = 1;
     const JPEG: u32 = 13;
+    const PNG: u32 = 14;
     const INTEGER: u32 = 21;
     const STIK_AUDIOBOOK: u8 = 2;
     let mut items = vec![
-        item(b"\xA9nam", UTF8, title.as_bytes()),
-        item(b"\xA9alb", UTF8, title.as_bytes()),
-        item(b"\xA9ART", UTF8, author.as_bytes()),
-        item(b"stik", INTEGER, &[STIK_AUDIOBOOK]),
+        item(b"\xA9nam", UTF8, m.title.as_bytes()),
+        item(b"\xA9alb", UTF8, m.title.as_bytes()),
+        item(b"\xA9ART", UTF8, m.author.as_bytes()),
     ];
-    if let Some(jpeg) = cover_jpeg {
-        items.push(item(b"covr", JPEG, jpeg));
+    let optional: [(&[u8; 4], &str); 5] = [
+        (b"\xA9wrt", &m.narrator),
+        (b"\xA9day", &m.year),
+        (b"\xA9gen", &m.genre),
+        (
+            b"desc",
+            truncate_bytes(&m.description, SHORT_DESCRIPTION_BYTES),
+        ),
+        (b"ldes", &m.description),
+    ];
+    items.extend(
+        optional
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| item(k, UTF8, v.as_bytes())),
+    );
+    items.push(item(b"stik", INTEGER, &[STIK_AUDIOBOOK]));
+    if let Some(cover) = m.cover.as_deref() {
+        match cover_format(cover) {
+            Some(CoverFormat::Jpeg) => items.push(item(b"covr", JPEG, cover)),
+            Some(CoverFormat::Png) => items.push(item(b"covr", PNG, cover)),
+            None => {}
+        }
     }
     if let Some(smpb) = itun_smpb {
         items.push(freeform("com.apple.iTunes", "iTunSMPB", smpb));

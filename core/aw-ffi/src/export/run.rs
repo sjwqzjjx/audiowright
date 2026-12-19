@@ -439,7 +439,8 @@ fn finish_file(
     let meta = M4bMeta {
         title: plan.meta_title.clone(),
         author: job.ctx.meta_author.clone(),
-        cover_jpeg: job.ctx.cover.clone(),
+        cover: job.ctx.cover.clone(),
+        ..M4bMeta::default()
     };
     enc.writer.finish(&marks, &meta)?;
     if let (Some(temp), Some(dest)) = (&srt_temp, &srt_path)

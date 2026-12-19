@@ -6,6 +6,7 @@
 //! 文件布局：`ftyp` → `moov`（放在前面，播放器打开快）→ `mdat`（先是章节标题样本，再是音频帧）。
 
 mod chapters;
+mod cue;
 mod mp4;
 mod writer;
 
@@ -15,6 +16,7 @@ use chapters::{ChapterSpan, MAX_CHAPTERS};
 use mp4::{AudioTrack, MOVIE_TIMESCALE, SAMPLES_PER_AAC_FRAME, container};
 use writer::MDAT_HEADER_LEN;
 
+pub use cue::format_cue;
 pub use writer::{FileKind, M4bWriter};
 
 const CHAPTER_TRACK_ID: u32 = 2;
@@ -36,11 +38,44 @@ pub struct Gapless {
     pub valid_samples: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 写进 `udta/meta/ilst` 的元数据。空字符串的可选项不写（书名、作者总是写，与 M1 一致）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct M4bMeta {
+    /// ©nam 与 ©alb。
     pub title: String,
+    /// ©ART。
     pub author: String,
-    pub cover_jpeg: Option<Vec<u8>>,
+    /// 朗读者，写 ©wrt（Apple 图书把它显示为朗读者 / 作曲者）。
+    pub narrator: String,
+    /// ©day。
+    pub year: String,
+    /// ©gen。
+    pub genre: String,
+    /// 简介：desc 写前 255 字节以内（按字符边界截断），ldes 写全文。
+    pub description: String,
+    /// 封面（JPEG 或 PNG，按文件头判断；其他格式不写）。
+    pub cover: Option<Vec<u8>>,
+}
+
+/// 封面图片格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverFormat {
+    Jpeg,
+    Png,
+}
+
+const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
+
+/// 按文件头判断封面格式；不是 JPEG / PNG 时为 None。
+pub fn cover_format(bytes: &[u8]) -> Option<CoverFormat> {
+    if bytes.starts_with(JPEG_MAGIC) {
+        Some(CoverFormat::Jpeg)
+    } else if bytes.starts_with(PNG_MAGIC) {
+        Some(CoverFormat::Png)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -257,12 +292,7 @@ impl Layout {
         let mut children = vec![mp4::mvhd(duration_ms, next_track_id), audio.to_trak()];
         let frames = self.frame_sizes.len() as u64;
         let smpb = self.gapless.map(|g| gapless_smpb(g, frames));
-        let mut udta = vec![mp4::meta(
-            &meta.title,
-            &meta.author,
-            meta.cover_jpeg.as_deref(),
-            smpb.as_deref(),
-        )];
+        let mut udta = vec![mp4::meta(meta, smpb.as_deref())];
         if has_chapters {
             let sizes = &self.text_sizes;
             children.push(chapters::text_trak(
