@@ -25,7 +25,7 @@ pub use model::{
 pub use project::Project;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
 pub use render_query::{
-    AUDIO_CACHE_DIR, AssemblySegment, ChapterProgress, QueuedChapter, RenderStatus,
+    AUDIO_CACHE_DIR, AssemblyDigest, AssemblySegment, ChapterProgress, QueuedChapter, RenderStatus,
     aggregate_scans, cache_file,
 };
 pub use render_state::{ReadyInfo, RenderCandidate};

@@ -324,3 +324,30 @@ fn assembly_segments_reports_paths_and_blank() {
     assert_eq!(segs[0].para_idx, info.para_idx);
     assert_eq!(segs[0].pause_ms, info.pause_ms);
 }
+
+#[test]
+fn assembly_segments_until_reads_incrementally_with_digest() {
+    let f = fixture();
+    let chapter = f.chapters[1].id;
+    let full = f.p.assembly_segments(chapter).unwrap();
+    assert!(full.len() >= 3);
+    // 从第 1 句读到第一句非 Pending 以外……这里让 stop 在第 2 句停
+    let stop_id = full[2].id;
+    let (digest, got) =
+        f.p.assembly_segments_until(chapter, full[1].idx, &mut |s| s.id == stop_id)
+            .unwrap();
+    assert_eq!(got, full[1..=2].to_vec());
+    assert_eq!(digest, aw_project::AssemblyDigest::default().with(&full[0]));
+    // 读到章末
+    let (d0, all) =
+        f.p.assembly_segments_until(chapter, 0, &mut |_| false)
+            .unwrap();
+    assert_eq!(d0, aw_project::AssemblyDigest::default());
+    assert_eq!(all, full);
+    // 前面的句子换一版：摘要变了
+    f.p.bump_nonce(full[0].id).unwrap();
+    let (changed, _) =
+        f.p.assembly_segments_until(chapter, full[1].idx, &mut |_| true)
+            .unwrap();
+    assert_ne!(changed, digest);
+}

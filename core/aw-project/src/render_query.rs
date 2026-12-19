@@ -36,7 +36,34 @@ pub struct AssemblySegment {
     pub blank: bool,
     /// 就绪且缓存文件存在时的绝对路径。
     pub audio_path: Option<PathBuf>,
+    /// 内容版本号（内容、换一版、档位变化时 + 1）。
+    pub rev: i64,
 }
+
+/// 一章前若干句的摘要：句数、rev 之和、就绪句数。两次读之间这些句子有任何内容变化、
+/// 换一版、增删，摘要都会变；可以逐句累加（[`AssemblyDigest::with`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AssemblyDigest {
+    pub count: u64,
+    pub rev_sum: i64,
+    pub ready: u64,
+}
+
+impl AssemblyDigest {
+    /// 加上一句后的摘要。
+    pub fn with(self, s: &AssemblySegment) -> Self {
+        Self {
+            count: self.count + 1,
+            rev_sum: self.rev_sum + s.rev,
+            ready: self.ready + u64::from(s.status == SegmentStatus::Ready),
+        }
+    }
+}
+
+const ASSEMBLY_COLUMNS: &str =
+    "id, idx, kind, para_idx, pause_ms, status, text_spoken, render_key, rev";
+/// 增量读时每批读多少句。
+const ASSEMBLY_CHUNK: u32 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RenderStatus {
@@ -215,24 +242,80 @@ impl Project {
 
     /// 一章全部句子的拼接输入，按 idx 排序。
     pub fn assembly_segments(&self, chapter_id: i64) -> Result<Vec<AssemblySegment>, ProjectError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, idx, kind, para_idx, pause_ms, status, text_spoken, render_key \
-             FROM segment WHERE chapter_id = ?1 ORDER BY idx",
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ASSEMBLY_COLUMNS} FROM segment WHERE chapter_id = ?1 ORDER BY idx"
+        ))?;
+        let rows = stmt.query_map([chapter_id], |r| self.assembly_row(r))?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// 增量读一章：在同一个读事务里返回 idx < `from_idx` 的句子摘要，以及从 `from_idx` 起按顺序
+    /// 读到的句子，读到 `stop` 返回 true 的那一句（含）或章末为止。只读需要的部分，
+    /// 开销与新读的句数成正比（摘要是一条聚合 SQL）。
+    pub fn assembly_segments_until(
+        &self,
+        chapter_id: i64,
+        from_idx: u32,
+        stop: &mut dyn FnMut(&AssemblySegment) -> bool,
+    ) -> Result<(AssemblyDigest, Vec<AssemblySegment>), ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let digest = tx.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(rev), 0), COALESCE(SUM(status = 'Ready'), 0) \
+             FROM segment WHERE chapter_id = ?1 AND idx < ?2",
+            params![chapter_id, from_idx],
+            |r| {
+                Ok(AssemblyDigest {
+                    count: r.get::<_, i64>(0)?.max(0) as u64,
+                    rev_sum: r.get(1)?,
+                    ready: r.get::<_, i64>(2)?.max(0) as u64,
+                })
+            },
         )?;
-        let rows = stmt.query_map([chapter_id], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, u32>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, u32>(3)?,
-                r.get::<_, Option<u32>>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, Option<String>>(7)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (id, idx, kind, para_idx, pause_ms, status, spoken, key) = row?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ASSEMBLY_COLUMNS} FROM segment WHERE chapter_id = ?1 AND idx >= ?2 \
+             ORDER BY idx LIMIT ?3"
+        ))?;
+        let mut out = Vec::new();
+        let mut next = from_idx;
+        'chunks: loop {
+            let chunk = stmt
+                .query_map(params![chapter_id, next, ASSEMBLY_CHUNK], |r| {
+                    self.assembly_row(r)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let full = chunk.len() == ASSEMBLY_CHUNK as usize;
+            for row in chunk {
+                let seg = row?;
+                next = seg.idx + 1;
+                let done = stop(&seg);
+                out.push(seg);
+                if done {
+                    break 'chunks;
+                }
+            }
+            if !full {
+                break;
+            }
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok((digest, out))
+    }
+
+    fn assembly_row(
+        &self,
+        r: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<Result<AssemblySegment, ProjectError>> {
+        let id: i64 = r.get(0)?;
+        let idx: u32 = r.get(1)?;
+        let kind: String = r.get(2)?;
+        let para_idx: u32 = r.get(3)?;
+        let pause_ms: Option<u32> = r.get(4)?;
+        let status: String = r.get(5)?;
+        let spoken: String = r.get(6)?;
+        let key: Option<String> = r.get(7)?;
+        let rev: i64 = r.get(8)?;
+        Ok((|| {
             let status = SegmentStatus::parse(&status)?;
             let audio_path = match key {
                 Some(k) if status == SegmentStatus::Ready => {
@@ -249,9 +332,9 @@ impl Project {
                 status,
                 blank: spoken.trim().is_empty(),
                 audio_path,
+                rev,
             })
-        })
-        .collect()
+        })())
     }
 
     /// 就绪且缓存文件存在时返回音频文件的绝对路径（播放和拼接用）。

@@ -7,13 +7,14 @@
 //! （前缀末尾是停顿句时含这些停顿），不输出前缀计划的章尾停顿。计划和整章响度按章缓存在
 //! 进程内的 LRU（16 章）里，句子的缓存路径、类型、段落、停顿有任何变化就失效。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aw_dsp::{
-    ChapterPlan, DspError, PauseRules, Segment, SegmentKind as DspKind, WavSource,
-    measure_chapter_cancellable, plan_chapter,
+    ChapterPlan, DspError, PauseRules, Segment, SegmentAnalysis, SegmentKind as DspKind, WavSource,
+    analyze_segment, measure_chapter_cancellable, plan_chapter_with,
 };
 use aw_project::{AssemblySegment, SegmentKind, SegmentStatus};
 
@@ -22,6 +23,8 @@ use crate::project::Project;
 
 /// LRU 里最多缓存的章数。
 const PLAN_CACHE_CHAPTERS: usize = 16;
+/// 句级分析缓存最多条数（每条约 100 字节，20 万条约 20 MB），满了按先进先出淘汰。
+const ANALYSIS_CACHE_ENTRIES: usize = 200_000;
 
 /// 从项目读出的一章：已去掉就绪的空白句。
 pub(crate) struct ChapterInput {
@@ -31,8 +34,18 @@ pub(crate) struct ChapterInput {
     pub first_unready: Option<usize>,
 }
 
-fn needs_audio(s: &AssemblySegment) -> bool {
+pub(crate) fn needs_audio(s: &AssemblySegment) -> bool {
     s.kind != SegmentKind::Pause
+}
+
+/// 就绪的空白句不进拼接（渲染器不给它写缓存）。
+pub(crate) fn kept(s: &AssemblySegment) -> bool {
+    !(needs_audio(s) && s.blank && s.status == SegmentStatus::Ready)
+}
+
+/// 留下的句子里没有可用音频的有声句（未渲染、失败、缓存文件丢失）。
+pub(crate) fn unready(s: &AssemblySegment) -> bool {
+    needs_audio(s) && s.audio_path.is_none()
 }
 
 /// 读一章的拼接输入。
@@ -48,11 +61,9 @@ pub(crate) fn load_chapter(
     let segments: Vec<AssemblySegment> = project
         .assembly_segments(chapter_id)?
         .into_iter()
-        .filter(|s| !(needs_audio(s) && s.blank && s.status == SegmentStatus::Ready))
+        .filter(kept)
         .collect();
-    let first_unready = segments
-        .iter()
-        .position(|s| needs_audio(s) && s.audio_path.is_none());
+    let first_unready = segments.iter().position(unready);
     Ok(ChapterInput {
         chapter_id,
         segments,
@@ -195,6 +206,68 @@ fn remember(project: &Path, chapter_id: i64, signature: Vec<Signature>, planned:
     lru.truncate(PLAN_CACHE_CHAPTERS);
 }
 
+/// 句级分析缓存的键：缓存文件路径的哈希和章采样率。
+type AnalysisKey = (u64, u32);
+
+#[derive(Default)]
+struct AnalysisCache {
+    entries: HashMap<AnalysisKey, SegmentAnalysis>,
+    order: VecDeque<AnalysisKey>,
+}
+
+fn analysis_cache() -> &'static Mutex<AnalysisCache> {
+    static CACHE: OnceLock<Mutex<AnalysisCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(AnalysisCache::default()))
+}
+
+fn analysis_key(src: &WavSource, rate: u32) -> AnalysisKey {
+    let mut h = DefaultHasher::new();
+    src.path.hash(&mut h);
+    (h.finish(), rate)
+}
+
+/// 分析一句，命中缓存就不读文件。
+pub(crate) fn cached_analysis(
+    seg: &Segment<WavSource>,
+    src: &WavSource,
+    rate: u32,
+) -> Result<SegmentAnalysis, DspError> {
+    let key = analysis_key(src, rate);
+    if let Some(hit) = analysis_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.entries.get(&key).cloned())
+    {
+        return Ok(hit);
+    }
+    let analysis = analyze_segment(seg.id, src, rate)?;
+    if let Ok(mut c) = analysis_cache().lock()
+        && c.entries.insert(key, analysis.clone()).is_none()
+    {
+        c.order.push_back(key);
+        while c.order.len() > ANALYSIS_CACHE_ENTRIES {
+            if let Some(old) = c.order.pop_front() {
+                c.entries.remove(&old);
+            }
+        }
+    }
+    Ok(analysis)
+}
+
+/// 句子分析函数（可以带缓存）。
+pub(crate) type Analyzer<'a> = aw_dsp::Analyzer<'a, WavSource>;
+
+/// 给一串已就绪的句子（整章或前缀）做计划。
+pub(crate) fn plan_segments(
+    used: &[AssemblySegment],
+    complete: bool,
+    analyzer: &mut Analyzer<'_>,
+) -> Result<Planned, AudioError> {
+    let segments: Vec<Segment<WavSource>> = used.iter().map(dsp_segment).collect();
+    let plan = plan_chapter_with(&segments, &PauseRules::default(), analyzer)?;
+    Ok(Planned::new(plan, segments, complete))
+}
+
 /// 一章（或其就绪前缀）的计划，优先用缓存。
 pub(crate) fn planned_chapter(
     project: &Path,
@@ -206,9 +279,11 @@ pub(crate) fn planned_chapter(
     if let Some(hit) = cached(project, input.chapter_id, &sig) {
         return Ok(hit);
     }
-    let segments: Vec<Segment<WavSource>> = used.iter().map(dsp_segment).collect();
-    let plan = plan_chapter(&segments, &PauseRules::default())?;
-    let planned = Arc::new(Planned::new(plan, segments, input.first_unready.is_none()));
+    let planned = Arc::new(plan_segments(
+        used,
+        input.first_unready.is_none(),
+        &mut cached_analysis,
+    )?);
     remember(project, input.chapter_id, sig, planned.clone());
     Ok(planned)
 }

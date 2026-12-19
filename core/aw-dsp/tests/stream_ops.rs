@@ -144,3 +144,36 @@ fn measure_cancellable_stops() {
         measure_chapter(&plan, &segs).unwrap().to_bits()
     );
 }
+
+#[test]
+fn plan_with_analyzer_equals_plan() {
+    let segs = chapter();
+    let plan = plan_chapter(&segs, &PauseRules::default()).unwrap();
+    let mut calls = 0;
+    let with = aw_dsp::plan_chapter_with(&segs, &PauseRules::default(), &mut |s, src, rate| {
+        calls += 1;
+        aw_dsp::analyze_segment(s.id, src, rate)
+    })
+    .unwrap();
+    assert_eq!(plan, with);
+    assert_eq!(calls, 4, "只分析有声句");
+}
+
+#[test]
+fn chapter_meter_in_pieces_equals_full_measure() {
+    let segs = chapter();
+    let plan = plan_chapter(&segs, &PauseRules::default()).unwrap();
+    let full = measure_chapter(&plan, &segs).unwrap();
+    let mut m = aw_dsp::ChapterMeter::new(SR).unwrap();
+    let third = plan.total_samples / 3;
+    m.feed_to(&plan, &segs, third).unwrap();
+    assert_eq!(m.fed(), third);
+    m.feed_to(&plan, &segs, third).unwrap();
+    m.feed_to(&plan, &segs, plan.total_samples + 1000).unwrap();
+    assert_eq!(m.fed(), plan.total_samples);
+    assert!(
+        (m.lufs().unwrap() - full).abs() < 1e-9,
+        "{} vs {full}",
+        m.lufs().unwrap()
+    );
+}

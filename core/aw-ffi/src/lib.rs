@@ -15,6 +15,7 @@ mod render;
 mod render_query;
 mod renderer;
 mod stream;
+mod stream_source;
 
 pub use assemble::{ChapterTimeline, TimelineEntry};
 pub use audio_errors::AudioError;

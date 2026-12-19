@@ -105,55 +105,101 @@ fn audible<S>(segments: &[Segment<S>]) -> impl Iterator<Item = (usize, &S)> {
         .filter_map(|(i, s)| s.source.as_ref().map(|src| (i, src)))
 }
 
-/// 第一遍之前的分析：逐句读一次。返回每个有声句的 (下标, 计划, 是否测过响度)。
-fn analyze<S: SegmentSource>(
+/// 句子分析函数：(句子, 来源, 章采样率) → 分析结果。
+pub type Analyzer<'a, S> =
+    dyn FnMut(&Segment<S>, &S, u32) -> Result<SegmentAnalysis, DspError> + 'a;
+
+/// 一句的分析结果：只取决于这一句的音频和章采样率，可以按缓存文件缓存起来复用。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SegmentAnalysis {
+    /// `gain_db` 在 `measured` 为 false 时是 0（做计划时换成同章中位数）。
+    pub plan: AudioPlan,
+    /// 句子够长、测过句响度。
+    pub measured: bool,
+    /// 被修正的异常样本数（NaN、无穷大或超出范围）。
+    pub repaired: usize,
+}
+
+/// 读一句、裁剪、测句响度。错误带上句子 id。
+pub fn analyze_segment<S: SegmentSource>(
+    segment_id: i64,
+    src: &S,
+    rate: u32,
+) -> Result<SegmentAnalysis, DspError> {
+    let (loaded, source_len) = load_segment(src, rate).map_err(|e| e.in_segment(segment_id))?;
+    let source_fingerprint = loaded.fingerprint;
+    let (source_rate, samples, repaired) = (loaded.sample_rate, loaded.samples, loaded.repaired);
+    let Some(trim) = trim_range(&samples, rate) else {
+        let plan = AudioPlan {
+            trim: 0..0,
+            gain_db: 0.0,
+            empty: true,
+            source_rate,
+            source_len,
+            source_fingerprint,
+        };
+        return Ok(SegmentAnalysis {
+            plan,
+            measured: false,
+            repaired,
+        });
+    };
+    let measured = trim.len() >= ms_to_samples(MIN_MEASURE_MS, rate);
+    let gain_db = if measured {
+        segment_gain_db(measure_lufs(&samples[trim.clone()], rate)?)
+    } else {
+        0.0
+    };
+    Ok(SegmentAnalysis {
+        plan: AudioPlan {
+            trim,
+            gain_db,
+            empty: false,
+            source_rate,
+            source_len,
+            source_fingerprint,
+        },
+        measured,
+        repaired,
+    })
+}
+
+/// 章采样率：第一句有声句的采样率（只读文件头）；没有有声句时用 [`DEFAULT_SAMPLE_RATE`]。
+pub fn chapter_rate<S: SegmentSource>(segments: &[Segment<S>]) -> Result<u32, DspError> {
+    let rate = match audible(segments).next() {
+        Some((i, src)) => src
+            .open()
+            .map_err(|e| e.in_segment(segments[i].id))?
+            .sample_rate(),
+        None => DEFAULT_SAMPLE_RATE,
+    };
+    if rate == 0 {
+        return Err(DspError::InvalidSampleRate(rate));
+    }
+    Ok(rate)
+}
+
+/// 逐句分析（用调用方给的分析函数，可以带缓存），并生成警告。
+/// 返回每个有声句的 (下标, 计划, 是否测过响度)。
+fn analyze<S>(
     segments: &[Segment<S>],
     rate: u32,
+    analyzer: &mut Analyzer<'_, S>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<(usize, AudioPlan, bool)>, DspError> {
-    let min_measure = ms_to_samples(MIN_MEASURE_MS, rate);
     audible(segments)
         .map(|(i, src)| {
-            let (loaded, source_len) =
-                load_segment(src, rate).map_err(|e| e.in_segment(segments[i].id))?;
-            let source_fingerprint = loaded.fingerprint;
-            let (source_rate, samples) = (loaded.sample_rate, loaded.samples);
-            if loaded.repaired > 0 {
+            let a = analyzer(&segments[i], src, rate)?;
+            if a.repaired > 0 {
                 warnings.push(format!(
                     "第 {} 句有 {} 个异常样本（NaN、无穷大或超出范围），已修正",
-                    segments[i].id, loaded.repaired
+                    segments[i].id, a.repaired
                 ));
             }
-            let Some(trim) = trim_range(&samples, rate) else {
+            if a.plan.empty {
                 warnings.push(format!("第 {} 句没有声音，用静音代替", segments[i].id));
-                let plan = AudioPlan {
-                    trim: 0..0,
-                    gain_db: 0.0,
-                    empty: true,
-                    source_rate,
-                    source_len,
-                    source_fingerprint,
-                };
-                return Ok((i, plan, false));
-            };
-            let measured = trim.len() >= min_measure;
-            let gain_db = if measured {
-                segment_gain_db(measure_lufs(&samples[trim.clone()], rate)?)
-            } else {
-                0.0
-            };
-            Ok((
-                i,
-                AudioPlan {
-                    trim,
-                    gain_db,
-                    empty: false,
-                    source_rate,
-                    source_len,
-                    source_fingerprint,
-                },
-                measured,
-            ))
+            }
+            Ok((i, a.plan, a.measured))
         })
         .collect()
 }
@@ -199,19 +245,22 @@ pub fn plan_chapter<S: SegmentSource>(
     segments: &[Segment<S>],
     rules: &PauseRules,
 ) -> Result<ChapterPlan, DspError> {
+    plan_chapter_with(segments, rules, &mut |seg, src, rate| {
+        analyze_segment(seg.id, src, rate)
+    })
+}
+
+/// 同 [`plan_chapter`]，但每句的分析交给 `analyzer`（调用方可以按缓存文件缓存
+/// [`SegmentAnalysis`]，这样重做计划时只读新的句子，其余是 O(句数) 的内存运算）。
+pub fn plan_chapter_with<S: SegmentSource>(
+    segments: &[Segment<S>],
+    rules: &PauseRules,
+    analyzer: &mut Analyzer<'_, S>,
+) -> Result<ChapterPlan, DspError> {
     check_ready(segments)?;
-    let rate = match audible(segments).next() {
-        Some((i, src)) => src
-            .open()
-            .map_err(|e| e.in_segment(segments[i].id))?
-            .sample_rate(),
-        None => DEFAULT_SAMPLE_RATE,
-    };
-    if rate == 0 {
-        return Err(DspError::InvalidSampleRate(rate));
-    }
+    let rate = chapter_rate(segments)?;
     let mut warnings = Vec::new();
-    let mut analyzed = analyze(segments, rate, &mut warnings)?;
+    let mut analyzed = analyze(segments, rate, analyzer, &mut warnings)?;
     let measured: Vec<f64> = analyzed
         .iter()
         .filter(|a| a.2)

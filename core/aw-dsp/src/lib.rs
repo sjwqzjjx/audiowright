@@ -26,10 +26,12 @@ pub use master::{
 };
 pub use pause::{PauseRules, SegmentKind};
 pub use plan::{
-    AudioPlan, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS, PlanItem, Segment,
-    TimelineEntry, plan_chapter,
+    Analyzer, AudioPlan, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS, PlanItem, Segment,
+    SegmentAnalysis, TimelineEntry, analyze_segment, chapter_rate, plan_chapter, plan_chapter_with,
 };
-pub use render::{FADE_MS, PreMasterStream, measure_chapter, measure_chapter_cancellable};
+pub use render::{
+    ChapterMeter, FADE_MS, PreMasterStream, measure_chapter, measure_chapter_cancellable,
+};
 pub use resample::resample_linear;
 pub use source::{
     MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource, read_all,

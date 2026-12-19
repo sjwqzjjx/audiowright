@@ -212,3 +212,65 @@ pub fn measure_chapter_cancellable<S: SegmentSource>(
     }
     m.loudness_global().map_err(loudness_err)
 }
+
+/// 增量整章响度计：按章内样本位置往后喂，已经喂过的部分不再读。
+/// 边渲染边播放时，前缀每延长一次只读新增的句子。
+pub struct ChapterMeter {
+    meter: ebur128::EbuR128,
+    sample_rate: u32,
+    fed: u64,
+}
+
+impl ChapterMeter {
+    pub fn new(sample_rate: u32) -> Result<Self, DspError> {
+        Ok(Self {
+            meter: meter(sample_rate)?,
+            sample_rate,
+            fed: 0,
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// 已经喂到的章内样本位置。
+    pub fn fed(&self) -> u64 {
+        self.fed
+    }
+
+    /// 计划变了以后，已喂部分在新计划里的位置（调用方按句子重新对齐后设置）。
+    pub fn set_fed(&mut self, fed: u64) {
+        self.fed = fed;
+    }
+
+    /// 把 `[fed, to)` 的母带前样本喂进去（`to` 不超过章长）。整句都在 `fed` 之前的句子不读。
+    pub fn feed_to<S: SegmentSource>(
+        &mut self,
+        plan: &ChapterPlan,
+        segments: &[Segment<S>],
+        to: u64,
+    ) -> Result<(), DspError> {
+        if to <= self.fed {
+            return Ok(());
+        }
+        let mut stream = PreMasterStream::new(plan, segments);
+        let start = stream.skip(self.fed)?;
+        let mut left = to - start;
+        while left > 0 {
+            let want = left.min(MEASURE_BLOCK as u64) as usize;
+            let Some(block) = stream.next_block(want)? else {
+                break;
+            };
+            self.meter.add_frames_f32(&block).map_err(loudness_err)?;
+            left -= block.len() as u64;
+        }
+        self.fed = to - left;
+        Ok(())
+    }
+
+    /// 到目前为止的积分响度（LUFS）。
+    pub fn lufs(&self) -> Result<f64, DspError> {
+        self.meter.loudness_global().map_err(loudness_err)
+    }
+}

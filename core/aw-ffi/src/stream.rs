@@ -5,16 +5,20 @@
 //! 全部就绪时样本与导出前的 PCM 逐位相同。
 //!
 //! 下一句还没就绪时返回 `WaitingForRender{segment_id}`（Swift 显示缓冲并调
-//! `Renderer::hint_playback`）；之后再拉会重新读项目，就绪了就接着输出。未全部就绪时
-//! 章增益用“已就绪部分”的积分响度估计，全部就绪后与导出一致。
+//! `Renderer::hint_playback`）；之后再拉会重新读项目，就绪了就接着输出。
+//!
+//! 章增益：打开时整章已就绪，用整章精确测量（与导出逐位一致）；否则用增量响度计估计
+//! “已就绪部分”的积分响度，前缀每延长一次只喂新增的样本，恢复开销与新增句数成正比
+//! （句级分析有全局缓存，重做计划不读旧句子）。中途补齐后继续沿用增量估计，不再整章重测。
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use aw_dsp::{MasteredStream, WavSource};
+use aw_dsp::{ChapterMeter, MasteredStream, WavSource};
 
-use crate::assemble::{Planned, load_from, planned_chapter};
+use crate::assemble::Planned;
 use crate::audio_errors::AudioError;
 use crate::project::Project;
+use crate::stream_source::StreamSource;
 
 /// `next_block` 的默认最大块长（毫秒）。
 const DEFAULT_BLOCK_MS: u32 = 20_000;
@@ -44,19 +48,72 @@ struct State {
     stream: MasteredStream<'static, WavSource>,
     /// 播放位置（章内样本）。可能超过当前前缀的 `limit`（从未就绪处打开时）。
     position: u64,
+    /// 增量响度计；`None` 表示打开时整章已就绪，用整章精确测量。
+    meter: Option<ChapterMeter>,
+    source: StreamSource,
+}
+
+/// 用计划建第二遍的流并跳到 `position`。有响度计时只补喂到新的 `limit`（采样率变了就重来）。
+fn master(
+    planned: &Planned,
+    position: u64,
+    meter: &mut Option<ChapterMeter>,
+) -> Result<MasteredStream<'static, WavSource>, AudioError> {
+    let measured = match meter {
+        None => planned.measured(&|| false)?,
+        Some(m) => {
+            if m.sample_rate() != planned.sample_rate() {
+                *m = ChapterMeter::new(planned.sample_rate())?;
+            }
+            m.feed_to(&planned.plan, &planned.segments, planned.limit)?;
+            m.lufs()?
+        }
+    };
+    let mut stream =
+        MasteredStream::owned(planned.plan.clone(), planned.segments.clone(), measured);
+    stream.skip_to(position.min(planned.limit))?;
+    Ok(stream)
 }
 
 impl State {
-    fn new(planned: Arc<Planned>, position: u64) -> Result<Self, AudioError> {
-        let measured = planned.measured(&|| false)?;
-        let mut stream =
-            MasteredStream::owned(planned.plan.clone(), planned.segments.clone(), measured);
-        stream.skip_to(position.min(planned.limit))?;
+    /// 打开时整章已就绪用整章精确测量，否则用增量响度计。
+    fn open(
+        source: StreamSource,
+        planned: Arc<Planned>,
+        position: u64,
+    ) -> Result<Self, AudioError> {
+        let mut meter = if planned.complete {
+            None
+        } else {
+            Some(ChapterMeter::new(planned.sample_rate())?)
+        };
+        let stream = master(&planned, position, &mut meter)?;
         Ok(Self {
             planned,
             stream,
             position,
+            meter,
+            source,
         })
+    }
+
+    /// 换成新计划（位置不变）。
+    fn replan(&mut self, planned: Arc<Planned>) -> Result<(), AudioError> {
+        let mut meter = match self.meter.take() {
+            Some(m) => Some(m),
+            None => Some(ChapterMeter::new(planned.sample_rate())?),
+        };
+        self.stream = master(&planned, self.position, &mut meter)?;
+        self.meter = meter;
+        self.planned = planned;
+        Ok(())
+    }
+
+    /// 新计划和当前的是否一样（LRU 淘汰后重建的计划内容相同，不必换流）。
+    fn same_plan(&self, other: &Planned) -> bool {
+        self.planned.complete == other.complete
+            && self.planned.limit == other.limit
+            && *self.planned.plan == *other.plan
     }
 
     fn ms(&self, samples: u64) -> u64 {
@@ -78,7 +135,6 @@ impl State {
 #[derive(uniffi::Object)]
 pub struct ChapterStream {
     project: Arc<Project>,
-    chapter_id: i64,
     state: Mutex<State>,
 }
 
@@ -89,14 +145,16 @@ impl ChapterStream {
         })
     }
 
-    /// 到了当前前缀的末尾：重新读项目。计划变了就换新流；还是没就绪返回那一句。
+    /// 到了当前前缀的末尾：从上次停下的地方往后读项目。前缀变了就换新流（只补喂新增部分的
+    /// 响度）；还是没就绪返回那一句。
     fn refresh(&self, state: &mut State) -> Result<Option<i64>, AudioError> {
-        let (path, input) = load_from(&self.project, self.chapter_id)?;
-        let planned = planned_chapter(&path, &input)?;
-        if !Arc::ptr_eq(&planned, &state.planned) {
-            *state = State::new(planned, state.position)?;
+        if state.source.refresh(&self.project)? {
+            let planned = state.source.planned()?;
+            if !Arc::ptr_eq(&planned, &state.planned) && !state.same_plan(&planned) {
+                state.replan(planned)?;
+            }
         }
-        let waiting = input.first_unready.map(|i| input.segments[i].id);
+        let waiting = state.source.waiting();
         Ok(waiting.filter(|_| state.position >= state.planned.limit))
     }
 }
@@ -104,20 +162,19 @@ impl ChapterStream {
 #[uniffi::export]
 impl ChapterStream {
     /// 打开一章，从 `start_ms` 开始。要读已就绪句子的缓存音频做计划和测响度（有缓存时很快），
-    /// 请在后台线程调用。
+    /// 请在后台线程调用。之后从 `WaitingForRender` 恢复只处理新就绪的句子。
     #[uniffi::constructor]
     pub fn open(
         project: Arc<Project>,
         chapter_id: i64,
         start_ms: u64,
     ) -> Result<Arc<Self>, AudioError> {
-        let (path, input) = load_from(&project, chapter_id)?;
-        let planned = planned_chapter(&path, &input)?;
+        let mut source = StreamSource::load(&project, chapter_id)?;
+        let planned = source.planned()?;
         let position = start_ms * u64::from(planned.sample_rate()) / 1000;
-        let state = State::new(planned, position)?;
+        let state = State::open(source, planned, position)?;
         Ok(Arc::new(Self {
             project,
-            chapter_id,
             state: Mutex::new(state),
         }))
     }
