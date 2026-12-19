@@ -77,11 +77,11 @@ final class DiagnosticsTests: XCTestCase {
 
     func testEventLogKeepsNoText() {
         var log = RenderEventLog()
-        log.record(.segmentRenderFailed(segmentId: 1, chapterId: 2, message: "正文片段 /Users/x/书", willRetry: false))
+        log.record(.segmentRenderFailed(segmentId: 1, chapterId: 2, message: "正文片段 /书稿目录/书", willRetry: false))
         log.record(.cloudVoiceBlocked(segments: 3, message: "说明"))
         XCTAssertEqual(log.lines.count, 2)
         XCTAssertFalse(log.lines.joined().contains("正文片段"))
-        XCTAssertFalse(log.lines.joined().contains("/Users"))
+        XCTAssertFalse(log.lines.joined().contains("书稿目录"))
         for _ in 0..<(RenderEventLog.capacity + 10) { log.record(.idle) }
         XCTAssertEqual(log.lines.count, RenderEventLog.capacity)
     }
