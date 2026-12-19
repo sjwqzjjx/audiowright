@@ -91,4 +91,17 @@ final class RenderControllerTests: XCTestCase {
         try await waitUntil("队列按卷汇总") { c.volumeSummaries.count == 2 }
         try await waitUntil("全书合成完") { (store.bookStatus?.ready ?? 0) == (store.bookStatus?.total ?? 1) }
     }
+
+    func testEngineUnavailableSurvivesEnqueueAndRetryResumes() async throws {
+        let engine = FakeEngine()
+        engine.setUnavailable(true)
+        let (store, c) = try await make(TestBooks.big(chapters: 2, sentences: 4), engine: engine)
+        try await waitUntil("进入引擎不可用") { if case .engineUnavailable = c.state { true } else { false } }
+        await c.enqueueBook()
+        guard case .engineUnavailable = c.state else { return XCTFail("入队把引擎不可用覆盖成了 \(c.state)") }
+        engine.setUnavailable(false)
+        await c.retryConnection()
+        XCTAssertNotEqual(c.state, .stopped)
+        try await waitUntil("重试后合成完") { store.segments.allSatisfy { $0.status == .ready } }
+    }
 }

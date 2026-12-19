@@ -60,10 +60,15 @@ struct QueuePanel: View {
                 Text("全书剩余\(Format.duration(ms: s.estRemainingMs))").font(.system(size: 12.5)).foregroundStyle(p.text2)
             }
             Spacer()
-            Button(renderer?.state == .paused ? "继续" : "暂停") {
-                renderer?.state == .paused ? renderer?.resume() : renderer?.pause()
+            if let renderer, renderer.needsRetry {
+                Button("重试连接") { Task { await renderer.retryConnection() } }
+                    .buttonStyle(PrimaryButtonStyle()).help("推理服务或模型就绪后重新连接本机引擎")
+            } else {
+                Button(renderer?.state == .paused ? "继续" : "暂停") {
+                    renderer?.state == .paused ? renderer?.resume() : renderer?.pause()
+                }
+                .buttonStyle(PrimaryButtonStyle()).disabled(renderer == nil)
             }
-            .buttonStyle(PrimaryButtonStyle()).disabled(renderer == nil)
             Button("全部取消") { renderer?.cancelAll() }
                 .buttonStyle(GhostButtonStyle()).disabled(renderer == nil || renderer?.queue.isEmpty == true)
                 .help("清空队列；已合成的句子保留")

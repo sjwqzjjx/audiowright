@@ -118,8 +118,13 @@ private struct RenderActions: View {
             }
             .buttonStyle(QuietButtonStyle()).help("打开渲染队列（⌘4）")
             Spacer()
-            Button(paused ? "继续渲染" : "暂停渲染") { paused ? renderer?.resume() : renderer?.pause() }
-                .buttonStyle(GhostButtonStyle(height: 32)).disabled(renderer == nil)
+            if let renderer, renderer.needsRetry {
+                Button("重试连接") { Task { await renderer.retryConnection() } }
+                    .buttonStyle(GhostButtonStyle(height: 32)).help("推理服务或模型就绪后重新连接本机引擎")
+            } else {
+                Button(paused ? "继续渲染" : "暂停渲染") { paused ? renderer?.resume() : renderer?.pause() }
+                    .buttonStyle(GhostButtonStyle(height: 32)).disabled(renderer == nil)
+            }
             Button("生成有声书") { Task { await renderer?.enqueueBook() } }
                 .buttonStyle(PrimaryButtonStyle(height: 32)).disabled(renderer == nil)
                 .help("把全书排进队列合成（⌘G）")

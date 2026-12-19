@@ -66,6 +66,7 @@ final class FakeEngine: TtsEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var calls: [TtsRequest] = []
     private var marker: String?
+    private var unavailable = false
     let delay: Duration
 
     init(delay: Duration = .milliseconds(20), failMarker: String? = nil) {
@@ -78,7 +79,11 @@ final class FakeEngine: TtsEngine, @unchecked Sendable {
 
     func setFailMarker(_ text: String?) { lock.withLock { marker = text } }
 
+    /// 模拟推理服务没启动：所有请求抛 Unavailable（不记调用）。
+    func setUnavailable(_ down: Bool) { lock.withLock { unavailable = down } }
+
     func synthesize(req: TtsRequest) async throws -> TtsAudio {
+        if lock.withLock({ unavailable }) { throw EngineError.Unavailable(message: "推理服务连接失败：测试") }
         let fail = lock.withLock { () -> Bool in
             calls.append(req)
             return marker.map { req.text.contains($0) } ?? false

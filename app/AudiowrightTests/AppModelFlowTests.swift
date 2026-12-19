@@ -130,4 +130,18 @@ final class AppModelFlowTests: XCTestCase {
         XCTAssertEqual(engine.callCount, before, "只改通道数不该重做已就绪的句子")
         XCTAssertTrue(store.segments.allSatisfy { $0.status == .ready })
     }
+
+    // MARK: - I3 引擎不可用后恢复
+
+    func testSettingsChangeResumesUnavailableEngine() async throws {
+        let engine = FakeEngine()
+        engine.setUnavailable(true)
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        let r = try XCTUnwrap(m.renderer)
+        try await waitUntil("进入引擎不可用") { if case .engineUnavailable = r.state { true } else { false } }
+        engine.setUnavailable(false)
+        m.settings.modelsDirectory = tmp.url.path
+        await m.applyRenderSettings()
+        try await waitUntil("改模型目录后自动恢复") { store.segments.allSatisfy { $0.status == .ready } }
+    }
 }

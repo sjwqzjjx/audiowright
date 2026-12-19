@@ -67,7 +67,10 @@ final class RenderController {
     @discardableResult
     func apply(profile: RenderProfile) async -> Bool {
         desiredProfile = profile
-        return await serially { await self.reconcile() }
+        let running = await serially { await self.reconcile() }
+        // 设置改了（例如模型目录修好了）但档位没变：引擎不可用的渲染器要显式 resume 才会再试
+        if running, case .engineUnavailable = state { resume() }
+        return running
     }
 
     /// 换旁白声音：先停渲染器，再写库（已就绪句标过时），再按新声音启动。
@@ -183,6 +186,22 @@ final class RenderController {
         if renderer != nil { state = .running }
     }
 
+    /// 引擎不可用时界面上的“重试连接”：渲染器在跑就 resume，没启动起来就再启动一次。
+    func retryConnection() async {
+        guard !closed else { return }
+        if renderer == nil {
+            await start()
+        } else {
+            resume()
+        }
+    }
+
+    /// 需要用户点“重试连接”的状态：引擎不可用，或渲染器没启动起来。
+    var needsRetry: Bool {
+        if case .engineUnavailable = state { return true }
+        return state == .stopped && !closed
+    }
+
     func cancelChapter(_ id: Int64) {
         renderer?.cancelChapter(chapterId: id)
         scheduleQueueRefresh()
@@ -197,7 +216,8 @@ final class RenderController {
         guard let r = renderer else { return }
         do {
             _ = try await Task.detached { try call(r) }.value
-            if state != .paused { state = .running }
+            // 只把“队列已空”改回合成中；暂停、引擎不可用要等用户继续 / 重试
+            if state == .idle { state = .running }
             lastError = nil
         } catch {
             lastError = CoreErrorText.message(error)
@@ -216,7 +236,7 @@ final class RenderController {
                 ready = r
                 failed = f
             case .idle:
-                if state != .paused { state = .idle }
+                if state == .running { state = .idle }
             case .engineUnavailable(let message):
                 state = .engineUnavailable(message)
             case .segmentStarted:
