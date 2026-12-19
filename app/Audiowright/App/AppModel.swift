@@ -31,6 +31,7 @@ final class AppModel {
     var settingsTab: SettingsTab = .general
     var railExpanded = true
     var showInspector = true
+    var inspectorTab: InspectorTab = .settings
     var shelfLayout: ShelfLayout = .grid
     var shelfQuery = ""
 

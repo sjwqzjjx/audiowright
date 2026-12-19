@@ -16,6 +16,8 @@ struct StudioView: View {
                     .padding(.horizontal, 18).padding(.bottom, 8)
                     .transition(.opacity)
             }
+            RenderAlertBanners()
+                .padding(.horizontal, 18)
             if let message = model.studioMessage {
                 NoticeBanner(text: message) { model.dismissStudioMessage() }
                     .padding(.horizontal, 18).padding(.bottom, 8)

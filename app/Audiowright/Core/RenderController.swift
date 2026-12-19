@@ -37,6 +37,8 @@ final class RenderController {
     var queue: [QueuedChapter] = []
     var volumeSummaries: [VolumeQueueSummary] = []
     var lastError: String?
+    /// 最近的渲染事件（诊断包用，不含文字）。
+    @ObservationIgnored private(set) var eventLog = RenderEventLog()
     /// 有句子要用云端声音但被拦下（只用本机 / 没配置火山）：渲染已暂停，等用户处理。
     var cloudBlock: CloudBlock?
     /// 本书云端花费到了上限：渲染已暂停。
@@ -309,6 +311,7 @@ final class RenderController {
     private func handle(_ events: [CoreEvent]) {
         store.apply(events)
         for event in events {
+            eventLog.record(event)
             switch event {
             case let .progress(q, r, f):
                 queued = q

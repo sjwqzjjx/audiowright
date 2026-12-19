@@ -129,4 +129,15 @@ final class CastingSettingsTests: XCTestCase {
         try store.deleteSecret(name: "x")
         XCTAssertNil(store.getSecret(name: "x"))
     }
+
+    func testYuanFormatting() {
+        XCTAssertEqual(Format.yuan(micro: 5_000_000), "5")
+        XCTAssertEqual(Format.yuan(micro: 1_250_000), "1.25")
+        XCTAssertEqual(Format.yuan(micro: 1_500_000), "1.5")
+        XCTAssertEqual(Format.micro(yuan: "5"), 5_000_000)
+        XCTAssertEqual(Format.micro(yuan: " 0.35 "), 350_000)
+        XCTAssertNil(Format.micro(yuan: "-1"))
+        XCTAssertNil(Format.micro(yuan: "abc"))
+        XCTAssertNil(Format.micro(yuan: ""))
+    }
 }
