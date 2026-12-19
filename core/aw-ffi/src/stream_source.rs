@@ -18,13 +18,21 @@ use aw_dsp::{DspError, Segment, SegmentAnalysis, WavSource};
 use aw_project::{AssemblyDigest, AssemblySegment};
 
 use crate::assemble::{
-    ChapterInput, Planned, cached_analysis, kept, plan_segments, planned_chapter, unready,
+    ChapterInput, Planned, StreamOptions, cached_analysis, kept, plan_segments, planned_chapter,
+    unready,
 };
+
+/// 播放要停下来等的句子：留下的、还没有可用音频的有声句（跳过模式下失败句不算）。
+fn blocks(s: &AssemblySegment, skip_failed: bool) -> bool {
+    kept(s, skip_failed) && unready(s)
+}
 use crate::audio_errors::AudioError;
 use crate::project::Project;
 
 pub(crate) struct StreamSource {
     chapter_id: i64,
+    /// 跳过失败句（播放用，见 `StreamOptions`）。
+    skip_failed: bool,
     project_dir: PathBuf,
     /// 已读到的可用前缀（去掉了就绪的空白句），都已就绪。
     segments: Vec<AssemblySegment>,
@@ -40,10 +48,15 @@ pub(crate) struct StreamSource {
 
 impl StreamSource {
     /// 读一章到第一句未就绪的有声句。章不存在时报 `Invalid`。
-    pub fn load(project: &Project, chapter_id: i64) -> Result<Self, AudioError> {
+    pub fn load(
+        project: &Project,
+        chapter_id: i64,
+        opts: StreamOptions,
+    ) -> Result<Self, AudioError> {
+        let skip = opts.skip_failed;
         let project_dir = {
             let guard = project.lock()?;
-            if !guard.chapters()?.iter().any(|c| c.id == chapter_id) {
+            if !guard.has_chapter(chapter_id)? {
                 return Err(AudioError::Invalid {
                     message: format!("章不存在：{chapter_id}"),
                 });
@@ -52,6 +65,7 @@ impl StreamSource {
         };
         let mut source = Self {
             chapter_id,
+            skip_failed: skip,
             project_dir,
             segments: Vec::new(),
             next_idx: 0,
@@ -61,7 +75,7 @@ impl StreamSource {
         };
         let (_, rows) = project
             .lock()?
-            .assembly_segments_until(chapter_id, 0, &mut |s| kept(s) && unready(s))?;
+            .assembly_segments_until(chapter_id, 0, &mut |s| blocks(s, skip))?;
         source.absorb(rows);
         Ok(source)
     }
@@ -75,9 +89,10 @@ impl StreamSource {
     /// 返回可用前缀有没有变化。
     pub fn refresh(&mut self, project: &Project, played: &Planned) -> Result<bool, AudioError> {
         let guard = project.lock()?;
+        let skip = self.skip_failed;
         let (digest, rows) =
             guard.assembly_segments_until(self.chapter_id, self.next_idx, &mut |s| {
-                kept(s) && unready(s)
+                blocks(s, skip)
             })?;
         if digest == self.digest {
             let before = (self.segments.len(), self.waiting);
@@ -104,7 +119,7 @@ impl StreamSource {
         self.digest = AssemblyDigest::default();
         self.waiting = None;
         for (i, s) in rows.into_iter().enumerate() {
-            if !(kept(&s) && unready(&s)) {
+            if !blocks(&s, self.skip_failed) {
                 self.take(s);
                 continue;
             }
@@ -130,7 +145,7 @@ impl StreamSource {
     fn take(&mut self, s: AssemblySegment) {
         self.digest = self.digest.with(&s);
         self.next_idx = s.idx + 1;
-        if kept(&s) {
+        if kept(&s, self.skip_failed) {
             self.segments.push(s);
         }
     }
@@ -139,7 +154,7 @@ impl StreamSource {
     fn absorb(&mut self, rows: Vec<AssemblySegment>) {
         self.waiting = None;
         for s in rows {
-            if kept(&s) && unready(&s) {
+            if blocks(&s, self.skip_failed) {
                 self.waiting = Some(s.id);
                 self.next_idx = s.idx;
                 return;
@@ -155,6 +170,7 @@ impl StreamSource {
                 chapter_id: self.chapter_id,
                 segments: self.segments.clone(),
                 first_unready: None,
+                skipped: Vec::new(),
             };
             return planned_chapter(&self.project_dir, &input);
         }

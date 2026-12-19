@@ -20,7 +20,7 @@ mod stream;
 mod stream_map;
 mod stream_source;
 
-pub use assemble::{ChapterTimeline, TimelineEntry};
+pub use assemble::{ChapterTimeline, SkippedSegment, StreamOptions, TimelineEntry};
 pub use audio_errors::AudioError;
 pub use cache::CacheUsage;
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};

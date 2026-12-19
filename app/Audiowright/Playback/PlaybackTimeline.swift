@@ -10,12 +10,15 @@ struct PlaybackTimeline: Sendable, Equatable {
     let entries: [TimelineEntry]
     let durationMs: UInt64
     let complete: Bool
+    /// 播放时跳过的合成失败句及其位置。
+    let skipped: [SkippedSegment]
     private let index: [Int64: Int]
 
     init(_ timeline: ChapterTimeline) {
         entries = timeline.entries
         durationMs = timeline.durationMs
         complete = timeline.complete
+        skipped = timeline.skipped
         index = Dictionary(timeline.entries.enumerated().map { ($1.segmentId, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
@@ -45,14 +48,17 @@ struct PlaybackTimeline: Sendable, Equatable {
 }
 
 /// ChapterStream 的后台包装：打开和拉块都是阻塞调用（读缓存、做计划），放到后台线程。
+/// 播放一律跳过合成失败的句子（导出仍然对它们报错）；流和时间线用同一选项，计划才一致。
 final class BlockFetcher: Sendable {
     private let stream: ChapterStream
+
+    static let options = StreamOptions(skipFailed: true)
 
     private init(stream: ChapterStream) { self.stream = stream }
 
     static func open(project: Project, chapter: Int64, startMs: UInt64) async throws -> BlockFetcher {
         let stream = try await Task.detached {
-            try ChapterStream.open(project: project, chapterId: chapter, startMs: startMs)
+            try ChapterStream.openWith(project: project, chapterId: chapter, startMs: startMs, opts: options)
         }.value
         return BlockFetcher(stream: stream)
     }
@@ -63,6 +69,6 @@ final class BlockFetcher: Sendable {
     }
 
     static func timeline(project: Project, chapter: Int64) async throws -> PlaybackTimeline {
-        try await Task.detached { PlaybackTimeline(try project.chapterTimeline(chapterId: chapter)) }.value
+        try await Task.detached { PlaybackTimeline(try project.chapterTimelineWith(chapterId: chapter, opts: options)) }.value
     }
 }

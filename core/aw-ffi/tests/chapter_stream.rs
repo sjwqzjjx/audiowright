@@ -5,7 +5,7 @@
 
 mod common;
 
-use aw_ffi::{AudioBlock, BlockState, ChapterStream};
+use aw_ffi::{AudioBlock, BlockState, ChapterStream, StreamOptions};
 use common::{SR, create, f32le, make_ready, narrated, ready_chapter, segment_ids};
 
 /// 拉到 End 或 Waiting 为止，返回样本和最后一块。
@@ -195,4 +195,82 @@ fn remapped_start_reports_new_timeline_position() {
     let b = s.next_block(500).unwrap();
     assert_eq!(b.state, BlockState::Audio);
     assert_eq!(b.start_ms, full.entries[1].end_ms, "起点按新时间线换算");
+}
+
+fn mark_failed(f: &common::Fixture, segment_id: i64) {
+    let p = aw_project::Project::open(&f.path).unwrap();
+    let c = p.candidate(segment_id).unwrap();
+    assert!(p.mark_failed(segment_id, c.rev, "测试失败").unwrap());
+}
+
+/// seg4b I4：播放可以跳过合成失败的句子（插入正常停顿），时间线报出跳过的位置；默认仍然等它。
+#[test]
+fn failed_segment_is_skipped_when_requested() {
+    let f = create();
+    let ch = narrated(&f)[0].id;
+    ready_chapter(&f, ch, &[2]);
+    let ids = segment_ids(&f, ch);
+    mark_failed(&f, ids[2]);
+    let skip = StreamOptions { skip_failed: true };
+
+    // 默认（导出口径）：失败句挡住
+    let plain = ChapterStream::open(f.project.clone(), ch, 0).unwrap();
+    let (_, last) = pull(&plain, 20_000);
+    assert_eq!(
+        last.state,
+        BlockState::WaitingForRender { segment_id: ids[2] }
+    );
+
+    let t = f.project.chapter_timeline_with(ch, skip).unwrap();
+    assert!(t.complete, "跳过失败句后整章可播");
+    assert!(t.entries.iter().all(|e| e.segment_id != ids[2]));
+    assert_eq!(t.skipped.len(), 1);
+    let s = &t.skipped[0];
+    assert_eq!((s.segment_id, s.segment_index), (ids[2], 3));
+    let next = t
+        .entries
+        .iter()
+        .find(|e| e.segment_id == ids[3])
+        .expect("下一句");
+    assert_eq!(s.at_ms, next.start_ms, "跳过点在下一句开始处");
+
+    let stream = ChapterStream::open_with(f.project.clone(), ch, 0, skip).unwrap();
+    let (pcm, last) = pull(&stream, 1000);
+    assert_eq!(last.state, BlockState::End);
+    assert_eq!(pcm.len() as u64 * 1000 / u64::from(SR), t.duration_ms);
+}
+
+/// 跳过模式下，失败句重试成功后流和时间线把它接回来。
+#[test]
+fn skipped_segment_comes_back_after_retry() {
+    let f = create();
+    let ch = narrated(&f)[0].id;
+    ready_chapter(&f, ch, &[2]);
+    let ids = segment_ids(&f, ch);
+    mark_failed(&f, ids[2]);
+    let skip = StreamOptions { skip_failed: true };
+    make_ready(&f.path, ids[2], 7);
+    let t = f.project.chapter_timeline_with(ch, skip).unwrap();
+    assert!(t.skipped.is_empty());
+    assert!(t.entries.iter().any(|e| e.segment_id == ids[2]));
+}
+
+/// 跳过模式下正在等的句子合成失败了：不再卡住，接着播后面的。
+#[test]
+fn waiting_segment_that_fails_is_skipped() {
+    let f = create();
+    let ch = narrated(&f)[0].id;
+    ready_chapter(&f, ch, &[2]);
+    let ids = segment_ids(&f, ch);
+    let skip = StreamOptions { skip_failed: true };
+    let s = ChapterStream::open_with(f.project.clone(), ch, 0, skip).unwrap();
+    let (_, last) = pull(&s, 500);
+    assert_eq!(
+        last.state,
+        BlockState::WaitingForRender { segment_id: ids[2] }
+    );
+    mark_failed(&f, ids[2]);
+    let (rest, last) = pull(&s, 500);
+    assert_eq!(last.state, BlockState::End);
+    assert!(!rest.is_empty());
 }

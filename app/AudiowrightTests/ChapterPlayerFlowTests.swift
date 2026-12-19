@@ -241,4 +241,35 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertEqual(player.timeline, fresh, "播放器还拿着换一版之前的时间线")
         XCTAssertNil(player.error)
     }
+
+    /// seg4b I4：播放遇到合成失败的句子自动跳过（正常停顿），提示“第 N 句合成失败，已跳过”，后面照常播。
+    func testFailedSegmentIsSkippedWithNotice() async throws {
+        let engine = ToneEngine()
+        engine.setFailMarker("乙说")
+        let (store, c) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready + $0.failed == $0.total && $0.failed == 1 }
+        let bad = try XCTUnwrap(store.segments.first { $0.textRaw.contains("乙说") })
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.run { $0.skipNotice != nil }
+        XCTAssertEqual(player.skipNotice?.segmentId, bad.id)
+        XCTAssertEqual(player.skipNotice?.segmentIndex, bad.idx + 1)
+        XCTAssertEqual(ChapterPlayer.skipText(try XCTUnwrap(player.skipNotice)), "第 \(bad.idx + 1) 句合成失败，已跳过")
+        try await driver.run { $0.state == .stopped }
+        let expected = store.segments.filter { $0.id != bad.id && $0.kind != .pause }.map(\.id)
+        XCTAssertEqual(driver.highlights, expected, "跳过失败句后后面的句子照常高亮")
+        XCTAssertFalse(log.hints.contains(bad.id), "不该去等失败句")
+        XCTAssertNil(player.error)
+
+        // 重试成功后它回到时间线里
+        engine.setFailMarker(nil)
+        await c.regenerate(bad.id)
+        try await waitUntil("重试成功", timeout: 30) { store.segment(bad.id)?.status == .ready }
+        await player.play(chapter: chapter)
+        XCTAssertTrue(player.timeline?.contains(bad.id) ?? false)
+        XCTAssertTrue(player.timeline?.skipped.isEmpty ?? false)
+    }
 }

@@ -28,6 +28,8 @@ final class ChapterPlayer {
     static let prefetch = 2
     static let retryInterval: Duration = .milliseconds(300)
     static let timelineRefreshInterval: Duration = .seconds(1)
+    /// 跳过提示显示多久。
+    static let skipNoticeDuration: Duration = .seconds(6)
 
     private(set) var state: State = .stopped
     private(set) var chapterID: Int64?
@@ -39,6 +41,8 @@ final class ChapterPlayer {
     private(set) var rate: Float = 1
     /// 正在等哪一句合成（缓冲时界面显示）。
     private(set) var waitingFor: Int64?
+    /// 刚跳过的合成失败句（播放条短暂提示“第 N 句合成失败，已跳过 · 重试”）。
+    private(set) var skipNotice: SkippedSegment?
     var error: String?
 
     @ObservationIgnored let project: Project
@@ -66,6 +70,11 @@ final class ChapterPlayer {
     @ObservationIgnored private var lastBlockEndMs: UInt64?
     /// 时间线查询在飞时又需要刷新：查完再查一次。
     @ObservationIgnored private var timelineDirty = false
+    /// 本次打开起播的位置：起播点之前的失败句不提示。
+    @ObservationIgnored private var openedAtMs: UInt64 = 0
+    /// 已经提示过的跳过句（换流时清空）。
+    @ObservationIgnored private var noticedSkips: Set<Int64> = []
+    @ObservationIgnored private var skipNoticeUntil: ContinuousClock.Instant?
     @ObservationIgnored private var ticker: PlayerTicker?
     @ObservationIgnored private let ticking: Bool
 
@@ -136,6 +145,7 @@ final class ChapterPlayer {
             apply(line)
             let startMs = resolve(start, in: line)
             positionMs = startMs
+            openedAtMs = startMs
             currentSegmentID = line.segment(at: startMs)
             let opened = try await BlockFetcher.open(project: project, chapter: chapter, startMs: startMs)
             guard gen == generation else { return }
@@ -247,6 +257,32 @@ final class ChapterPlayer {
         positionMs = min(ms, block.endMs)
         let current = timeline?.segment(at: positionMs)
         if current != currentSegmentID { currentSegmentID = current }
+        noticeSkips()
+    }
+
+    /// 播过了被跳过的失败句所在的位置：提示一次（几秒后自动消失）。
+    private func noticeSkips() {
+        if let until = skipNoticeUntil, ContinuousClock.now >= until {
+            skipNotice = nil
+            skipNoticeUntil = nil
+        }
+        guard let line = timeline, state == .playing else { return }
+        let passed = line.skipped.last {
+            $0.atMs >= openedAtMs && $0.atMs <= positionMs && !noticedSkips.contains($0.segmentId)
+        }
+        guard let passed else { return }
+        for s in line.skipped where s.atMs <= positionMs { noticedSkips.insert(s.segmentId) }
+        skipNotice = passed
+        skipNoticeUntil = .now + Self.skipNoticeDuration
+    }
+
+    /// 播放条上的提示：“第 N 句合成失败，已跳过”。
+    static func skipText(_ s: SkippedSegment) -> String { "第 \(s.segmentIndex) 句合成失败，已跳过" }
+
+    /// 点了提示里的“重试”或关掉提示。
+    func dismissSkipNotice() {
+        skipNotice = nil
+        skipNoticeUntil = nil
     }
 
     /// 已排的音频播完但流在等渲染：停下输出、从停下处重新计数，等新块。
@@ -409,6 +445,7 @@ final class ChapterPlayer {
         timelineTask = nil
         timelineDirty = false
         lastBlockEndMs = nil
+        noticedSkips = []
     }
 
     private func fail(_ error: Error) {

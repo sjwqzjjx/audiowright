@@ -14,6 +14,10 @@ final class ToneEngine: TtsEngine, @unchecked Sendable {
     private var served = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var extraSeconds = 0.0
+    private var failMarker: String?
+
+    /// 文本含 marker 的句子合成失败（nil 取消）。
+    func setFailMarker(_ marker: String?) { lock.withLock { failMarker = marker } }
 
     /// 之后的请求每句多出 seconds 秒（模拟“换一版”后时长变了）。
     func setExtra(seconds: Double) { lock.withLock { extraSeconds = seconds } }
@@ -41,6 +45,9 @@ final class ToneEngine: TtsEngine, @unchecked Sendable {
                 return false
             }
             if pass { c.resume() }
+        }
+        if let marker = lock.withLock({ failMarker }), req.text.contains(marker) {
+            throw EngineError.Failed(message: "测试失败")
         }
         let extra = lock.withLock { extraSeconds }
         let frames = Int((0.3 + 0.02 * Double(req.text.count) + extra) * 24_000)

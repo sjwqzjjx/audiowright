@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use aw_dsp::{ChapterMeter, MasteredStream, WavSource};
 
-use crate::assemble::Planned;
+use crate::assemble::{Planned, StreamOptions};
 use crate::audio_errors::AudioError;
 use crate::project::Project;
 use crate::stream_map::remap;
@@ -178,7 +178,19 @@ impl ChapterStream {
         chapter_id: i64,
         start_ms: u64,
     ) -> Result<Arc<Self>, AudioError> {
-        let mut source = StreamSource::load(&project, chapter_id)?;
+        Self::open_with(project, chapter_id, start_ms, StreamOptions::default())
+    }
+
+    /// 同 `open`，可以选择跳过合成失败的句子（`StreamOptions::skip_failed`，播放用）。
+    /// 时间线请用同样选项的 `Project::chapter_timeline_with`。
+    #[uniffi::constructor]
+    pub fn open_with(
+        project: Arc<Project>,
+        chapter_id: i64,
+        start_ms: u64,
+        opts: StreamOptions,
+    ) -> Result<Arc<Self>, AudioError> {
+        let mut source = StreamSource::load(&project, chapter_id, opts)?;
         let planned = source.planned()?;
         let position = start_ms * u64::from(planned.sample_rate()) / 1000;
         let state = State::open(source, planned, position)?;

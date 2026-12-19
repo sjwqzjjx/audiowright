@@ -181,6 +181,38 @@ async fn playback_equals_export_pcm() {
     }
 }
 
+/// seg4b I4：全部就绪且没有失败句时，跳过失败句的播放流与导出前的 PCM 逐位相同。
+#[tokio::test]
+async fn skipping_playback_equals_export_pcm_when_all_ready() {
+    let f = create();
+    ready_all(&f);
+    let out = tempfile::tempdir().unwrap();
+    let (r, enc) = simple(&f, options(out.path(), ExportSplit::PerChapter, false)).await;
+    r.expect("导出");
+    let exported = enc.files.lock().unwrap();
+    for (i, c) in narrated(&f).iter().enumerate() {
+        let opts = aw_ffi::StreamOptions { skip_failed: true };
+        let s = ChapterStream::open_with(f.project.clone(), c.id, 0, opts).unwrap();
+        let mut played = Vec::new();
+        loop {
+            let b = s.next_block(20_000).unwrap();
+            if b.state != BlockState::Audio {
+                assert_eq!(b.state, BlockState::End);
+                break;
+            }
+            played.extend(f32le(&b.pcm_f32le));
+        }
+        assert_eq!(played.len(), exported[i].len(), "第 {i} 章长度");
+        assert!(
+            played
+                .iter()
+                .zip(&exported[i])
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "第 {i} 章样本不同"
+        );
+    }
+}
+
 #[tokio::test]
 async fn whole_book_m4b_chapters() {
     let f = create();

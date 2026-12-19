@@ -37,7 +37,13 @@ struct PlayerBar: View {
                 Task { await player?.seek(toMs: UInt64(fraction * duration * 1000)) }
             }
             .frame(height: 26).frame(minWidth: 160)
-            .overlay { if isBuffering { bufferingNote } }
+            .overlay {
+                if isBuffering {
+                    bufferingNote
+                } else if onThisChapter, let skipped = player?.skipNotice {
+                    skipNote(skipped)
+                }
+            }
             Text(durationLabel)
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(p.text3).fixedSize()
@@ -67,6 +73,24 @@ struct PlayerBar: View {
         .padding(.horizontal, 10).padding(.vertical, 4)
         .background(Capsule().fill(p.card.opacity(0.92)))
         .allowsHitTesting(false)
+    }
+
+    /// 播放跳过了一句合成失败的句子：“第 N 句合成失败，已跳过 · 重试”，点“重试”重新合成它。
+    private func skipNote(_ s: SkippedSegment) -> some View {
+        HStack(spacing: 6) {
+            AWIcon("status-failed", size: 12)
+            Text(ChapterPlayer.skipText(s)).font(.system(size: 11.5, weight: .medium))
+            Text("·").foregroundStyle(p.text3)
+            Button("重试") {
+                player?.dismissSkipNotice()
+                Task { await model.renderer?.regenerate(s.segmentId) }
+            }
+            .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.accent)
+            .help("重新合成这一句")
+        }
+        .foregroundStyle(p.red)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(Capsule().fill(p.card.opacity(0.95)))
     }
 
     /// 等的那一句合成失败了：渲染器不会自动再试，要用户点句子上的“重试”。

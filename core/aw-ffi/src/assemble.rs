@@ -26,21 +26,37 @@ const PLAN_CACHE_CHAPTERS: usize = 16;
 /// 句级分析缓存最多条数（每条约 100 字节，20 万条约 20 MB），满了按先进先出淘汰。
 const ANALYSIS_CACHE_ENTRIES: usize = 200_000;
 
-/// 从项目读出的一章：已去掉就绪的空白句。
+/// 播放流 / 时间线的选项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
+pub struct StreamOptions {
+    /// 合成失败的句子当作不存在（前后句之间是正常停顿），不让播放卡在它那里。
+    /// 只给播放用；导出仍然对失败句报 NotReady。
+    pub skip_failed: bool,
+}
+
+/// 从项目读出的一章：已去掉就绪的空白句（跳过模式下还去掉了失败句）。
 pub(crate) struct ChapterInput {
     pub chapter_id: i64,
     pub segments: Vec<AssemblySegment>,
     /// 第一句没有可用音频的有声句（未渲染、失败、缓存文件丢失）。
     pub first_unready: Option<usize>,
+    /// 跳过模式下去掉的失败句（按章内顺序）。
+    pub skipped: Vec<AssemblySegment>,
 }
 
 pub(crate) fn needs_audio(s: &AssemblySegment) -> bool {
     s.kind != SegmentKind::Pause
 }
 
-/// 就绪的空白句不进拼接（渲染器不给它写缓存）。
-pub(crate) fn kept(s: &AssemblySegment) -> bool {
-    !(needs_audio(s) && s.blank && s.status == SegmentStatus::Ready)
+/// 就绪的空白句不进拼接（渲染器不给它写缓存）；`skip_failed` 时失败句也不进。
+pub(crate) fn kept(s: &AssemblySegment, skip_failed: bool) -> bool {
+    let blank_ready = needs_audio(s) && s.blank && s.status == SegmentStatus::Ready;
+    !blank_ready && !skipped(s, skip_failed)
+}
+
+/// 跳过模式下要去掉的失败句。
+pub(crate) fn skipped(s: &AssemblySegment, skip_failed: bool) -> bool {
+    skip_failed && needs_audio(s) && s.status == SegmentStatus::Failed
 }
 
 /// 留下的句子里没有可用音频的有声句（未渲染、失败、缓存文件丢失）。
@@ -48,26 +64,36 @@ pub(crate) fn unready(s: &AssemblySegment) -> bool {
     needs_audio(s) && s.audio_path.is_none()
 }
 
-/// 读一章的拼接输入。
+/// 读一章的拼接输入（导出口径：失败句算未就绪）。
 pub(crate) fn load_chapter(
     project: &aw_project::Project,
     chapter_id: i64,
+) -> Result<ChapterInput, AudioError> {
+    load_chapter_with(project, chapter_id, StreamOptions::default())
+}
+
+/// 读一章的拼接输入。
+pub(crate) fn load_chapter_with(
+    project: &aw_project::Project,
+    chapter_id: i64,
+    opts: StreamOptions,
 ) -> Result<ChapterInput, AudioError> {
     if !project.has_chapter(chapter_id)? {
         return Err(AudioError::Invalid {
             message: format!("章不存在：{chapter_id}"),
         });
     }
-    let segments: Vec<AssemblySegment> = project
+    let (skipped, rest): (Vec<_>, Vec<_>) = project
         .assembly_segments(chapter_id)?
         .into_iter()
-        .filter(kept)
-        .collect();
+        .partition(|s| skipped(s, opts.skip_failed));
+    let segments: Vec<AssemblySegment> = rest.into_iter().filter(|s| kept(s, false)).collect();
     let first_unready = segments.iter().position(unready);
     Ok(ChapterInput {
         chapter_id,
         segments,
         first_unready,
+        skipped,
     })
 }
 
@@ -75,9 +101,10 @@ pub(crate) fn load_chapter(
 pub(crate) fn load_from(
     project: &Project,
     chapter_id: i64,
+    opts: StreamOptions,
 ) -> Result<(PathBuf, ChapterInput), AudioError> {
     let guard = project.lock()?;
-    let input = load_chapter(&guard, chapter_id)?;
+    let input = load_chapter_with(&guard, chapter_id, opts)?;
     Ok((guard.path().to_path_buf(), input))
 }
 
@@ -296,6 +323,15 @@ pub struct TimelineEntry {
     pub end_ms: u64,
 }
 
+/// 播放时跳过的失败句：`at_ms` 是它原来所在的位置（下一句的起点；后面没有句子时是可播放部分的末尾）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SkippedSegment {
+    pub segment_id: i64,
+    /// 章内第几句（从 1 起，和界面上的句号一致）。
+    pub segment_index: u32,
+    pub at_ms: u64,
+}
+
 /// 章时间线。`complete` 为 false 时只含已就绪的前缀（播放到那里会等渲染）。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChapterTimeline {
@@ -303,14 +339,57 @@ pub struct ChapterTimeline {
     pub complete: bool,
     /// 可播放部分的时长（整章时含章首、章尾停顿）。
     pub duration_ms: u64,
+    /// 跳过模式下可播放部分里被跳过的失败句（按顺序）；默认模式为空。
+    pub skipped: Vec<SkippedSegment>,
+}
+
+/// 可播放部分里被跳过的失败句及其位置。
+fn skipped_entries(input: &ChapterInput, planned: &Planned) -> Vec<SkippedSegment> {
+    let end = input.first_unready.unwrap_or(input.segments.len());
+    let used = &input.segments[..end];
+    let limit_idx = input.segments.get(end).map(|s| s.idx);
+    let starts: HashMap<i64, u64> = planned
+        .plan
+        .timeline
+        .iter()
+        .map(|e| (e.segment_id, e.start_ms))
+        .collect();
+    let duration = planned.samples_to_ms(planned.limit);
+    input
+        .skipped
+        .iter()
+        .filter(|s| limit_idx.is_none_or(|l| s.idx < l))
+        .map(|s| {
+            let at_ms = used
+                .iter()
+                .filter(|u| u.idx > s.idx)
+                .find_map(|u| starts.get(&u.id).copied())
+                .unwrap_or(duration);
+            SkippedSegment {
+                segment_id: s.id,
+                segment_index: s.idx + 1,
+                at_ms,
+            }
+        })
+        .collect()
 }
 
 #[uniffi::export]
 impl Project {
+    /// 章时间线（导出口径：失败句算未就绪）。见 `chapter_timeline_with`。
+    pub fn chapter_timeline(&self, chapter_id: i64) -> Result<ChapterTimeline, AudioError> {
+        self.chapter_timeline_with(chapter_id, StreamOptions::default())
+    }
+
     /// 章时间线：每句在章内的起止毫秒（播放高亮、字幕用）。要读这一章的缓存音频，
     /// 第一次可能要几百毫秒（之后有缓存），请在后台线程调用。
-    pub fn chapter_timeline(&self, chapter_id: i64) -> Result<ChapterTimeline, AudioError> {
-        let (path, input) = load_from(self, chapter_id)?;
+    /// 和 `ChapterStream::open_with` 用同样的 `opts`，两者的计划才一致。
+    pub fn chapter_timeline_with(
+        &self,
+        chapter_id: i64,
+        opts: StreamOptions,
+    ) -> Result<ChapterTimeline, AudioError> {
+        let (path, input) = load_from(self, chapter_id, opts)?;
         let planned = planned_chapter(&path, &input)?;
         Ok(ChapterTimeline {
             entries: planned
@@ -325,6 +404,7 @@ impl Project {
                 .collect(),
             complete: planned.complete,
             duration_ms: planned.samples_to_ms(planned.limit),
+            skipped: skipped_entries(&input, &planned),
         })
     }
 }
