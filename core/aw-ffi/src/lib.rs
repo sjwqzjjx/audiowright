@@ -6,6 +6,7 @@
 
 mod assemble;
 mod audio_errors;
+mod book_mode;
 mod cache;
 mod casting;
 mod casting_types;
@@ -28,6 +29,7 @@ mod stream_source;
 
 pub use assemble::{ChapterTimeline, SkippedSegment, StreamOptions, TimelineEntry};
 pub use audio_errors::AudioError;
+pub use book_mode::NarrationMode;
 pub use cache::CacheUsage;
 pub use casting::{
     ApplyCastingResult, CastingDecision, CastingError, CastingEvent, CastingJobInfo,

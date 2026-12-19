@@ -15,8 +15,9 @@ use crate::ProjectError;
 /// v3：书的“建完”标记；v4：句子的内容版本号 rev（渲染结果写回时比对）和合成时的模型档位；
 /// v5：M2 选角（句子的情绪、强度、说话人锁定，角色扩展列，选角任务与草稿表）；
 /// v6：草稿角色的“互为别名”合并建议；
-/// v7：M2 多声音（单句换声音、按书累计的云端花费与上限，单位微元 = 百万分之一元）。
-pub const SCHEMA_VERSION: u32 = 7;
+/// v7：M2 多声音（单句换声音、按书累计的云端花费与上限，单位微元 = 百万分之一元）；
+/// v8：书的朗读模式（单人 / 多人）与云端选角首次发送确认过的主机名。
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -188,6 +189,15 @@ ALTER TABLE book ADD COLUMN cloud_spent_micro INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE book ADD COLUMN cloud_limit_micro INTEGER;
 ";
 
+/// v7 → v8：朗读模式默认单人；已有非旁白角色说话的书（选过角）记为多人。
+const MIGRATE_V8: &str = "
+ALTER TABLE book ADD COLUMN narration_mode TEXT NOT NULL DEFAULT 'single';
+ALTER TABLE book ADD COLUMN casting_consent_host TEXT;
+UPDATE book SET narration_mode = 'multi' WHERE id IN (
+    SELECT k.book_id FROM character k JOIN segment s ON s.character_id = k.id
+    WHERE k.is_narrator = 0 AND s.kind = 'Dialogue');
+";
+
 pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
     conn.execute_batch(SCHEMA_V1)?;
     conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
@@ -222,6 +232,9 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     }
     if version < 7 {
         tx.execute_batch(MIGRATE_V7)?;
+    }
+    if version < 8 {
+        tx.execute_batch(MIGRATE_V8)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

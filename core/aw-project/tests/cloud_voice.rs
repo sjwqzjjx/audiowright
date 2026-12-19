@@ -108,7 +108,9 @@ fn downgrade(path: &std::path::Path, version: u32) -> Snapshot {
            VALUES ('张三', 'male', 'adult', '[\"三哥\"]');
          ALTER TABLE segment DROP COLUMN voice_override;
          ALTER TABLE book DROP COLUMN cloud_spent_micro;
-         ALTER TABLE book DROP COLUMN cloud_limit_micro;",
+         ALTER TABLE book DROP COLUMN cloud_limit_micro;
+         ALTER TABLE book DROP COLUMN narration_mode;
+         ALTER TABLE book DROP COLUMN casting_consent_host;",
     )
     .unwrap();
     if version < 6 {
@@ -125,7 +127,7 @@ fn downgrade(path: &std::path::Path, version: u32) -> Snapshot {
 
 #[test]
 fn migrate_v5_and_v6_to_v7_keep_data() {
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
     for from in [5, 6] {
         let dir = tempfile::tempdir().unwrap();
         let (path, _) = common::create(dir.path(), common::SAMPLE);
@@ -136,7 +138,7 @@ fn migrate_v5_and_v6_to_v7_keep_data() {
         let v: u32 = conn
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7, "从 v{from} 升级");
+        assert_eq!(v, SCHEMA_VERSION, "从 v{from} 升级");
         assert_eq!(snapshot(&conn, true), before, "从 v{from} 升级不丢数据");
         assert!(columns(&conn, "segment").contains(&"voice_override".to_string()));
         let (spent, limit): (i64, Option<i64>) = conn
