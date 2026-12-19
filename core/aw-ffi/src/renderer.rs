@@ -140,6 +140,15 @@ impl aw_render::RenderListener for ListenerAdapter {
             },
             E::EngineUnavailable { message } => CoreEvent::EngineUnavailable { message },
             E::StorageUnavailable { message } => CoreEvent::StorageUnavailable { message },
+            E::CloudSpendLimitReached {
+                spent_micro,
+                limit_micro,
+                message,
+            } => CoreEvent::CloudSpendLimitReached {
+                spent_micro_yuan: spent_micro,
+                limit_micro_yuan: limit_micro,
+                message,
+            },
             E::Idle => CoreEvent::Idle,
         };
         self.0.on_event(event);

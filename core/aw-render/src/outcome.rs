@@ -28,6 +28,10 @@ impl Scheduler {
             return Ok(());
         }
         self.in_flight.remove(&job.id);
+        self.release(job.cost);
+        if matches!(outcome, Ok(Ok(_))) {
+            self.charge(job.cost)?;
+        }
         match outcome {
             // 中止的请求在取消时已经处理过；走到这里说明是丢失的竞态，按待合成处理
             Err(_aborted) => self.project.mark_pending(job.id, job.rev).map(drop),
@@ -44,7 +48,7 @@ impl Scheduler {
                         let info = ReadyInfo {
                             render_key: Some(job.key),
                             model_id: Some(model_id),
-                            model_profile: Some(self.model_profile.clone()),
+                            model_profile: Some(job.profile.clone()),
                             duration_ms: ms,
                         };
                         self.ready(job.id, job.chapter_id, job.rev, &info, false)

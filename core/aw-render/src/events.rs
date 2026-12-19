@@ -40,6 +40,13 @@ pub enum RenderEvent {
     StorageUnavailable {
         message: String,
     },
+    /// 本书云端花费到了上限：循环已暂停（在飞的做完），提高上限后调 `resume()` 继续。
+    /// 金额单位微元（百万分之一元）；`message` 是可以直接显示的中文。
+    CloudSpendLimitReached {
+        spent_micro: u64,
+        limit_micro: u64,
+        message: String,
+    },
     /// 没有可做的事了。
     Idle,
 }

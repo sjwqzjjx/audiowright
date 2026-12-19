@@ -21,9 +21,16 @@ mod lock;
 mod outcome;
 mod progress;
 mod renderer;
+mod routing;
 mod scheduler;
+mod spend;
 
 pub use engine::{Synth, SynthAudio, SynthError, SynthRequest};
 pub use events::{RenderEvent, RenderListener};
 pub use lock::LOCK_FILE;
 pub use renderer::{RenderError, Renderer, RendererConfig};
+pub use routing::{
+    CloudEstimate, CloudOptions, DEFAULT_CLOUD_CONCURRENCY, EstimateOptions, billable_chars,
+    cloud_cost_micro, estimate_cloud_cost,
+};
+pub use spend::format_yuan;

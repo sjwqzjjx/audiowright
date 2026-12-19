@@ -46,6 +46,7 @@ impl Scheduler {
                 self.paused = false;
                 self.engine_down = false;
                 self.idle_sent = false;
+                self.reload_spend();
             }
             Command::Regenerate(seg, reply) => {
                 let r = self.regenerate(seg).map_err(RenderError::from);
@@ -83,6 +84,7 @@ impl Scheduler {
         for id in ids {
             if let Some(f) = self.in_flight.remove(&id) {
                 f.abort.abort();
+                self.release(f.cost);
                 // 句子期间被改过或删掉时不动它（改过的已是 Stale）
                 self.project.mark_pending(id, f.rev)?;
             }
