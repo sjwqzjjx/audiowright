@@ -337,3 +337,23 @@ final class OnceRecorder: @unchecked Sendable {
         return ids.allSatisfy { current[$0]?.count == 1 } && Set(current.keys) == Set(ids)
     }
 }
+
+/// 假 JSON 生成器：返回 {"echo":<user 的字节数>}；user 含 FAIL 抛普通错误，含 TRUNC 抛 generationFailed，
+/// 含 SLOW 时每 10 ms 检查一次取消、共等 2 秒。
+struct FakeJsonGenerator: JsonGenerator {
+    struct Failure: Error, CustomStringConvertible {
+        var description: String { "假生成器按要求失败" }
+    }
+
+    func generate(_ job: LlmJob) async throws -> LlmGeneration {
+        if job.user.contains("FAIL") { throw Failure() }
+        if job.user.contains("TRUNC") { throw InferenceError(.generationFailed, "输出达到 maxTokens 仍未结束") }
+        if job.user.contains("SLOW") {
+            for _ in 0..<200 {
+                try Task.checkCancellation()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        return LlmGeneration(text: #"{"echo":\#(job.user.utf8.count)}"#, promptTokens: 7, outputTokens: 3)
+    }
+}
