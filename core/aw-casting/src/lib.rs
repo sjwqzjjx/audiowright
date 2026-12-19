@@ -9,3 +9,13 @@ mod rules;
 
 pub use line::{Line, LineKind, lines_from_segments};
 pub use rules::{HintSource, RuleHint, rule_hints};
+
+mod batch;
+mod prompt;
+mod roster;
+mod schema;
+
+pub use batch::{Batch, make_batches};
+pub use prompt::{lines_prompt, render_batch, roster_prompt, unknown_speaker};
+pub use roster::{Roster, RosterEntry, normalize_name};
+pub use schema::{Verdict, lines_schema, parse_lines, parse_roster, roster_schema};
