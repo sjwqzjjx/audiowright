@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+// 播放器流程：等待渲染时缓冲并提示、点句播放、上下句、跳转丢弃旧块、章末进下一个朗读章、倍速。
+
+import AWCore
+import AWInferenceProtocol
+import XCTest
+@testable import Audiowright
+
+@MainActor
+final class ChapterPlayerFlowTests: XCTestCase {
+    private var tmp: TempDir!
+    private var controller: RenderController?
+
+    override func setUp() async throws { tmp = try TempDir("aw-player-flow") }
+
+    override func tearDown() async throws {
+        await controller?.shutdown()
+        controller = nil
+        tmp = nil
+    }
+
+    private static let chapterText = "第一章 开始\n甲走进屋子。\n乙说：“你来了。”\n丙一直没有说话。\n丁把门关上了。\n"
+
+    private func open(_ text: String, engine: ToneEngine) async throws -> (ProjectStore, RenderController) {
+        let store = try await ProjectStore.open(url: try await tmp.createProject(text))
+        let c = RenderController(store: store, engine: engine,
+                                 profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 2))
+        controller = c
+        _ = await c.start()
+        return (store, c)
+    }
+
+    private func waitChapter(_ store: ProjectStore, _ id: Int64, ready: (RenderStatus) -> Bool) async throws {
+        try await waitUntil("章进度", timeout: 30) { store.chapterStatus[id].map(ready) ?? false }
+    }
+
+    private func timeline(_ store: ProjectStore, _ chapter: Int64) async throws -> ChapterTimeline {
+        let project = store.project
+        return try await Task.detached { try project.chapterTimeline(chapterId: chapter) }.value
+    }
+
+    private func makePlayer(_ store: ProjectStore, _ log: HookLog) throws -> (ChapterPlayer, OfflineDriver) {
+        let output = try AudioOutput(offline: true)
+        let player = ChapterPlayer(project: store.project, output: output, hooks: log.hooks, ticking: false)
+        return (player, OfflineDriver(player: player, output: output))
+    }
+
+    func testWaitingForRenderBuffersHintsAndResumes() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 2)  // 标题和第一句放行，后面的等
+        let (store, _) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 2 }
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.run { $0.state == .buffering && !log.hints.isEmpty && $0.waitingFor != nil }
+        let waiting = try XCTUnwrap(player.waitingFor)
+        XCTAssertEqual(log.hints.first, waiting)
+        XCTAssertEqual(store.segments.firstIndex { $0.id == waiting }, 2, "等的是第二句正文")
+
+        engine.release()
+        try await driver.run { $0.state == .stopped }
+        let full = try await timeline(store, chapter)
+        XCTAssertTrue(full.complete)
+        XCTAssertEqual(driver.highlights, full.entries.map(\.segmentId), "补上后接着播，高亮不跳错")
+        XCTAssertNil(player.error)
+    }
+
+    func testPlaySegmentStartsAtItsTimelineStart() async throws {
+        let (store, _) = try await open(Self.chapterText, engine: ToneEngine())
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready == $0.total }
+        let line = try await timeline(store, chapter)
+        let target = line.entries[3]
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(segment: target.segmentId, chapter: chapter)
+        XCTAssertEqual(player.currentSegmentID, target.segmentId)
+        XCTAssertEqual(player.positionMs, target.startMs)
+        try await driver.advance(3)
+        XCTAssertEqual(driver.highlights.first, target.segmentId)
+        XCTAssertGreaterThanOrEqual(player.positionMs, target.startMs)
+    }
+
+    func testStepMovesToNeighbor() async throws {
+        let (store, _) = try await open(Self.chapterText, engine: ToneEngine())
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready == $0.total }
+        let ids = try await timeline(store, chapter).entries.map(\.segmentId)
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.run { $0.currentSegmentID == ids[0] }
+        await player.step(1)
+        XCTAssertEqual(player.currentSegmentID, ids[1])
+        await player.step(1)
+        XCTAssertEqual(player.currentSegmentID, ids[2])
+        await player.step(-1)
+        XCTAssertEqual(player.currentSegmentID, ids[1])
+        player.pause()
+        await player.step(1)
+        XCTAssertEqual(player.state, .paused, "暂停时跳句保持暂停")
+        XCTAssertEqual(player.currentSegmentID, ids[2])
+    }
+
+    func testStaleFetchAfterSeekIsDropped() async throws {
+        let (store, _) = try await open(Self.chapterText, engine: ToneEngine())
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready == $0.total }
+        let line = try await timeline(store, chapter)
+        let last = try XCTUnwrap(line.entries.last)
+        let log = HookLog()
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        await player.play(segment: last.segmentId, chapter: chapter)
+        try await driver.advance(3)
+        XCTAssertEqual(driver.highlights, [last.segmentId])
+        XCTAssertGreaterThanOrEqual(player.positionMs, last.startMs)
+    }
+
+    func testAdvancesOnlyToNarratedChapter() async throws {
+        let (store, c) = try await open(TestBooks.big(chapters: 3, sentences: 2), engine: ToneEngine())
+        let ids = store.chapters.map(\.id)
+        try store.project.setChapterNarrate(chapterId: ids[1], narrate: false)
+        await c.enqueueBook()
+        try await waitChapter(store, ids[0]) { $0.ready == $0.total }
+        await store.refreshAllStatuses()
+        try await waitUntil("第三章合成完", timeout: 30) {
+            Task { await store.refreshAllStatuses() }
+            return store.chapterStatus[ids[2]].map { $0.ready == $0.total && $0.total > 0 } ?? false
+        }
+        let chapters = try store.project.chapters()
+        XCTAssertNil(ChapterPlayer.nextNarrated(after: ids[2], in: chapters))
+        XCTAssertEqual(ChapterPlayer.nextNarrated(after: ids[0], in: chapters), ids[2])
+        let log = HookLog()
+        log.next = { ChapterPlayer.nextNarrated(after: $0, in: chapters) }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: ids[0])
+        try await driver.run { $0.chapterID == ids[2] && $0.currentSegmentID != nil }
+        XCTAssertEqual(log.changed, [ids[2]])
+        try await driver.run { $0.state == .stopped }
+        XCTAssertEqual(log.changed, [ids[2]], "最后一章播完就停")
+    }
+
+    func testRateMenuValues() async throws {
+        let (store, _) = try await open(Self.chapterText, engine: ToneEngine())
+        let log = HookLog()
+        let (player, _) = try makePlayer(store, log)
+        player.setRate(1.5)
+        XCTAssertEqual(player.rate, 1.5)
+        XCTAssertEqual(player.output.rate, 1.5)
+        player.setRate(3)
+        XCTAssertEqual(player.rate, 2)
+        player.setRate(1.2)
+        XCTAssertEqual(player.rate, 1.25)
+    }
+}

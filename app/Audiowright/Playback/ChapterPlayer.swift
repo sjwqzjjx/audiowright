@@ -61,7 +61,7 @@ final class ChapterPlayer {
     @ObservationIgnored private var retryAt: ContinuousClock.Instant?
     @ObservationIgnored private var lastHint: Int64?
     @ObservationIgnored private var lastTimelineRefresh: ContinuousClock.Instant?
-    @ObservationIgnored private var refreshingTimeline = false
+    @ObservationIgnored private var timelineTask: Task<Void, Never>?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private let ticking: Bool
 
@@ -209,7 +209,15 @@ final class ChapterPlayer {
 
     /// 等在飞的拉取全部做完（测试用）。
     func settle() async {
-        while fetching, let task = inflight { await task.value }
+        while true {
+            if let task = timelineTask {
+                await task.value
+            } else if fetching, let task = inflight {
+                await task.value
+            } else {
+                return
+            }
+        }
     }
 
     private func updatePosition(played: Int64) {
@@ -304,6 +312,7 @@ final class ChapterPlayer {
         scheduledFrames += frames
         deliveredMs += block.endMs - block.startMs
         output.schedule(buffer)
+        if let line = timeline, !line.complete, block.endMs > line.lastEndMs { refreshTimeline() }
         if state == .buffering, wantsPlay {
             do {
                 try output.play()
@@ -322,19 +331,25 @@ final class ChapterPlayer {
         durationMs = line.complete ? line.durationMs : max(line.durationMs, durationMs)
     }
 
-    /// 时间线不完整、播到它的末尾附近时重读（新句子就绪了）。
+    /// 时间线不完整、播到它的末尾附近时重读（节流）。
     private func maybeRefreshTimeline() {
-        guard let line = timeline, !line.complete, !refreshingTimeline, let chapter = chapterID else { return }
+        guard let line = timeline, !line.complete else { return }
         if let last = lastTimelineRefresh, ContinuousClock.now - last < Self.timelineRefreshInterval { return }
         guard positionMs + UInt64(Self.blockMs) * 2 >= line.lastEndMs else { return }
-        refreshingTimeline = true
+        refreshTimeline()
+    }
+
+    /// 重读时间线（新句子就绪了）。拉到的块越过已知时间线时立刻调用，否则高亮会停在旧前缀的最后一句。
+    private func refreshTimeline() {
+        guard timelineTask == nil, let chapter = chapterID else { return }
         lastTimelineRefresh = .now
         let gen = generation
-        Task {
-            defer { self.refreshingTimeline = false }
-            guard let fresh = try? await BlockFetcher.timeline(project: self.project, chapter: chapter),
-                  gen == self.generation else { return }
+        timelineTask = Task {
+            let fresh = try? await BlockFetcher.timeline(project: self.project, chapter: chapter)
+            self.timelineTask = nil
+            guard let fresh, gen == self.generation else { return }
             self.apply(fresh)
+            self.updatePosition(played: self.output.playedFrames)
         }
     }
 
@@ -353,6 +368,7 @@ final class ChapterPlayer {
         waitingFor = nil
         lastHint = nil
         lastTimelineRefresh = nil
+        timelineTask = nil
     }
 
     private func fail(_ error: Error) {

@@ -54,13 +54,22 @@ struct OfflineDriver {
         self.output = output
     }
 
+    /// 只走 n 步（不要求结束）。
+    mutating func advance(_ n: Int) async throws {
+        for _ in 0..<n { try await step() }
+    }
+
+    private mutating func step() async throws {
+        if player.state == .playing { try output.renderOffline(frames: 1_200) }
+        player.tick()
+        await player.settle()
+        if let id = player.currentSegmentID, highlights.last != id { highlights.append(id) }
+    }
+
     /// 走 steps 步或直到 until 成立。
     mutating func run(steps: Int = 20_000, until done: (ChapterPlayer) -> Bool) async throws {
         for _ in 0..<steps {
-            if player.state == .playing { try output.renderOffline(frames: 1_200) }
-            player.tick()
-            await player.settle()
-            if let id = player.currentSegmentID, highlights.last != id { highlights.append(id) }
+            try await step()
             if done(player) { return }
             if player.state == .buffering { try await Task.sleep(for: .milliseconds(20)) }
         }
