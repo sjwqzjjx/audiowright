@@ -29,6 +29,17 @@ static CHAPTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
     ))
 });
 
+/// 英文书常见的正文开篇标题（不参与 TXT 的标题识别，只用于前置页判断的“正文保护”）。
+static PROLOGUE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile(r"^(?i:(prologue|epilogue|chapter\s+\w+)\b)"));
+
+/// 标题像正文章节或卷（第X章、Chapter N、序章、楔子、Part N、Prologue）。
+pub(crate) fn is_body_heading(title: &str) -> bool {
+    let t = title.trim();
+    let is = |re: &LazyLock<Option<Regex>>| re.as_ref().is_some_and(|r| r.is_match(t));
+    is(&CHAPTER) || is(&VOLUME) || is(&PROLOGUE)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Volume,

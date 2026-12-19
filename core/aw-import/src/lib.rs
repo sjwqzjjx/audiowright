@@ -10,6 +10,7 @@ mod encoding;
 mod epub;
 mod error;
 mod headings;
+mod matter;
 mod model;
 mod stats;
 mod txt;

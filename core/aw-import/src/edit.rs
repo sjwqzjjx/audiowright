@@ -98,6 +98,7 @@ pub fn split_at(
         title: title.to_string(),
         chapter_kind: kind,
         narrate: kind == ChapterKind::Body,
+        maybe_front: false,
         source_ref: None,
         paragraphs: cut..n.paragraphs.end,
         ..n.clone()
