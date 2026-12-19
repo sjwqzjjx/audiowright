@@ -121,7 +121,9 @@ final class RenderController {
         await stopRenderer()
         var stale = false
         if let voice { stale = await store.writeVoice(voice) }
-        if target.modelID != profile.modelID { stale = await markStale(unless: target) || stale }
+        // 每次启动前都按当前档位核对一次：项目关着时档位变了（改了内存上限、8 GB 机器自动降档），
+        // 打开时也要把旧档位合成的句子标过时。档位一致时 UPDATE 命中 0 行，不写库。
+        stale = await markStale(unless: target) || stale
         profile = target
         guard !closed else { return false }
         do {
@@ -135,13 +137,13 @@ final class RenderController {
         return true
     }
 
-    /// 换了模型档位：别的档位合成的就绪句标过时，按新档位重做（只改通道数不需要）。
+    /// 别的档位合成的就绪句标过时，按当前档位重做（只改通道数不影响）。返回是否真的标了句子。
     private func markStale(unless target: RenderProfile) async -> Bool {
         let project = store.project
         let id = target.modelID.rawValue
         do {
-            _ = try await Task.detached { try project.markStaleUnlessProfile(modelProfile: id) }.value
-            return true
+            let changed = try await Task.detached { try project.markStaleUnlessProfile(modelProfile: id) }.value
+            return changed > 0
         } catch {
             lastError = "换模型后没能标记要重做的句子：\(CoreErrorText.message(error))"
             return false

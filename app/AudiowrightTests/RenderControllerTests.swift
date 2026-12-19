@@ -116,4 +116,42 @@ final class RenderControllerTests: XCTestCase {
         c.queueVisible = true
         try await waitUntil("打开抽屉后读到队列") { c.volumeSummaries.count == 2 }
     }
+
+    /// 跨段 I-1：项目关着时档位变了，再打开时旧档位合成的句子要标过时、按新档位重做。
+    func testProfileChangedWhileClosedMarksStaleOnStart() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("旧档位合成完") { store.segments.allSatisfy { $0.status == .ready } }
+        let firstPass = engine.callCount
+        await c.shutdown()
+        controller = nil
+
+        let reopened = try await ProjectStore.open(url: store.url)
+        let bigger = RenderProfile(modelID: .qwen3CustomVoice1_7B, lanes: 1)
+        let c2 = RenderController(store: reopened, engine: engine, profile: bigger)
+        controller = c2
+        let started = await c2.start()
+        XCTAssertTrue(started, c2.lastError ?? "")
+        try await waitUntil("按新档位重做") { engine.callCount >= firstPass * 2 }
+        try await waitUntil("再次全部就绪") { reopened.segments.allSatisfy { $0.status == .ready } }
+    }
+
+    /// 档位没变时重新打开不应重做任何句子。
+    func testSameProfileOnReopenKeepsReadySegments() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("合成完") { store.segments.allSatisfy { $0.status == .ready } }
+        let firstPass = engine.callCount
+        await c.shutdown()
+        controller = nil
+
+        let reopened = try await ProjectStore.open(url: store.url)
+        let c2 = RenderController(store: reopened, engine: engine, profile: profile)
+        controller = c2
+        let started = await c2.start()
+        XCTAssertTrue(started, c2.lastError ?? "")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(engine.callCount, firstPass, "档位没变却重做了")
+        XCTAssertTrue(reopened.segments.allSatisfy { $0.status == .ready })
+    }
 }
