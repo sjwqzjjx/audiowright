@@ -67,6 +67,12 @@ extension AppModel {
         await perform(costConfirmAction)
     }
 
+    /// 费用确认里的“换成本机声音”：换完再做确认前要做的事（换声音已经重启了渲染器，继续不用再做）。
+    func replaceCloudVoicesThenContinue() async {
+        await replaceCloudVoices()
+        if costConfirmAction != .resume { await perform(costConfirmAction) }
+    }
+
     private func perform(_ action: CostConfirmAction) async {
         switch action {
         case .generateBook: await renderer?.enqueueBook()

@@ -67,8 +67,12 @@ private struct JobCard: View {
                     .buttonStyle(PrimaryButtonStyle(height: 30))
             case .running:
                 progress
+                if casting.runningElsewhere {
+                    Text("这本书正在另一个窗口选角；那边结束后再回来查看。").font(.system(size: 12)).foregroundStyle(p.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Button { casting.pause() } label: { Text("暂停").frame(maxWidth: .infinity) }
-                    .buttonStyle(GhostButtonStyle(height: 28))
+                    .buttonStyle(GhostButtonStyle(height: 28)).disabled(casting.runningElsewhere)
             case .paused(let reason):
                 progress
                 if let reason { Text(reason).font(.system(size: 12)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true) }
@@ -196,6 +200,12 @@ private struct CharacterList: View {
         }
     }
 
+    /// “女 · 青年”；都不知道时 nil。
+    static func traits(_ c: CharacterInfo) -> String? {
+        let parts = [c.gender.label, c.age.label].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private func row(_ c: CharacterInfo) -> some View {
         let voice = VoiceCatalog.option(c.voiceId ?? store.voiceID)
         let key = "char-\(c.id)"
@@ -203,8 +213,19 @@ private struct CharacterList: View {
             HStack(spacing: 6) {
                 VoiceBall(color: p.role(store.colorIndex(of: c.id)), size: 12)
                 Text(c.name).font(.system(size: 12.5, weight: .semibold))
-                Text("\(c.lineCount) 句").font(.system(size: 11).monospacedDigit()).foregroundStyle(p.text3)
+                if let traits = Self.traits(c) {
+                    Text(traits).font(.system(size: 11)).foregroundStyle(p.text3).help("AI 推断的性别和年龄段")
+                }
+                // 旁白不按台词计数（旁白句不归到角色），不显示“0 句”
+                if !c.isNarrator {
+                    Text("\(c.lineCount) 句").font(.system(size: 11).monospacedDigit()).foregroundStyle(p.text3)
+                }
                 Spacer()
+                if let confidence = c.avgConfidence {
+                    Text("置信 \(Int((confidence * 100).rounded()))%").font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(confidence < 0.6 ? p.amber : p.text3)
+                        .help("AI 判给这个角色的台词的平均把握；偏低时建议逐句检查说话人")
+                }
             }
             HStack(spacing: 6) {
                 DropdownField(title: c.voiceId == nil ? "跟随旁白（\(voice.name)）" : voice.name,
@@ -216,8 +237,10 @@ private struct CharacterList: View {
                         model.afterEdit()
                     }
                 }
+                let held = model.renderer?.isHeldForCasting == true
                 AuditionButton(isPlaying: model.voicePreview.playingID == key, size: 30,
-                               help: voice.isCloud ? "云端声音不能在本机试听" : "用 \(c.name) 的一句台词试听") {
+                               help: voice.isCloud ? "云端声音不能在本机试听"
+                                   : held ? "选角进行中，暂时不能试听" : "用 \(c.name) 的一句台词试听") {
                     Task {
                         let sample = await store.write { try $0.characterSampleSegment(characterId: c.id) }
                         guard let id = sample.flatMap({ $0 }) else {
@@ -227,7 +250,7 @@ private struct CharacterList: View {
                         await CharacterVoices.audition(model: model, store: store, segmentID: id, voiceID: voice.id, key: key)
                     }
                 }
-                .disabled(voice.isCloud)
+                .disabled(voice.isCloud || held)
             }
         }
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
+import AWCore
 import SwiftUI
 
 /// 渲染暂停类横幅：云端声音被拦、花费到上限、合成卡住。不能关，只能按按钮处理。
@@ -11,22 +12,32 @@ struct RenderAlertBanners: View {
         if let renderer = model.renderer {
             VStack(spacing: 8) {
                 if let block = renderer.cloudBlock {
-                    ActionBanner(icon: "cloud-engine", text: "\(block.message)（\(block.segments) 句在等）") {
+                    ActionBanner(icon: "cloud-engine", text: Self.blockedText(block, localOnly: model.settings.localOnly)) {
                         Button("换成本机声音") { Task { await model.replaceCloudVoices() } }
                             .buttonStyle(PrimaryButtonStyle(height: 28))
                             .help("把本书用到的云端声音换成相近的本机声音，然后接着合成")
                         Button("去设置") { model.openSettings(.cloud) }.buttonStyle(GhostButtonStyle(height: 28))
                     }
                 }
-                if let message = renderer.spendLimitMessage {
-                    ActionBanner(icon: "status-needs-review", text: message) {
-                        Button("去设置") { model.openSettings(.cloud) }.buttonStyle(GhostButtonStyle(height: 28))
-                            .help("在设置 › 云端引擎里提高上限，保存后自动继续")
+                if renderer.spendLimitMessage != nil {
+                    if model.spendNeedsConfirm {
+                        ActionBanner(icon: "cloud-engine", text: "有句子要用云端声音合成，费用还没确认，合成已暂停。") {
+                            Button("查看费用") { Task { await model.reviewCostToResume() } }
+                                .buttonStyle(PrimaryButtonStyle(height: 28))
+                                .help("先看预计费用，确认后接着合成")
+                            Button("换成本机声音") { Task { await model.replaceCloudVoices() } }
+                                .buttonStyle(GhostButtonStyle(height: 28))
+                        }
+                    } else {
+                        ActionBanner(icon: "status-needs-review", text: Self.limitText(renderer.spendLimitMicro)) {
+                            Button("去设置") { model.openSettings(.cloud) }.buttonStyle(GhostButtonStyle(height: 28))
+                                .help("在设置 › 云端引擎里提高每本书上限，回来点“查看费用”确认后继续")
+                        }
                     }
                 }
                 if let since = renderer.stalledSinceMs {
                     ActionBanner(icon: "status-needs-review",
-                                 text: "合成已经 \(Format.duration(ms: since)) 没有进展，可能卡住了。可以导出诊断包反馈问题（不含书的正文和密钥）。") {
+                                 text: "合成已经\(Format.duration(ms: since))没有进展，可能卡住了。可以导出诊断包反馈问题（不含书的正文和密钥）。") {
                         Button("导出诊断包") { Task { await model.exportDiagnostics() } }
                             .buttonStyle(GhostButtonStyle(height: 28))
                     }
@@ -35,6 +46,19 @@ struct RenderAlertBanners: View {
             .padding(.bottom, renderer.cloudBlock != nil || renderer.spendLimitMessage != nil
                      || renderer.stalledSinceMs != nil ? 8 : 0)
         }
+    }
+}
+
+extension RenderAlertBanners {
+    /// 被拦的说明（不用渲染器原文：原文让用户点“继续”，而这里的按钮会自己接着合成）。
+    static func blockedText(_ block: CloudBlock, localOnly: Bool) -> String {
+        let reason = localOnly ? "开着“只用本机”" : "云端还没配好（火山引擎凭据或每本书花费上限）"
+        return "本书有 \(block.segments) 句用到云端声音，但\(reason)，合成已暂停。"
+    }
+
+    static func limitText(_ limit: UInt64?) -> String {
+        let amount = limit.map { "（\(formatMicroYuan(microYuan: $0))）" } ?? ""
+        return "本书云端花费已到每本书上限\(amount)，合成已暂停。"
     }
 }
 

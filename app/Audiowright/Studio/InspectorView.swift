@@ -82,9 +82,12 @@ struct InspectorView: View {
                                       label: { "\($0.name) · \($0.detail)" }) { v in
                             Task { await model.setVoice(v.id) }
                         }
-                        AuditionButton(isPlaying: model.voicePreview.playingID == voice.id, size: 30, help: "试听 \(voice.name)") {
+                        let held = model.renderer?.isHeldForCasting == true
+                        AuditionButton(isPlaying: model.voicePreview.playingID == voice.id, size: 30,
+                                       help: held ? "选角进行中，暂时不能试听" : "试听 \(voice.name)") {
                             model.voicePreview.toggle(voiceID: voice.id, language: store.summary.language)
                         }
+                        .disabled(held)
                     }
                 }
                 InspectorField(label: "导出格式") {

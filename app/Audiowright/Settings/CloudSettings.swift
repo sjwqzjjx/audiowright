@@ -41,12 +41,12 @@ struct CloudSettings: View {
                 Text(status).font(.system(size: 12.5)).foregroundStyle(settings.cloudUsable(secrets: model.credentials) ? p.green : p.text3)
             }
         }
-        SettingsSection(title: "费用", note: "费用按字数估算，以火山引擎账单为准。生成有声书前会先显示预计费用。") {
+        SettingsSection(title: "费用", note: "费用按字数估算，以火山引擎账单为准。每本书第一次要花钱前都会先显示预计费用，确认的金额就是这本书可花的额度。") {
             SettingsRow(title: "单价", detail: "元 / 万字符") {
                 SettingsTextField(placeholder: "5", text: $price, width: 120)
             }
-            SettingsRow(title: "每本书花费上限", detail: "元；留空表示不限。到上限时暂停合成") {
-                SettingsTextField(placeholder: "不限", text: $limit, width: 120)
+            SettingsRow(title: "每本书花费上限", detail: "元；必填，不填不会用云端合成。到上限时暂停合成") {
+                SettingsTextField(placeholder: "必填，例如 20", text: $limit, width: 120)
             }
             if let book = model.project {
                 SettingsRow(title: "本书已花费") { SpendLabel(store: book) }
@@ -55,15 +55,19 @@ struct CloudSettings: View {
         HStack {
             if let note { Text(note).font(.system(size: 12)).foregroundStyle(p.red) }
             Spacer()
-            Button("保存云端设置", action: save).buttonStyle(PrimaryButtonStyle())
+            Button("保存云端设置") { save() }.buttonStyle(PrimaryButtonStyle())
         }
         .onAppear(perform: load)
+        .onSubmit { save() }
+        // 关掉设置或切到别的页签时也保存（只在有改动且填得对时写）
+        .onDisappear { if dirty { save() } }
     }
 
     private var status: String {
         let s = model.settings
         if s.localOnly { return "只用本机（已停用云端）" }
-        return s.volcConfigured(secrets: model.credentials) ? "已配置，可以合成" : "未配置"
+        guard s.volcConfigured(secrets: model.credentials) else { return "未配置" }
+        return s.cloudSpendLimitMicro == nil ? "还没填每本书花费上限，云端不会合成" : "已配置，可以合成"
     }
 
     private func load() {
@@ -74,18 +78,31 @@ struct CloudSettings: View {
         limit = s.cloudSpendLimitMicro.map { Format.yuan(micro: $0) } ?? ""
     }
 
+    /// 输入框和已保存的值不一样。
+    private var dirty: Bool {
+        let s = model.settings
+        return endpoint.trimmingCharacters(in: .whitespaces) != s.volcEndpoint
+            || cluster.trimmingCharacters(in: .whitespaces) != s.volcCluster
+            || Format.micro(yuan: price) != s.volcPriceMicro
+            || Format.micro(yuan: limit.trimmingCharacters(in: .whitespaces)) != s.cloudSpendLimitMicro
+    }
+
     private func save() {
-        guard let priceMicro = Format.micro(yuan: price) else {
-            note = "单价要填数字，例如 5"
+        guard let priceMicro = Format.micro(yuan: price), priceMicro > 0 else {
+            note = "单价要填大于 0 的数字，例如 5"
             return
         }
         let trimmedLimit = limit.trimmingCharacters(in: .whitespaces)
         let limitMicro = trimmedLimit.isEmpty ? nil : Format.micro(yuan: trimmedLimit)
         if !trimmedLimit.isEmpty, limitMicro == nil {
-            note = "花费上限要填数字，或者留空表示不限"
+            note = "花费上限要填数字，例如 20"
             return
         }
-        note = nil
+        if limitMicro == nil, !endpoint.trimmingCharacters(in: .whitespaces).isEmpty {
+            note = "要用云端声音，先填每本书的花费上限"
+        } else {
+            note = nil
+        }
         let s = model.settings
         s.volcEndpoint = endpoint.trimmingCharacters(in: .whitespaces)
         s.volcCluster = cluster.trimmingCharacters(in: .whitespaces).isEmpty ? "volcano_tts" : cluster

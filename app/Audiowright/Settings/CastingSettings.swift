@@ -26,7 +26,7 @@ struct CastingSettings: View {
             }
         }
         SettingsSection(title: "OpenAI 兼容接口",
-                        note: "选角时会把书里的台词片段发往这个地址。每本书第一次发送前会请你确认，只显示主机名。") {
+                        note: "选角时会把书的正文（含旁白）分批发往这个地址。每本书第一次发送前会请你确认；地址的协议、主机或端口变了会再问。") {
             SettingsRow(title: "接口地址", detail: "不含 /chat/completions") {
                 SettingsTextField(placeholder: "https://…/v1", text: $settings.openAIBaseURL)
             }
@@ -36,7 +36,8 @@ struct CastingSettings: View {
             SettingsRow(title: "API Key", detail: "只存在钥匙串里；本机服务不需要时可以留空") {
                 SecretField(name: CredentialName.openAIKey, store: model.credentials, width: 190)
             }
-            SettingsRow(title: "测试连接", detail: testResult?.text) {
+            SettingsRow(title: "连接", detail: testResult?.text
+                        ?? (settings.openAIConfigured ? "发一个极小的请求，看地址、模型和 Key 能不能用" : "先填好接口地址和模型 id")) {
                 Button(testing ? "测试中…" : "测试连接", action: test).buttonStyle(GhostButtonStyle())
                     .disabled(testing || !settings.openAIConfigured)
             }

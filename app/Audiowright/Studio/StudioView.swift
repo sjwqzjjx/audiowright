@@ -79,6 +79,10 @@ enum RenderText {
     @MainActor
     static func line(_ renderer: RenderController?, store: ProjectStore) -> String {
         guard let renderer else { return "渲染器没有运行" }
+        if renderer.isHeldForCasting { return "选角中，合成已暂停：选角结束后自动继续" }
+        if renderer.state == .paused, renderer.cloudBlock != nil || renderer.spendLimitMessage != nil {
+            return "已暂停：先处理上方的提示"
+        }
         let chapter = store.selectedChapter?.displayTitle ?? ""
         let failed = renderer.failed > 0 ? "，\(renderer.failed) 句失败可重试" : ""
         if let text = state(renderer.state) { return text }
