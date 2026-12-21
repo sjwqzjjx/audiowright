@@ -41,6 +41,7 @@ impl Project {
     }
 
     /// 写一个按书保存的设置（整份替换这个键的值）。
+    /// settings_json 不是合法 JSON 时报 Corrupt，不覆写（否则别的功能存的键会全丢）。
     pub fn set_book_setting(
         &self,
         key: &str,
@@ -49,12 +50,16 @@ impl Project {
         let path = json_path(key)?;
         let text = serde_json::to_string(value)
             .map_err(|e| ProjectError::Invalid(format!("设置无法保存：{e}")))?;
-        self.conn.execute(
-            "UPDATE book SET settings_json = json_set(\
-               CASE WHEN json_valid(settings_json) THEN settings_json ELSE '{}' END, ?1, json(?2)) \
-             WHERE id = ?3",
+        let changed = self.conn.execute(
+            "UPDATE book SET settings_json = json_set(settings_json, ?1, json(?2)) \
+             WHERE id = ?3 AND json_valid(settings_json)",
             params![path, text, self.book_id],
         )?;
+        if changed == 0 {
+            return Err(ProjectError::Corrupt(
+                "书的设置已损坏，没有保存（请从备份恢复项目）".into(),
+            ));
+        }
         Ok(())
     }
 }

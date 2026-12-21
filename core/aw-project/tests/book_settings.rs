@@ -51,3 +51,22 @@ fn string_values_keep_their_type() {
     p.set_book_setting("s", &json!("123")).unwrap();
     assert_eq!(p.book_setting("s").unwrap(), Some(json!("123")));
 }
+
+/// 审查 M5：settings_json 坏了时写入报 Corrupt，不把整列覆写掉（其他功能的键会全丢）。
+#[test]
+fn refuses_to_overwrite_corrupt_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = common::create(dir.path(), common::SAMPLE);
+    let p = Project::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(path.join("project.sqlite")).unwrap();
+    conn.execute("UPDATE book SET settings_json = '{\"other\": 1,'", [])
+        .unwrap();
+    assert!(matches!(
+        p.set_book_setting("export", &json!({"loudness": "acx"})),
+        Err(aw_project::ProjectError::Corrupt(_))
+    ));
+    let raw: String = conn
+        .query_row("SELECT settings_json FROM book", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(raw, "{\"other\": 1,");
+}
