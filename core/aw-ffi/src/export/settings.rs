@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 导出设置（按书保存）：响度预设、写进文件的元数据、封面来源。
+//! 导出设置（按书保存）：响度预设、写进文件的元数据、封面来源、AAC 码率、输出采样率与声道。
 //!
 //! 存在 `book.settings_json` 的 `export` 键里；没保存过的字段用导入时的元数据兜底。
 //! 自定义封面复制进项目包（`export-cover.jpg` / `.png`），不引用外部路径。
@@ -21,6 +21,10 @@ const CUSTOM_COVER_NAMES: [&str; 2] = ["export-cover.jpg", "export-cover.png"];
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_FIELD_CHARS: usize = 500;
 const MAX_DESCRIPTION_CHARS: usize = 10_000;
+/// 没保存过码率时用的值（与 ExportOptions 里 0 的含义一致）。
+const DEFAULT_BITRATE_KBPS: u32 = 64;
+/// 能保存的码率范围（kbps）。编码器在当前采样率下到底支持哪些，由界面按 AudioToolbox 查询结果过滤。
+const BITRATE_RANGE_KBPS: std::ops::RangeInclusive<u32> = 8..=320;
 
 /// 响度预设。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
@@ -56,6 +60,57 @@ impl LoudnessPreset {
             "acx" => Self::Acx,
             "podcast" => Self::Podcast,
             _ => Self::Standard,
+        }
+    }
+}
+
+/// 输出采样率。章音频是 24 kHz：选 24 kHz 时不重采样（与 M1 逐位相同），
+/// 选 44.1 / 48 kHz 时母带后用带限 sinc 重采样，再在输出采样率上限幅。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum ExportSampleRate {
+    #[default]
+    Hz24000,
+    Hz44100,
+    Hz48000,
+}
+
+impl ExportSampleRate {
+    pub fn hz(self) -> u32 {
+        match self {
+            Self::Hz24000 => 24_000,
+            Self::Hz44100 => 44_100,
+            Self::Hz48000 => 48_000,
+        }
+    }
+
+    fn from_hz(hz: u64) -> Option<Self> {
+        [Self::Hz24000, Self::Hz44100, Self::Hz48000]
+            .into_iter()
+            .find(|r| u64::from(r.hz()) == hz)
+    }
+}
+
+/// 输出声道。立体声是左右相同的双单声道（声像定位留到 M5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum ExportChannels {
+    #[default]
+    Mono,
+    Stereo,
+}
+
+impl ExportChannels {
+    pub fn count(self) -> u32 {
+        match self {
+            Self::Mono => 1,
+            Self::Stereo => 2,
+        }
+    }
+
+    fn from_count(n: u64) -> Option<Self> {
+        match n {
+            1 => Some(Self::Mono),
+            2 => Some(Self::Stereo),
+            _ => None,
         }
     }
 }
@@ -97,6 +152,12 @@ pub struct ExportSettings {
     pub loudness: LoudnessPreset,
     pub metadata: ExportMetadata,
     pub cover: ExportCoverChoice,
+    /// AAC 码率（kbps），按书保存；没保存过时 64。
+    pub bitrate_kbps: u32,
+    /// 输出采样率；没保存过时 24 kHz。
+    pub sample_rate: ExportSampleRate,
+    /// 输出声道；没保存过时单声道。
+    pub channels: ExportChannels,
 }
 
 /// 读到的设置加上自定义封面文件名（项目包内的相对路径）。
@@ -145,6 +206,22 @@ pub(crate) fn load(p: &aw_project::Project) -> Result<Stored, ProjectError> {
             ),
             metadata,
             cover,
+            bitrate_kbps: raw
+                .get("bitrate_kbps")
+                .and_then(Value::as_u64)
+                .and_then(|k| u32::try_from(k).ok())
+                .filter(|k| BITRATE_RANGE_KBPS.contains(k))
+                .unwrap_or(DEFAULT_BITRATE_KBPS),
+            sample_rate: raw
+                .get("sample_rate")
+                .and_then(Value::as_u64)
+                .and_then(ExportSampleRate::from_hz)
+                .unwrap_or_default(),
+            channels: raw
+                .get("channels")
+                .and_then(Value::as_u64)
+                .and_then(ExportChannels::from_count)
+                .unwrap_or_default(),
         },
         custom_cover,
         imported_cover,
@@ -238,6 +315,9 @@ fn store(
         },
         "cover": s.cover.key(),
         "custom_cover": custom_cover,
+        "bitrate_kbps": s.bitrate_kbps,
+        "sample_rate": s.sample_rate.hz(),
+        "channels": s.channels.count(),
     });
     Ok(p.set_book_setting(SETTINGS_KEY, &value)?)
 }
@@ -256,6 +336,14 @@ pub(crate) fn save(
             return Err(invalid("这本书导入时没有封面"));
         }
         _ => {}
+    }
+    if !BITRATE_RANGE_KBPS.contains(&settings.bitrate_kbps) {
+        return Err(invalid(format!(
+            "码率 {} kbps 不在 {}～{} kbps 之间",
+            settings.bitrate_kbps,
+            BITRATE_RANGE_KBPS.start(),
+            BITRATE_RANGE_KBPS.end()
+        )));
     }
     let clean = ExportSettings {
         metadata: cleaned(&settings.metadata)?,

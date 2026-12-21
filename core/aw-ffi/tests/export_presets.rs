@@ -147,6 +147,8 @@ fn default_settings_come_from_the_imported_book() {
     let s = f.project.export_settings().unwrap();
     let summary = f.project.summary().unwrap();
     assert_eq!(s.loudness, LoudnessPreset::Standard);
+    // 码率也按书保存；没保存过时 64 kbps
+    assert_eq!(s.bitrate_kbps, 64);
     assert_eq!(s.metadata.title, summary.title);
     assert_eq!(s.metadata.author, summary.author.unwrap_or_default());
     assert_eq!(
@@ -186,6 +188,9 @@ fn settings_round_trip_per_book() {
         loudness: LoudnessPreset::Acx,
         metadata: sample_metadata(),
         cover: ExportCoverChoice::NoCover,
+        bitrate_kbps: 48,
+        sample_rate: aw_ffi::ExportSampleRate::Hz44100,
+        channels: aw_ffi::ExportChannels::Stereo,
     };
     f.project.save_export_settings(s.clone()).unwrap();
     assert_eq!(f.project.export_settings().unwrap(), s);
@@ -208,6 +213,20 @@ fn rejects_invalid_settings() {
         f.project.save_export_settings(bad_title),
         Err(ProjectError::Invalid { .. })
     ));
+    // 码率 0 或离谱的值不收
+    for kbps in [0, 7, 1000] {
+        let bad = ExportSettings {
+            bitrate_kbps: kbps,
+            ..base.clone()
+        };
+        assert!(
+            matches!(
+                f.project.save_export_settings(bad),
+                Err(ProjectError::Invalid { .. })
+            ),
+            "{kbps}"
+        );
+    }
     // 选了自定义封面但还没有设置图片
     let no_custom = ExportSettings {
         cover: ExportCoverChoice::Custom,

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use aw_dsp::{MasteredStream, OutputMeter};
+use aw_dsp::{ConvertedStream, MasteredStream, OutputMeter, resampled_len};
 use aw_export::{Chapter, FileKind, Gapless, M4bMeta, M4bWriter, format_cue};
 use aw_project::SegmentKind;
 
@@ -25,10 +25,8 @@ use crate::assemble::{ChapterInput, Planned, load_chapter, planned_chapter};
 use crate::project::Project;
 use crate::render::CancelToken;
 
-const DEFAULT_BITRATE_KBPS: u32 = 64;
 /// 未就绪报错时最多列出几句。
 const UNREADY_LIST_LIMIT: usize = 10;
-const CHANNELS: u32 = 1;
 /// 按码率预估文件大小时留的余量（AAC 实际码率会略有波动，另有容器开销）。
 const SIZE_MARGIN: f64 = 1.05;
 
@@ -161,8 +159,10 @@ impl Context {
             opts.split,
             opts.volume_ids.as_deref(),
         )?;
+        let stored = settings::load(&reader)?;
+        // 0 表示用书上保存的码率（没保存过时 64）
         let bitrate_kbps = if opts.bitrate_kbps == 0 {
-            DEFAULT_BITRATE_KBPS
+            stored.settings.bitrate_kbps
         } else {
             opts.bitrate_kbps
         };
@@ -175,7 +175,6 @@ impl Context {
         }
         let project_dir = reader.path().to_path_buf();
         let mut warnings = Vec::new();
-        let stored = settings::load(&reader)?;
         let cover_path = settings::cover_file(&stored, &project_dir, stored.settings.cover);
         let cover = read_cover(cover_path, &mut warnings);
         Ok(Self {
@@ -271,8 +270,40 @@ impl Drop for TempFile {
 struct Encoding {
     writer: M4bWriter,
     priming: u32,
+    /// 章音频的采样率（母带测量、增益、章节与字幕时间都按它算）。
+    src_rate: u32,
+    /// 已编码的章样本数（章采样率）。
+    src_samples: u64,
+    /// 输出采样率与声道数。
     sample_rate: u32,
+    channels: u32,
+    /// 已交给编码器的输出帧数（每声道，输出采样率）。
     pcm_samples: u64,
+}
+
+/// 一章的输出流：输出采样率等于章采样率时原样（限幅在章采样率上，与 M1 逐位相同），
+/// 否则先增益、再重采样、最后在输出采样率上限幅。
+enum ChapterStream {
+    Direct(Box<MasteredStream<'static, aw_dsp::WavSource>>),
+    Converted(Box<ConvertedStream<'static, aw_dsp::WavSource>>),
+}
+
+impl ChapterStream {
+    fn next_block(&mut self, max: usize) -> Result<Option<Vec<f32>>, aw_dsp::DspError> {
+        match self {
+            Self::Direct(s) => s.next_block(max),
+            Self::Converted(s) => s.next_block(max),
+        }
+    }
+}
+
+/// 单声道样本按声道数复制成交错的小端 f32 字节（立体声是左右相同的双单声道）。
+fn interleaved_le(block: &[f32], channels: u32) -> Vec<u8> {
+    block
+        .iter()
+        .flat_map(|v| std::iter::repeat_n(v.to_le_bytes(), channels as usize))
+        .flatten()
+        .collect()
 }
 
 struct Job<'a> {
@@ -289,10 +320,12 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn begin(&self, out: &Path, kind: FileKind, sample_rate: u32) -> Result<Encoding, ExportError> {
+    fn begin(&self, out: &Path, kind: FileKind, src_rate: u32) -> Result<Encoding, ExportError> {
+        let sample_rate = self.ctx.settings.sample_rate.hz();
+        let channels = self.ctx.settings.channels.count();
         let setup = self
             .encoder
-            .begin(sample_rate, CHANNELS, self.ctx.bitrate_kbps)?;
+            .begin(sample_rate, channels, self.ctx.bitrate_kbps)?;
         let asc: [u8; 2] = setup
             .audio_specific_config
             .as_slice()
@@ -303,7 +336,10 @@ impl Job<'_> {
         Ok(Encoding {
             writer: M4bWriter::create_with_kind(out, sample_rate, asc, kind)?,
             priming: setup.priming_samples,
+            src_rate,
+            src_samples: 0,
             sample_rate,
+            channels,
             pcm_samples: 0,
         })
     }
@@ -329,12 +365,26 @@ impl Job<'_> {
     ) -> Result<Vec<String>, ExportError> {
         let levels = planned.levels(&|| self.cancel.is_cancelled())?;
         let preset = self.ctx.settings.loudness.dsp();
-        let mut stream = MasteredStream::owned_with_spec(
+        let spec = master_spec(self.ctx.settings.loudness, self.ctx.bitrate_kbps);
+        let mastered = MasteredStream::owned_with_spec(
             planned.plan.clone(),
             planned.segments.clone(),
             levels,
-            master_spec(self.ctx.settings.loudness, self.ctx.bitrate_kbps),
+            spec,
         );
+        let src_end = enc.src_samples + planned.plan.total_samples;
+        let mut stream = if enc.sample_rate == enc.src_rate {
+            ChapterStream::Direct(Box::new(mastered))
+        } else {
+            // 输出长度按整个文件累计取整，章与章之间不积累误差
+            let out_end = resampled_len(src_end, enc.src_rate, enc.sample_rate);
+            ChapterStream::Converted(Box::new(ConvertedStream::new(
+                mastered.without_limiter(),
+                enc.sample_rate,
+                out_end - enc.pcm_samples,
+                spec,
+            )?))
+        };
         let mut meter = (self.ctx.settings.loudness != LoudnessPreset::Standard)
             .then(|| OutputMeter::new(enc.sample_rate));
         while let Some(block) = stream.next_block(enc.sample_rate as usize)? {
@@ -343,9 +393,10 @@ impl Job<'_> {
                 m.feed(&block);
             }
             enc.pcm_samples += block.len() as u64;
-            let bytes: Vec<u8> = block.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let bytes = interleaved_le(&block, enc.channels);
             enc.writer.push_frames(&self.encoder.encode(bytes)?)?;
         }
+        enc.src_samples = src_end;
         Ok(meter.map_or_else(Vec::new, |m| preset.check(&m.stats())))
     }
 
@@ -445,7 +496,7 @@ fn write_file(
             Some(e) => e,
             None => enc.insert(job.begin(&out, plan.kind, planned.sample_rate())?),
         };
-        if e.sample_rate != planned.sample_rate() {
+        if e.src_rate != planned.sample_rate() {
             return Err(ExportError::Invalid {
                 message: format!(
                     "「{}」的采样率和前面的章不一样，不能放进同一个文件",
@@ -459,7 +510,8 @@ fn write_file(
             return Err(too_large(&plan.base_name, projected));
         }
         tracker.emit(ExportPhase::Encoding);
-        let start_ms = e.pcm_samples * 1000 / u64::from(e.sample_rate);
+        // 章节与字幕时间按章采样率算：换输出采样率不改变它们
+        let start_ms = e.src_samples * 1000 / u64::from(e.src_rate);
         chapters.push(ExportedChapter {
             chapter_id: ch.chapter_id,
             title: ch.title.clone(),
