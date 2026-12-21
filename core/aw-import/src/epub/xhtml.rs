@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use quick_xml::events::{BytesStart, Event};
 
-use super::semantic::kind_of;
+use super::semantic::{is_in_chapter, kind_of};
 use super::xml::{attr, collapse_ws, end_local_name, local_name, reader, resolve_ref};
 use crate::ChapterKind;
 
@@ -86,6 +86,8 @@ struct State<'t> {
     /// 正在跳过的最外层元素名：它结束时直接清零（里面不规范的未闭合标签不影响）。
     skip_root: String,
     in_heading: bool,
+    /// 已经出现过“正文”语义（chapter、bodymatter 等）。之后章内的引文（epigraph）不再报告。
+    body_semantic: bool,
 }
 
 impl State<'_> {
@@ -122,8 +124,11 @@ impl State<'_> {
             self.out.blocks.push(Block::Anchor(id));
         }
         if SEMANTIC_HOST.contains(&name.as_str())
-            && let Some(kind) = attr(e, "type").as_deref().and_then(kind_of)
+            && let Some(types) = attr(e, "type")
+            && let Some(kind) = kind_of(&types)
+            && !(self.body_semantic && is_in_chapter(&types))
         {
+            self.body_semantic |= kind == ChapterKind::Body;
             self.out.blocks.push(Block::Semantic(kind));
         }
         if let Some(level) = heading_level(&name) {
@@ -178,6 +183,7 @@ pub fn parse(src: &str, targets: &HashSet<String>) -> Parsed {
         skip: 0,
         skip_root: String::new(),
         in_heading: false,
+        body_semantic: false,
     };
     let mut offset = 0;
     let mut errors = 0;

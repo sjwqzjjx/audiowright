@@ -204,3 +204,58 @@ fn en_sample_front_and_back() {
         ])
     );
 }
+
+#[test]
+fn epigraph_inside_a_chapter_does_not_make_it_back_matter() {
+    let epigraph = |n: &str| {
+        format!(
+            r#"<section epub:type="chapter"><div epub:type="epigraph"><p>山不在高。</p></div><h2>{n}</h2>{}</section>"#,
+            long("他回来了。")
+        )
+    };
+    let b = EpubBuilder::new("山海旧事")
+        .file(
+            "c1.xhtml",
+            &format!("<h2>第一章 风起</h2>{}", long("风起了。")),
+        )
+        .file("c2.xhtml", &epigraph("第二章 云涌"))
+        .file("c3.xhtml", &epigraph("第三章 归来"))
+        .nav(vec![
+            leaf("第一章 风起", "c1.xhtml"),
+            leaf("第二章 云涌", "c2.xhtml"),
+            leaf("第三章 归来", "c3.xhtml"),
+        ]);
+    let book = open(&b);
+    assert_eq!(
+        kinds(&book),
+        titled(&[
+            ("第一章 风起", Body),
+            ("第二章 云涌", Body),
+            ("第三章 归来", Body)
+        ])
+    );
+}
+
+#[test]
+fn chapter_heading_outranks_front_semantics() {
+    // 没有 chapter 语义、引文在标题前：标题像正文章节时，语义最多降为提示，不能判掉。
+    let page = |n: &str| {
+        format!(
+            r#"<div epub:type="epigraph"><p>Whither shall I go?</p></div><h2>{n}</h2>{}"#,
+            long("The river ran on. ")
+        )
+    };
+    let b = EpubBuilder::new("The Quiet River")
+        .file("c1.xhtml", &page("Chapter 1"))
+        .file("c2.xhtml", &page("Chapter 2"))
+        .nav(vec![
+            leaf("Chapter 1", "c1.xhtml"),
+            leaf("Chapter 2", "c2.xhtml"),
+        ]);
+    let book = open(&b);
+    assert_eq!(
+        kinds(&book),
+        titled(&[("Chapter 1", Body), ("Chapter 2", Body)])
+    );
+    assert!(book.preview.chapters().all(|c| c.narrate));
+}

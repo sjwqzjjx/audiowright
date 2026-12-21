@@ -70,7 +70,10 @@ fn zh_sample() {
             "小节标题作为普通段落保留。",
         ]
     );
-    assert_eq!(paras_of(&book, "第二章 云涌"), ["云压得很低。"]);
+    assert_eq!(
+        paras_of(&book, "第二章 云涌"),
+        ["云压得很低。", "块级 HTML 里的文字照读。"]
+    );
     let all = book.paragraphs.join("\n");
     for gone in [
         "注释",
@@ -154,4 +157,39 @@ fn single_h1_title_when_no_front_matter() {
     assert_eq!(book.preview.chapters().count(), 2);
     // 和 M1 一致：唯一的 # 下有多个 ## 时保留为卷
     assert!(book.preview.has_volumes);
+}
+
+#[test]
+fn text_inside_block_html_is_kept() {
+    let md = "## 第一章 风起\n\n<div class=\"poem\">\n<p>山不在高，有仙则名。</p>\n<p>水不在深，有龙则灵。</p>\n</div>\n\n<!-- 编辑备注：这里不读 -->\n\n<p align=center>风从山那边吹过来。</p>\n\n<script>var x = 1;</script>\n\n## 第二章 云涌\n\n云压得很低。\n";
+    let book = open_text("html.md", md);
+    assert_eq!(
+        paras_of(&book, "第一章 风起"),
+        [
+            "山不在高，有仙则名。",
+            "水不在深，有龙则灵。",
+            "风从山那边吹过来。"
+        ]
+    );
+    assert_eq!(paras_of(&book, "第二章 云涌"), ["云压得很低。"]);
+}
+
+#[test]
+fn autolink_addresses_are_not_read() {
+    let md = "## 第一章\n\n详见 <https://example.com/a> 这一页。\n\n## 第二章\n\n乙。\n";
+    let book = open_text("auto.md", md);
+    assert_eq!(paras_of(&book, "第一章"), ["详见 这一页。"]);
+}
+
+#[test]
+fn toml_front_matter_gives_title_and_is_not_read() {
+    let md = "+++\ntitle = \"山海旧事\"\nauthor = \"林知远\"\n+++\n\n## 第一章\n\n甲。\n\n## 第二章\n\n乙。\n";
+    let book = open_text("toml.md", md);
+    assert_eq!(book.preview.title, "山海旧事");
+    assert_eq!(book.preview.author.as_deref(), Some("林知远"));
+    assert!(
+        book.paragraphs.iter().all(|p| !p.contains("title")),
+        "{:?}",
+        book.paragraphs
+    );
 }

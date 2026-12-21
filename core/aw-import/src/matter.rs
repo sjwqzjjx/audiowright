@@ -151,6 +151,12 @@ struct Page<'f, 'a> {
 /// 前置区里的一章。返回结论和“正文是否从这一章开始”。
 fn front_zone(page: &Page<'_, '_>, names: &Names) -> (Verdict, bool) {
     let f = page.facts;
+    // 标题像正文章节（第X章 / Chapter N）时优先级最高：前置 / 后置语义最多降为提示。
+    if matches!(f.semantic, Some(ChapterKind::Front | ChapterKind::Back))
+        && is_body_heading(f.title)
+    {
+        return (Verdict::hint(), true);
+    }
     match f.semantic {
         Some(ChapterKind::Front) => return (Verdict::front(), false),
         Some(ChapterKind::Back) => return (Verdict::back(), false),
@@ -180,6 +186,9 @@ fn front_zone(page: &Page<'_, '_>, names: &Names) -> (Verdict, bool) {
 /// 正文开始之后：只看结构语义和关键词，命中就是后置。
 fn after_body(f: &ChapterFacts<'_>) -> Verdict {
     let back = Verdict::back();
+    if is_body_heading(f.title) {
+        return Verdict::body();
+    }
     match f.semantic {
         Some(ChapterKind::Front | ChapterKind::Back) => back,
         Some(ChapterKind::Body) => Verdict::body(),
@@ -253,8 +262,11 @@ fn content_evidence(f: &ChapterFacts<'_>, size: u64, names: &Names) -> Evidence 
 }
 
 /// 末尾是页码（阿拉伯数字或罗马数字），前面有文字。
+/// 目录条目：标题 + 至少一个分隔符（空白或点线）+ 页码。页码是阿拉伯数字，或小写罗马数字
+/// （前言页码，最多到 xxxix）。分隔符必须有、罗马数字只认小写合法写法，
+/// 否则以 i / v / x / d 等字母结尾的普通英文行都会被当成目录条目。
 static TOC_LINE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"^(?i)(.*\D)[\s.·…⋯．—_\-]*\s*(\d{1,4}|[ivxlcdm]{1,7})$").ok());
+    LazyLock::new(|| Regex::new(r"^(.*\D)[\s.·…⋯．—_\-]+(\d{1,4}|x{0,3}(?:ix|iv|v?i{0,3}))$").ok());
 
 /// 目录条目在段落里的占比（百分比）。条目少于 `TOC_MIN_LINES` 时为 0。
 fn toc_percent(paragraphs: &[String]) -> usize {
@@ -282,6 +294,7 @@ pub(crate) fn is_toc_line(line: &str) -> bool {
     TOC_LINE
         .as_ref()
         .and_then(|re| re.captures(line))
+        .filter(|c| c.get(2).is_some_and(|n| !n.as_str().is_empty()))
         .and_then(|c| c.get(1))
         .is_some_and(|m| m.as_str().chars().any(char::is_alphabetic))
 }
@@ -491,5 +504,35 @@ mod tests {
         assert!(is_toc_line("Preface ix"));
         assert!(!is_toc_line("2026"));
         assert!(!is_toc_line("他说了一句话。"));
+        assert!(is_toc_line("Foreword .... xi"));
+        assert!(is_toc_line("第二章　云涌　　17"));
+    }
+
+    #[test]
+    fn plain_english_lines_are_not_toc_lines() {
+        for line in [
+            "I wandered lonely as a cloud",
+            "Ode to the West Wind",
+            "And then, at last, said I",
+            "She liked the mix",
+            "That floats on high o'er vales and hills",
+            "Beside the lake, beneath the trees, Fluttering and dancing in the breeze. Continuous as the stars that shine And twinkle on the milky way, They stretched in never-ending line Along the margin of a bay: Ten thousand saw I at a glance, Tossing their heads in sprightly dance.",
+        ] {
+            assert!(!is_toc_line(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn short_english_poem_before_first_chapter_is_not_front_matter() {
+        let poem = paras(
+            "I wandered lonely as a cloud\nThat floats on high o'er vales and hill\nWhen all at once I saw a crowd\nA host of golden daffodil\nBeside the lake, beneath the tree\nFluttering and dancing in the breeze",
+        );
+        let long = vec!["The water was slow that summer. ".repeat(200)];
+        let v = run(&[
+            ch("Daffodils", poem),
+            ch("Chapter 1", long.clone()),
+            ch("Chapter 2", long),
+        ]);
+        assert_eq!(v[0].kind, ChapterKind::Body, "{v:?}");
     }
 }

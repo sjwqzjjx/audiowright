@@ -3,8 +3,8 @@
 
 //! Markdown 导入（设计 §10.1）：pulldown-cmark 解析成“标题 / 段落”序列，再按 TXT 的规则建卷章。
 //!
-//! - front matter（`---` YAML 块）取书名、作者后丢弃；
-//! - 丢掉图片、链接地址、代码块、HTML（含注释）；表格每行一段，只留单元格文字；
+//! - front matter（`---` YAML 块或 `+++` TOML 块）取书名、作者后丢弃；
+//! - 丢掉图片、链接地址（含 `<https://…>` 自动链接）、代码块、HTML 标签与注释（块级 HTML 里的文字保留）；表格每行一段，只留单元格文字；
 //! - 层级：至少两个 `#` → `#` 为章（全是“第X卷 / Part N”且 `##` ≥ 2 时 `#` 为卷、`##` 为章）；
 //!   只有一个 `#` 且 `##` ≥ 2 → `##` 为章，`#` 和 front matter 的书名相同时只当书名，否则建卷
 //!   （没有 front matter 时它同时作书名）；没有 `#` → 出现过的最高一级为章。
@@ -13,10 +13,13 @@
 use std::path::Path;
 
 use aw_text::{Lang, detect_lang};
-use pulldown_cmark::{Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd};
+use std::collections::HashSet;
+
+use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::build::{BookBuilder, BookMeta};
 use crate::encoding::decode;
+use crate::epub::xhtml;
 use crate::epub::xml::collapse_ws;
 use crate::headings::{Level, is_volume_heading};
 use crate::txt::{Item, build_chunks, build_tree};
@@ -86,6 +89,10 @@ struct State {
     heading: Option<u8>,
     in_meta: bool,
     meta: String,
+    /// 正在收集的块级 HTML。
+    html: Option<String>,
+    /// 每个打开的链接是否是自动链接（自动链接的文字就是地址，不读）。
+    links: Vec<bool>,
 }
 
 impl State {
@@ -105,8 +112,16 @@ impl State {
     fn start(&mut self, tag: &Tag<'_>) {
         match tag {
             Tag::Image { .. } | Tag::CodeBlock(_) | Tag::FootnoteDefinition(_) => self.skip += 1,
-            Tag::MetadataBlock(MetadataBlockKind::YamlStyle) => self.in_meta = true,
-            Tag::MetadataBlock(_) => self.skip += 1,
+            Tag::MetadataBlock(_) => self.in_meta = true,
+            Tag::HtmlBlock => {
+                self.flush();
+                self.html = Some(String::new());
+            }
+            Tag::Link { link_type, .. } => {
+                let auto = matches!(link_type, LinkType::Autolink | LinkType::Email);
+                self.skip += usize::from(auto);
+                self.links.push(auto);
+            }
             Tag::Heading { level, .. } => {
                 self.flush();
                 self.heading = Some(heading_number(*level));
@@ -124,8 +139,16 @@ impl State {
             TagEnd::Image | TagEnd::CodeBlock | TagEnd::FootnoteDefinition => {
                 self.skip = self.skip.saturating_sub(1);
             }
-            TagEnd::MetadataBlock(MetadataBlockKind::YamlStyle) => self.in_meta = false,
-            TagEnd::MetadataBlock(_) => self.skip = self.skip.saturating_sub(1),
+            TagEnd::MetadataBlock(_) => self.in_meta = false,
+            TagEnd::HtmlBlock => {
+                if let Some(html) = self.html.take() {
+                    self.html_blocks(&html);
+                }
+            }
+            TagEnd::Link => {
+                let auto = self.links.pop() == Some(true);
+                self.skip = self.skip.saturating_sub(usize::from(auto));
+            }
             TagEnd::Heading(_) => {
                 self.flush();
                 self.heading = None;
@@ -136,6 +159,31 @@ impl State {
             | TagEnd::TableHead
             | TagEnd::TableRow => self.flush(),
             _ => {}
+        }
+    }
+
+    /// 块级 HTML：去掉注释、脚本和样式，保留其中的文字；h1–h6 仍作标题。
+    fn html_blocks(&mut self, html: &str) {
+        let parsed = xhtml::parse(&format!("<div>{html}</div>"), &HashSet::new());
+        let mut level = None;
+        for block in parsed.blocks {
+            match block {
+                xhtml::Block::Heading(l) => level = Some(l),
+                xhtml::Block::Para(p) => {
+                    self.blocks.push(match level.take() {
+                        Some(l) => Block::Heading(l, p),
+                        None => Block::Para(p),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn html_text(&mut self, s: &str) {
+        // 行内 HTML（标签、注释）不朗读；标签之间的文字会作为普通文字事件出现
+        if let Some(buf) = self.html.as_mut() {
+            buf.push_str(s);
         }
     }
 
@@ -169,6 +217,7 @@ fn heading_number(level: HeadingLevel) -> u8 {
 fn parse(text: &str) -> (Vec<Block>, FrontMatter) {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES;
     let mut st = State::default();
@@ -179,7 +228,8 @@ fn parse(text: &str) -> (Vec<Block>, FrontMatter) {
             Event::Text(t) | Event::Code(t) => st.text(&t),
             // 软换行交给 collapse_ws：中文之间去掉，其余变空格
             Event::SoftBreak | Event::HardBreak => st.text("\n"),
-            // HTML（含注释）、脚注引用、分隔线等都不朗读
+            Event::Html(t) | Event::InlineHtml(t) => st.html_text(&t),
+            // 脚注引用、分隔线等都不朗读
             _ => {}
         }
     }
@@ -192,7 +242,8 @@ fn parse(text: &str) -> (Vec<Block>, FrontMatter) {
 fn front_matter(src: &str) -> FrontMatter {
     let mut fm = FrontMatter::default();
     for line in src.lines() {
-        let Some((key, value)) = line.split_once(':') else {
+        // YAML 用 `key: value`，TOML 用 `key = value`
+        let Some((key, value)) = line.split_once([':', '=']) else {
             continue;
         };
         let value = clean_value(value);
