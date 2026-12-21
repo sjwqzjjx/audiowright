@@ -36,7 +36,9 @@ fn schema_field_order() {
     assert!(s.contains("[\"林舟\",\"未知\"]"));
     assert!(s.contains("\"fearful\""));
     serde_json::from_str::<serde_json::Value>(&s).unwrap();
-    let r = roster_schema();
+    let r = roster_schema(5);
+    // 本批开口说话的角色不会多于台词句数：数组有上限，小模型重复列角色时也能停下
+    assert!(r.contains("\"type\":\"array\",\"maxItems\":5,"), "{r}");
     let pos = |k: &str| r.find(&format!("\"{k}\"")).unwrap();
     assert!(pos("name") < pos("aliases"));
     assert!(pos("aliases") < pos("gender"));

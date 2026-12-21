@@ -76,7 +76,7 @@ pub async fn cast_batch(
         system,
         user,
         "casting_roster",
-        roster_schema(),
+        roster_schema(n),
         ROSTER_MAX_TOKENS,
     );
     let mut found = ask(engine, lang, req, parse_roster).await?;

@@ -9,18 +9,20 @@ use serde_json::Value;
 
 use crate::RosterEntry;
 
-/// 第 1 步：本批开口说话的角色。
-pub fn roster_schema() -> String {
+/// 第 1 步：本批开口说话的角色，最多 `max_characters` 个（本批台词句数：说话的角色不会更多）。
+/// 数组设上限，小模型反复列同一批角色时也会停下，不会一直写到 maxTokens。
+pub fn roster_schema(max_characters: usize) -> String {
     format!(
         concat!(
             r#"{{"type":"object","additionalProperties":false,"required":["characters"],"#,
-            r#""properties":{{"characters":{{"type":"array","items":{{"type":"object","#,
+            r#""properties":{{"characters":{{"type":"array","maxItems":{max},"items":{{"type":"object","#,
             r#""additionalProperties":false,"required":["name","aliases","gender","age","description"],"#,
             r#""properties":{{"name":{{"type":"string"}},"aliases":{{"type":"array","items":{{"type":"string"}}}},"#,
-            r#""gender":{{"enum":{}}},"age":{{"enum":{}}},"description":{{"type":"string"}}}}}}}}}}}}"#
+            r#""gender":{{"enum":{genders}}},"age":{{"enum":{ages}}},"description":{{"type":"string"}}}}}}}}}}}}"#
         ),
-        enum_list(Gender::ALL.iter().map(|g| g.as_str())),
-        enum_list(AgeGroup::ALL.iter().map(|a| a.as_str())),
+        max = max_characters.max(1),
+        genders = enum_list(Gender::ALL.iter().map(|g| g.as_str())),
+        ages = enum_list(AgeGroup::ALL.iter().map(|a| a.as_str())),
     )
 }
 
