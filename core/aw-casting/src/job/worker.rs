@@ -206,10 +206,15 @@ impl Worker {
     }
 
     fn chapter_ids(&self) -> Result<Vec<i64>, ProjectError> {
-        let all: Vec<i64> = self.project.chapters()?.iter().map(|c| c.id).collect();
+        let chapters = self.project.chapters()?;
         Ok(match &self.scope {
-            CastingScope::Book => all,
-            CastingScope::Chapters(ids) => all.into_iter().filter(|id| ids.contains(id)).collect(),
+            // 整书只取朗读章：前置 / 后置页（默认不朗读）不发给 LLM，与导入时的台词统计同口径
+            CastingScope::Book => chapters.iter().filter(|c| c.narrate).map(|c| c.id).collect(),
+            CastingScope::Chapters(ids) => chapters
+                .iter()
+                .map(|c| c.id)
+                .filter(|id| ids.contains(id))
+                .collect(),
         })
     }
 

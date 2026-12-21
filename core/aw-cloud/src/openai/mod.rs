@@ -210,7 +210,7 @@ impl Inner {
         let status = resp.status();
         let retry_after = retry_after(&resp);
         let text = resp.text().await.map_err(network_error)?;
-        classify(status, retry_after, text)
+        classify(status, retry_after, text, key)
     }
 }
 
@@ -222,11 +222,16 @@ enum Attempt {
     Fatal(SendError),
 }
 
-fn classify(status: StatusCode, after: Option<Duration>, text: String) -> Result<String, Attempt> {
+fn classify(
+    status: StatusCode,
+    after: Option<Duration>,
+    text: String,
+    key: Option<&str>,
+) -> Result<String, Attempt> {
     if status.is_success() {
         return Ok(text);
     }
-    let snippet: String = text.chars().take(SNIPPET_CHARS).collect();
+    let snippet = snippet(&text, key);
     let code = status.as_u16();
     Err(match code {
         401 | 403 => Attempt::Fatal(SendError::Llm(LlmError::Auth(format!(
@@ -250,6 +255,15 @@ fn classify(status: StatusCode, after: Option<Duration>, text: String) -> Result
             code, &text, &snippet,
         )))),
     })
+}
+
+/// 错误正文片段：先去掉 key（以防服务端回显），再截短。先截再替换会漏出跨过截断处的 key 前缀。
+fn snippet(text: &str, key: Option<&str>) -> String {
+    let mut s = text.to_string();
+    if let Some(k) = key.filter(|k| !k.trim().is_empty()) {
+        s = s.replace(k, "***");
+    }
+    s.chars().take(SNIPPET_CHARS).collect()
 }
 
 /// 正文是否在说“不认 response_format / json_schema”（只有这种 4xx 才降级）。
