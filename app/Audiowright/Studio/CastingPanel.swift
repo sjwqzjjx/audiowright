@@ -210,7 +210,7 @@ private struct CharacterList: View {
     }
 
     private func row(_ c: CharacterInfo) -> some View {
-        let voice = VoiceCatalog.option(c.voiceId ?? store.voiceID)
+        let voice = VoiceCatalog.option(c.shownVoiceID(book: store.voiceID))
         let key = "char-\(c.id)"
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -231,14 +231,11 @@ private struct CharacterList: View {
                 }
             }
             HStack(spacing: 6) {
-                DropdownField(title: c.voiceId == nil ? "跟随旁白（\(voice.name)）" : voice.name,
+                DropdownField(title: c.isNarrator || c.voiceId != nil ? voice.name : "跟随旁白（\(voice.name)）",
                               ball: p.role(voice.colorIndex),
-                              items: VoiceCatalog.choices(language: store.summary.language, localOnly: model.settings.localOnly),
+                              items: VoiceCatalog.choices(language: store.summary.language, localOnly: model.voicesLocalOnly),
                               label: { "\($0.name) · \($0.detail)" }) { v in
-                    Task {
-                        await store.setCharacterVoice(c.id, v.id)
-                        model.afterEdit()
-                    }
+                    Task { await model.setCharacterVoice(c, to: v.id) }
                 }
                 let held = model.renderer?.isHeldForCasting == true
                 AuditionButton(isPlaying: model.voicePreview.playingID == key, size: 30,

@@ -28,7 +28,7 @@ extension AppModel {
         } else {
             renderer.releaseCastingHold()
             // 多人导入的自动选角被放弃（或没启动起来）：不再等审核，照常合成
-            if awaitingCastingApply, casting?.phase == .idle { stopAwaitingCasting() }
+            if awaitingCastingApply, casting?.phase == .idle { abandonAwaitingCasting(Self.castingDiscardedHint) }
         }
     }
 
@@ -37,6 +37,16 @@ extension AppModel {
         guard awaitingCastingApply else { return }
         awaitingCastingApply = false
         renderer?.resume()
+    }
+
+    static let castingDiscardedHint = "已放弃选角：先用书的声音照常合成，之后可以在“选角”页重新选角"
+    static let castingFailedHint = "选角没能开始：先用书的声音照常合成，修好设置后可以在“选角”页重新选角"
+
+    /// 多人导入后不等选角了（放弃、或没启动起来）：和单人导入一样照常合成，并说一声。
+    func abandonAwaitingCasting(_ hint: String) {
+        guard awaitingCastingApply else { return }
+        stopAwaitingCasting()
+        banner = hint
     }
 
     /// 发送确认里点“取消”：多人导入时不再等选角。“改用本机模型”：换成本机后直接开始。
@@ -96,13 +106,14 @@ extension AppModel {
             await casting.start(engine: engine, label: resolution.label, secondsPerBatch: resolution.secondsPerBatch)
         } catch {
             casting.error = CoreErrorText.message(error)
+            abandonAwaitingCasting(Self.castingFailedHint)
         }
     }
 
     /// 应用审核结果：书切到多人模式，渲染器重启（只在启动时读模式和角色声音）。
     func applyCasting() async {
         guard let casting, let store = project else { return }
-        guard await casting.apply(localOnly: settings.localOnly) else { return }
+        guard await casting.apply(localOnly: voicesLocalOnly) else { return }
         await renderer?.restart()
         await store.refreshAfterStaleChange()
         if awaitingCastingApply {
@@ -123,4 +134,25 @@ extension AppModel {
     func replaceCloudVoices() async {
         await renderer?.replaceCloudVoicesWithLocal()
     }
+}
+
+extension AppModel {
+    /// 声音下拉与自动分配是否只给本机声音：开了“只用本机”，或云端没配好（用不了）时都是。
+    var voicesLocalOnly: Bool { settings.localOnly || !settings.cloudUsable(secrets: credentials) }
+
+    /// 角色表里改角色的声音。旁白句用的是书的默认声音，所以旁白行改的是书的声音。
+    func setCharacterVoice(_ c: CharacterInfo, to id: String) async {
+        guard let store = project else { return }
+        if c.isNarrator {
+            await setVoice(id)
+            return
+        }
+        await store.setCharacterVoice(c.id, id)
+        afterEdit()
+    }
+}
+
+extension CharacterInfo {
+    /// 角色表这一行显示（也是实际用到）的声音：旁白句用书的默认声音，和渲染的取法一致。
+    func shownVoiceID(book: String) -> String { isNarrator ? book : (voiceId ?? book) }
 }

@@ -55,7 +55,7 @@ struct DrawerVoiceEmotion: View {
         let follow = store.narrationMode == .multi ? "跟随角色" : "跟随书的声音"
         let title = segment.voiceOverride == nil ? "\(follow)（\(current.name)）" : current.name
         let items = [VoiceOption?.none] + VoiceCatalog.choices(language: store.summary.language,
-                                                              localOnly: model.settings.localOnly).map(Optional.some)
+                                                              localOnly: model.voicesLocalOnly).map(Optional.some)
         return DropdownField(title: title, ball: p.role(current.colorIndex), items: items,
                              label: { $0.map { "\($0.name) · \($0.detail)" } ?? follow }) { v in
             Task {

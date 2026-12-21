@@ -158,6 +158,8 @@ final class CastingStore {
         do {
             try await Task.detached { try project.discardCasting() }.value
             reset()
+            // 暂停 / 待审核时放弃：告诉外面选角结束了（多人导入在等它，要照常合成）
+            onActiveChanged?(false)
         } catch {
             self.error = CoreErrorText.message(error)
         }
