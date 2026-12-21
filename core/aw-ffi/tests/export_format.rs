@@ -278,8 +278,13 @@ async fn resampled_export_updates_m4b_fields_and_keeps_srt_and_cue_times() {
             assert!(pcm.chunks(2).all(|p| p[0] == p[1]), "左右声道应相同");
         }
         let lufs = file_lufs(&pcm, ch as usize, hz);
-        println!("F-METRIC 播客 {hz} Hz {ch} 声道：{lufs:.2} LUFS（24 kHz 单声道 {podcast_24k:.2}）");
-        assert!((lufs - podcast_24k).abs() <= 0.1, "{hz} Hz {ch} 声道 {lufs:.2}");
+        println!(
+            "F-METRIC 播客 {hz} Hz {ch} 声道：{lufs:.2} LUFS（24 kHz 单声道 {podcast_24k:.2}）"
+        );
+        assert!(
+            (lufs - podcast_24k).abs() <= 0.1,
+            "{hz} Hz {ch} 声道 {lufs:.2}"
+        );
         let (stsd_ch, stsd_rate, timescale, media, elst_start, movie_ms) = audio_fields(&out.data);
         assert_eq!((stsd_ch, stsd_rate, timescale), (ch, hz, hz));
         assert_eq!(elst_start, PRIMING, "elst 的前导按输出采样率的样本数");
