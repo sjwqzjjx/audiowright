@@ -5,7 +5,9 @@
 
 mod common;
 
-use aw_export::{Chapter, CoverFormat, M4bMeta, cover_format, format_cue, write_m4b};
+use aw_export::{
+    Chapter, CoverFormat, Gapless, M4bMeta, M4bWriter, cover_format, format_cue, write_m4b,
+};
 use common::*;
 
 const SAMPLE_RATE: u32 = 24_000;
@@ -162,4 +164,84 @@ fn cue_lines_match_chapter_starts() {
         "00:00:00\t序章\n00:01:01\t第一章 风起\n01:02:03\t第二章\n101:00:00\t终章\n"
     );
     assert_eq!(format_cue(&[]), "");
+}
+
+/// 审查 M7：完整元数据 + 1 MB 封面 + gapless + 多章同时出现时，moov 变大后 elst、iTunSMPB、
+/// 音频与章节文本的 stco 偏移都仍然正确。
+#[test]
+fn big_cover_with_gapless_and_many_chapters_keeps_offsets_right() {
+    const PRIMING: u32 = 2112;
+    let mut cover = JPEG[..4].to_vec();
+    cover.extend((0..1_048_576u32).map(|i| (i % 253) as u8));
+    // 每帧开头是帧号，便于从任意 chunk 偏移认出是第几帧
+    let frames: Vec<Vec<u8>> = (0..1200u32)
+        .map(|i| {
+            let mut f = i.to_be_bytes().to_vec();
+            f.extend(std::iter::repeat_n(0xAB, 3 + (i % 7) as usize));
+            f
+        })
+        .collect();
+    let valid = frames.len() as u64 * 1024 - u64::from(PRIMING) - 500;
+    let chapters: Vec<Chapter> = (0..12)
+        .map(|i| Chapter {
+            title: format!("第{}章", i + 1),
+            start_ms: i * 4_000,
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.m4b");
+    let mut w = M4bWriter::create(&path, SAMPLE_RATE, ASC).unwrap();
+    w.set_gapless(Gapless {
+        priming_samples: PRIMING,
+        valid_samples: valid,
+    });
+    w.push_frames(&frames).unwrap();
+    w.finish(&chapters, &full_meta(&cover)).unwrap();
+    let data = std::fs::read(&path).unwrap();
+    assert!(find(&data, &["moov"]).unwrap().body.len() > 1_048_576);
+
+    let traks = find_all(&data, &["moov", "trak"]);
+    let audio = traks
+        .iter()
+        .find(|t| &handler_of(&data, t) == b"soun")
+        .unwrap();
+    let elst = find_in(&data, audio, &["edts", "elst"]).expect("elst");
+    assert_eq!(be_u32(elst.body, 12), PRIMING);
+    assert_eq!(
+        u64::from(be_u32(elst.body, 8)),
+        valid * 1000 / u64::from(SAMPLE_RATE)
+    );
+    let smpb = format!(" 00000000 {PRIMING:08X} {:08X} {valid:016X}", 500);
+    assert!(
+        data.windows(smpb.len()).any(|w| w == smpb.as_bytes()),
+        "iTunSMPB 不对"
+    );
+
+    // 音频：每个 chunk 偏移处都正好是某一帧的完整内容，且第一个 chunk 是第 0 帧
+    let stco = find_in(&data, audio, &["mdia", "minf", "stbl", "stco"]).unwrap();
+    let chunks = be_u32(stco.body, 4) as usize;
+    for c in 0..chunks {
+        let off = be_u32(stco.body, 8 + c * 4) as usize;
+        let idx = be_u32(&data, off) as usize;
+        assert!(c > 0 || idx == 0);
+        assert_eq!(&data[off..off + frames[idx].len()], frames[idx].as_slice());
+    }
+    let last = be_u32(stco.body, 8 + (chunks - 1) * 4) as usize;
+    assert!(
+        last > data.len() - 50_000,
+        "最后一个 chunk 应在文件末尾附近"
+    );
+
+    // 章节文本轨：第一个样本是第 1 章标题；chpl 有 12 章
+    let text = traks
+        .iter()
+        .find(|t| &handler_of(&data, t) == b"text")
+        .unwrap();
+    let tstco = find_in(&data, text, &["mdia", "minf", "stbl", "stco"]).unwrap();
+    let off = be_u32(tstco.body, 8) as usize;
+    let len = u16::from_be_bytes([data[off], data[off + 1]]) as usize;
+    assert_eq!(&data[off + 2..off + 2 + len], "第1章".as_bytes());
+    let chpl = parse_chpl(find(&data, &["moov", "udta", "chpl"]).unwrap().body);
+    assert_eq!(chpl.len(), 12);
+    assert!(data.windows(cover.len()).any(|w| w == cover.as_slice()));
 }

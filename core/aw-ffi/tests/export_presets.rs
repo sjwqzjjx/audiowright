@@ -282,6 +282,26 @@ async fn presets_change_export_loudness_and_standard_stays_m1() {
     assert!(!files[0].warnings.iter().any(|w| w.contains("ACX")));
 }
 
+/// M4B 里 Nero chpl 的章节：(起点，100 ns 单位；标题)。
+fn m4b_chapters(data: &[u8]) -> Vec<(u64, String)> {
+    let at = data
+        .windows(4)
+        .position(|w| w == b"chpl")
+        .expect("没有 chpl");
+    let size = u32::from_be_bytes(data[at - 4..at].try_into().unwrap()) as usize;
+    let body = &data[at + 4..at - 4 + size];
+    let mut off = 9;
+    (0..body[8])
+        .map(|_| {
+            let start = u64::from_be_bytes(body[off..off + 8].try_into().unwrap());
+            let len = body[off + 8] as usize;
+            let title = String::from_utf8(body[off + 9..off + 9 + len].to_vec()).unwrap();
+            off += 9 + len;
+            (start, title)
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn m4b_carries_metadata_and_cue_matches_chapters() {
     let f = create();
@@ -315,22 +335,22 @@ async fn m4b_carries_metadata_and_cue_matches_chapters() {
     let cue_path = file.cue_path.clone().expect("有 cue 表");
     assert!(cue_path.ends_with(".cue.txt"));
     let cue = std::fs::read_to_string(&cue_path).unwrap();
-    let expected: String = file
-        .chapters
+    // 审查 M7：从 M4B 自己的 chpl 读章节起点和标题，与 cue 表逐行比对
+    let expected: String = m4b_chapters(&data)
         .iter()
-        .map(|c| {
-            let s = c.start_ms / 1000;
+        .map(|(start_100ns, title)| {
+            let s = start_100ns / 10_000_000;
             format!(
-                "{:02}:{:02}:{:02}\t{}\n",
+                "{:02}:{:02}:{:02}\t{title}\n",
                 s / 3600,
                 s / 60 % 60,
-                s % 60,
-                c.title
+                s % 60
             )
         })
         .collect();
     assert_eq!(cue, expected);
     assert_eq!(file.chapters.len(), 3);
+    assert_eq!(cue.lines().count(), 3);
 }
 
 #[tokio::test]
