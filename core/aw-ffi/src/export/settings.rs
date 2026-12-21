@@ -337,14 +337,7 @@ pub(crate) fn save(
         }
         _ => {}
     }
-    if !BITRATE_RANGE_KBPS.contains(&settings.bitrate_kbps) {
-        return Err(invalid(format!(
-            "码率 {} kbps 不在 {}～{} kbps 之间",
-            settings.bitrate_kbps,
-            BITRATE_RANGE_KBPS.start(),
-            BITRATE_RANGE_KBPS.end()
-        )));
-    }
+    check_bitrate(settings.bitrate_kbps).map_err(invalid)?;
     let clean = ExportSettings {
         metadata: cleaned(&settings.metadata)?,
         ..settings.clone()
@@ -438,4 +431,16 @@ impl Project {
         let stored = load(&guard)?;
         Ok(cover_file(&stored, guard.path(), choice).map(|p| p.to_string_lossy().into_owned()))
     }
+}
+
+/// 码率是否在允许范围内（保存设置和导出时都查）；不在时给中文说明。
+pub(crate) fn check_bitrate(kbps: u32) -> Result<(), String> {
+    if BITRATE_RANGE_KBPS.contains(&kbps) {
+        return Ok(());
+    }
+    Err(format!(
+        "码率 {kbps} kbps 不在 {}～{} kbps 之间",
+        BITRATE_RANGE_KBPS.start(),
+        BITRATE_RANGE_KBPS.end()
+    ))
 }

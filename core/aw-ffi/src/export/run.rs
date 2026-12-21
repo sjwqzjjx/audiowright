@@ -38,48 +38,73 @@ struct OutputFormat {
     bitrate_kbps: u32,
 }
 
-/// 有损编码会把峰值抬高，母带时给 ACX / 播客的峰值上限再压低这么多（dB）。
+/// 有损编码会把峰值抬高，母带时给 ACX / 播客的峰值上限再压低多少（dB）：按“每 kHz 采样率分到多少码率”
+/// （kbps ÷ kHz）分档，每项是（该档上限，余量），从小到大取第一个不超过上限的档。
 /// 低码率时编码器对噪声类内容（擦音）只保留能量、不保留波形，重建出的峰值和限幅前的波形无关，
-/// 只能留经验余量。决定抬高多少的是“每 kHz 采样率分到多少码率”（同样 64 kbps，48 kHz 比 24 kHz 差得多；
-/// 立体声是双单声道，编码器按和差编码，几乎不额外占码率，所以不按声道分摊）。
-/// App 测试（AudioToolbox AAC-LC、尖峰和擦音很多的内容）实测编码后采样峰值比限幅上限最多高：
-/// 1.33 kbps/kHz 约 3.0 dB，2.0 约 1.9 dB，2.67 约 0.9～1.7 dB，3.3～4.0 约 0.9 dB，5.3 约 0；余量再多留约 0.4 dB。
+/// 只能留经验余量。同样 64 kbps，48 kHz 比 24 kHz 差得多；立体声是双单声道，编码器按和差编码，
+/// 几乎不额外占码率，所以不按声道分摊。
+/// 界面开放的码率落在 1.33、2.0、2.67、2.90、3.33、3.63、4.0、4.35、5.33、5.80 这些点上；
+/// 档的边界取在相邻实测点的中间（1.65、2.8、4.8），离每个实测点都有余地。
+/// App 测试（AudioToolbox AAC-LC、尖峰和擦音很多的内容）实测编码后峰值比限幅上限最多高：
+/// 1.33 约 3.0 dB，2.0 约 1.9 dB，2.67 约 0.9～1.7 dB，2.9～4.35 约 0.9 dB，5.3 以上约 0；余量再多留约 0.4 dB。
 /// 注意：码率很低时编码后的峰值主要由信号能量和编码噪声决定，再压低上限几乎没用（实测 48 kHz 立体声
-/// 64 kbps 的播客，上限从 -2 降到 -4.5 dBTP，编码后真峰值都是 -2.1），所以界面在 44.1 / 48 kHz 下
-/// 只给 ACX / 播客 ≥ 128 kbps 的码率。
+/// 64 kbps 的播客，上限从 -2 降到 -4.5 dBTP，编码后真峰值都是 -2.1），所以 44.1 / 48 kHz 下
+/// ACX / 播客只开放 ≥ [`MIN_STRICT_BITRATE_ABOVE_NATIVE`] 的码率。
+const CODEC_HEADROOM: [(f64, f64); 4] = [(1.65, 3.5), (2.8, 2.5), (4.8, 1.3), (f64::INFINITY, 0.8)];
+
+/// 44.1 / 48 kHz 下 ACX / 播客的最低码率（kbps）：更低时编码后的峰值压不住（界面不开放，接口照常导出但给警告）。
+const MIN_STRICT_BITRATE_ABOVE_NATIVE: u32 = 128;
+
 fn codec_headroom_db(fmt: OutputFormat) -> f64 {
     let per_khz = f64::from(fmt.bitrate_kbps) * 1000.0 / f64::from(fmt.sample_rate.max(1));
-    match per_khz {
-        r if r <= 1.4 => 3.5,
-        r if r <= 2.05 => 2.5,
-        r if r <= 2.7 => 2.5,
-        r if r <= 4.4 => 1.3,
-        _ => 0.8,
-    }
+    CODEC_HEADROOM
+        .iter()
+        .find(|(upper, _)| per_khz <= *upper)
+        .map_or(0.0, |&(_, db)| db)
 }
 
 /// 导出用的母带规格：标准预设保持 M1 原样（不加余量）；ACX / 播客按真峰值限幅，并按码率留编码余量。
-/// 立体声（双单声道）时，按 LUFS 定目标的预设把目标降 10·log10(2) ≈ 3.01 dB：BS.1770 把各声道功率相加，
-/// 不补偿的话立体声文件会比目标响 3 LU。ACX 按各声道 RMS 计，不补偿。
+/// 立体声（左右相同的双单声道）只有播客把 LUFS 目标降 10·log10(2) ≈ 3.01 dB：平台按文件测量
+/// （BS.1770 把各声道功率相加，AES TD1004 的 -16 LUFS 指立体声文件），不补偿的话立体声文件会响 3 LU。
+/// 标准是本程序自己的口径，立体声不补偿，每声道与单声道、App 内试听一样响；ACX 按各声道 RMS 计，不补偿。
 /// ACX 的要求虽是采样峰值，但编码会把样点间的峰值重建到样点上（实测 64 kbps 时编码后采样峰值
 /// 比编码前高 1 dB，接近编码前的真峰值），只限采样峰值压不住，所以导出时也按真峰值限。
+/// 重采样路径（44.1 / 48 kHz）上所有预设都按真峰值限幅（见 `aw_dsp::ConvertedStream`）。
 fn master_spec(preset: LoudnessPreset, fmt: OutputFormat) -> aw_dsp::MasterSpec {
     let base = preset.dsp().spec();
-    let spec = match base.measure {
-        aw_dsp::LevelMeasure::IntegratedLufs if fmt.channels > 1 => aw_dsp::MasterSpec {
-            target_db: base.target_db - 10.0 * f64::from(fmt.channels).log10(),
-            ..base
-        },
-        _ => base,
-    };
     match preset {
-        LoudnessPreset::Standard => spec,
-        LoudnessPreset::Acx | LoudnessPreset::Podcast => aw_dsp::MasterSpec {
-            true_peak: true,
-            ..spec
+        LoudnessPreset::Standard => base,
+        LoudnessPreset::Acx | LoudnessPreset::Podcast => {
+            let dual_mono_db = if preset == LoudnessPreset::Podcast {
+                10.0 * f64::from(fmt.channels.max(1)).log10()
+            } else {
+                0.0
+            };
+            aw_dsp::MasterSpec {
+                target_db: base.target_db - dual_mono_db,
+                true_peak: true,
+                ..base
+            }
+            .with_headroom(codec_headroom_db(fmt))
         }
-        .with_headroom(codec_headroom_db(fmt)),
     }
+}
+
+/// 44.1 / 48 kHz 下 ACX / 播客用了过低的码率时的警告（界面不会给这样的组合，只有直接调接口才会碰到）。
+fn low_bitrate_warning(preset: LoudnessPreset, fmt: OutputFormat, src_rate: u32) -> Option<String> {
+    let strict = preset != LoudnessPreset::Standard;
+    (strict && fmt.sample_rate > src_rate && fmt.bitrate_kbps < MIN_STRICT_BITRATE_ABOVE_NATIVE)
+        .then(|| {
+            format!(
+                "码率 {} kbps 低于 {MIN_STRICT_BITRATE_ABOVE_NATIVE} kbps：{} Hz 下编码后的峰值可能超出{}的要求，建议改用 {MIN_STRICT_BITRATE_ABOVE_NATIVE} kbps 或更高",
+                fmt.bitrate_kbps,
+                fmt.sample_rate,
+                match preset {
+                    LoudnessPreset::Acx => "ACX",
+                    _ => "播客",
+                }
+            )
+        })
 }
 
 /// 按码率预估 `ms` 毫秒音频的字节数（含余量）。
@@ -191,6 +216,8 @@ impl Context {
         } else {
             opts.bitrate_kbps
         };
+        settings::check_bitrate(bitrate_kbps)
+            .map_err(|message| ExportError::Invalid { message })?;
         let est_ms: HashMap<i64, u64> =
             chapters.iter().map(|c| (c.id, c.est_duration_ms)).collect();
         check_sizes(&files, &est_ms, bitrate_kbps)?;
@@ -306,6 +333,16 @@ struct Encoding {
     pcm_samples: u64,
 }
 
+impl Encoding {
+    fn format(&self, bitrate_kbps: u32) -> OutputFormat {
+        OutputFormat {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            bitrate_kbps,
+        }
+    }
+}
+
 /// 一章的输出流：输出采样率等于章采样率时原样（限幅在章采样率上，与 M1 逐位相同），
 /// 否则先增益、再重采样、最后在输出采样率上限幅。
 enum ChapterStream {
@@ -392,11 +429,7 @@ impl Job<'_> {
         let preset = self.ctx.settings.loudness.dsp();
         let spec = master_spec(
             self.ctx.settings.loudness,
-            OutputFormat {
-                sample_rate: enc.sample_rate,
-                channels: enc.channels,
-                bitrate_kbps: self.ctx.bitrate_kbps,
-            },
+            enc.format(self.ctx.bitrate_kbps),
         );
         let mastered = MasteredStream::owned_with_spec(
             planned.plan.clone(),
@@ -526,7 +559,15 @@ fn write_file(
         }
         let e = match &mut enc {
             Some(e) => e,
-            None => enc.insert(job.begin(&out, plan.kind, planned.sample_rate())?),
+            None => {
+                let e = job.begin(&out, plan.kind, planned.sample_rate())?;
+                warnings.extend(low_bitrate_warning(
+                    job.ctx.settings.loudness,
+                    e.format(job.ctx.bitrate_kbps),
+                    e.src_rate,
+                ));
+                enc.insert(e)
+            }
         };
         if e.src_rate != planned.sample_rate() {
             return Err(ExportError::Invalid {
@@ -716,16 +757,22 @@ mod tests {
         assert_eq!(retitle(FileKind::M4b, "三体", "三体", ""), "三体");
     }
 
-    /// 审查 I2：编码余量按码率给，标准预设不加（保持 M1 逐位不变）。
-    #[test]
-    fn master_spec_adds_codec_headroom_by_bitrate() {
-        let fmt = |rate, ch, kbps| OutputFormat {
+    fn fmt(rate: u32, ch: u32, kbps: u32) -> OutputFormat {
+        OutputFormat {
             sample_rate: rate,
             channels: ch,
             bitrate_kbps: kbps,
-        };
+        }
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    /// 审查 I2：编码余量按码率给，标准预设不加（保持 M1 逐位不变）。
+    #[test]
+    fn master_spec_adds_codec_headroom_by_bitrate() {
         let ceiling = |p, rate, kbps| master_spec(p, fmt(rate, 1, kbps)).ceiling_db;
-        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
         assert_eq!(ceiling(LoudnessPreset::Standard, 24_000, 48), -3.0);
         assert_eq!(
             master_spec(LoudnessPreset::Standard, fmt(24_000, 1, 64)),
@@ -740,18 +787,65 @@ mod tests {
         assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 64), -6.5)); // 1.33
         assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 96), -5.5)); // 2.0
         assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 128), -5.5)); // 2.67
+        assert!(near(ceiling(LoudnessPreset::Acx, 44_100, 128), -4.3)); // 2.90
         assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 192), -4.3)); // 4.0
+        assert!(near(ceiling(LoudnessPreset::Acx, 44_100, 192), -4.3)); // 4.35
         assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 256), -3.8)); // 5.33
-        assert!(near(ceiling(LoudnessPreset::Acx, 44_100, 192), -4.3)); // 4.35 → 归入 ≤ 4.4
         // 编码会把样点间峰值“搬”到样点上，ACX 只限采样峰值压不住，导出时也按真峰值限
         assert!(master_spec(LoudnessPreset::Acx, fmt(24_000, 1, 64)).true_peak);
         assert!(master_spec(LoudnessPreset::Podcast, fmt(24_000, 1, 64)).true_peak);
         assert!(!master_spec(LoudnessPreset::Standard, fmt(24_000, 1, 64)).true_peak);
-        // 立体声：LUFS 目标降 3.01 dB，ACX 的 RMS 目标不变
+    }
+
+    /// 复审 M1：余量表的每个边界含在本档里，刚过边界落到下一档；表从小到大排列、余量递减。
+    #[test]
+    fn codec_headroom_table_boundaries() {
+        // per_khz = kbps × 1000 / 采样率；采样率取 1000 时 per_khz 就是 kbps，方便逐点核对
+        let at = |kbps: u32| codec_headroom_db(fmt(1_000, 1, kbps));
+        assert!(
+            CODEC_HEADROOM
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 && w[0].1 > w[1].1)
+        );
+        for (i, &(upper, db)) in CODEC_HEADROOM.iter().enumerate() {
+            if !upper.is_finite() {
+                continue;
+            }
+            let rate = 1_000_000;
+            let kbps = (upper * 1000.0).round() as u32; // per_khz 正好是边界
+            assert!(
+                near(codec_headroom_db(fmt(rate, 1, kbps)), db),
+                "边界 {upper}"
+            );
+            let next = CODEC_HEADROOM[i + 1].1;
+            assert!(
+                near(codec_headroom_db(fmt(rate, 1, kbps + 1)), next),
+                "过边界 {upper}"
+            );
+        }
+        assert!(near(at(1), 3.5));
+        assert!(near(at(1_000), 0.8));
+        // 界面开放的码率点离边界都至少 0.1 kbps/kHz
+        for kbps in [32u32, 48, 64, 96, 128, 160, 192, 256] {
+            for rate in [24_000u32, 44_100, 48_000] {
+                let r = f64::from(kbps) * 1000.0 / f64::from(rate);
+                let gap = CODEC_HEADROOM
+                    .iter()
+                    .map(|(u, _)| (u - r).abs())
+                    .fold(f64::INFINITY, f64::min);
+                assert!(gap >= 0.1, "{kbps} kbps @ {rate} Hz（{r:.2}）离边界太近");
+            }
+        }
+    }
+
+    /// 复审 I1（方案 a）：立体声只有播客降 3.01 dB；标准、ACX 不变。
+    #[test]
+    fn only_podcast_compensates_stereo_loudness() {
         let target = |p, ch| master_spec(p, fmt(24_000, ch, 64)).target_db;
         let dual = 10.0 * 2f64.log10();
         assert!(near(target(LoudnessPreset::Podcast, 2), -16.0 - dual));
-        assert!(near(target(LoudnessPreset::Standard, 2), -18.0 - dual));
+        assert!(near(target(LoudnessPreset::Podcast, 1), -16.0));
+        assert_eq!(target(LoudnessPreset::Standard, 2), -18.0);
         assert_eq!(
             target(LoudnessPreset::Acx, 2),
             target(LoudnessPreset::Acx, 1)

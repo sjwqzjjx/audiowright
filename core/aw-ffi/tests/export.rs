@@ -619,6 +619,16 @@ impl AacFrameEncoder for AnyRateEncoder {
     }
 }
 
+/// 把每章的估计时长改成 30 小时（直接改库：真要做这么长的测试书太慢）。
+fn stretch_estimates(f: &Fixture) {
+    let db = rusqlite::Connection::open(f.path.join("project.sqlite")).expect("打开库");
+    db.execute(
+        "UPDATE chapter SET est_duration_ms = ?1",
+        [30 * 3_600_000i64],
+    )
+    .expect("改估计时长");
+}
+
 #[tokio::test]
 async fn too_large_is_reported_before_encoding() {
     let f = create();
@@ -626,8 +636,9 @@ async fn too_large_is_reported_before_encoding() {
     let out = tempfile::tempdir().unwrap();
     let enc = Arc::new(AnyRateEncoder::default());
     let mut opts = options(out.path(), ExportSplit::WholeBook, true);
-    // 几秒的书用 40 亿 kbps：预估远超 4 GB
-    opts.bitrate_kbps = 4_000_000_000;
+    // 每章估计 30 小时、320 kbps：预估远超 4 GB（码率本身必须在 8～320 kbps 之间）
+    stretch_estimates(&f);
+    opts.bitrate_kbps = 320;
     let r = export_book(
         f.project.clone(),
         opts,
@@ -655,7 +666,8 @@ async fn too_large_is_reported_before_readiness_check() {
     // 一句都没合成：旧流程先读完全部句子报“未就绪”，用户改完再导出才知道文件太大
     let out = tempfile::tempdir().unwrap();
     let mut opts = options(out.path(), ExportSplit::WholeBook, false);
-    opts.bitrate_kbps = 4_000_000_000;
+    stretch_estimates(&f);
+    opts.bitrate_kbps = 320;
     let (r, _) = simple(&f, opts).await;
     let Err(ExportError::TooLarge { message }) = r else {
         panic!("应先报文件太大：{r:?}");

@@ -9,11 +9,13 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use aw_ffi::{
-    AacEncoderSetup, AacFrameEncoder, CancelToken, EncoderError, ExportChannels, ExportListener,
-    ExportOptions, ExportProgress, ExportSampleRate, ExportSettings, ExportSplit, ExportedFile,
-    LoudnessPreset, export_book,
+    AacEncoderSetup, AacFrameEncoder, CancelToken, EncoderError, ExportChannels, ExportError,
+    ExportListener, ExportOptions, ExportProgress, ExportSampleRate, ExportSettings, ExportSplit,
+    ExportedFile, LoudnessPreset, export_book,
 };
-use common::{Fixture, create, f32le, narrated, ready_chapter};
+use common::{
+    Fixture, create, f32le, make_ready_with, narrated, ready_chapter, segment_ids, tone_for,
+};
 
 const PRIMING: u32 = 2112;
 
@@ -102,25 +104,34 @@ struct Run {
     _dir: tempfile::TempDir,
 }
 
-async fn run(f: &Fixture) -> Run {
-    let dir = tempfile::tempdir().unwrap();
-    let enc = Arc::new(FakeEncoder::default());
+/// 按书上保存的设置导出整本，`bitrate_kbps` 为 0 时用书上保存的码率。
+async fn try_run(
+    f: &Fixture,
+    dir: &tempfile::TempDir,
+    enc: Arc<FakeEncoder>,
+    bitrate_kbps: u32,
+) -> Result<Vec<ExportedFile>, ExportError> {
     let opts = ExportOptions {
         split: ExportSplit::WholeBook,
         volume_ids: None,
         out_dir: dir.path().to_string_lossy().into_owned(),
-        bitrate_kbps: 0,
+        bitrate_kbps,
         srt: true,
     };
-    let mut files: Vec<ExportedFile> = export_book(
+    export_book(
         f.project.clone(),
         opts,
-        enc.clone(),
+        enc,
         Arc::new(Quiet),
         CancelToken::new(),
     )
     .await
-    .expect("导出");
+}
+
+async fn run(f: &Fixture) -> Run {
+    let dir = tempfile::tempdir().unwrap();
+    let enc = Arc::new(FakeEncoder::default());
+    let mut files = try_run(f, &dir, enc.clone(), 0).await.expect("导出");
     let file = files.remove(0);
     let data = std::fs::read(&file.path).unwrap();
     let srt = std::fs::read_to_string(file.srt_path.as_ref().unwrap()).unwrap();
@@ -142,6 +153,11 @@ fn be32(d: &[u8], at: usize) -> u32 {
 /// 第一个 `kind` 原子的正文起点（音频轨排在章节轨前面）。
 fn body(d: &[u8], kind: &[u8; 4]) -> usize {
     d.windows(4).position(|w| w == kind).expect("缺原子") + 4
+}
+
+/// 音频轨 elst 的 segment_duration（电影时间单位，毫秒）。
+fn elst_duration(d: &[u8]) -> u32 {
+    be32(d, body(d, b"elst") + 8)
 }
 
 /// (stsd 声道数, stsd 采样率, 音频轨 mdhd timescale, mdhd 时长, elst media_time, mvhd 时长 ms)
@@ -205,10 +221,22 @@ fn file_lufs(pcm: &[f32], channels: usize, rate: u32) -> f64 {
     aw_dsp::measure_lufs(&left, rate).unwrap() + 10.0 * (channels as f64).log10()
 }
 
-/// 24 kHz 立体声：左右声道相同；按 LUFS 定目标的预设（标准、播客）给双单声道补偿 -3.01 dB，
-/// 让立体声文件按 BS.1770（声道功率相加）测出来仍是目标响度；ACX 按各声道 RMS 计，不补偿。
+/// 整章 RMS（dBFS，含停顿）。
+fn rms_db(x: &[f32]) -> f64 {
+    let sum: f64 = x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum();
+    10.0 * (sum / x.len() as f64).log10()
+}
+
+fn left(pcm: &[f32]) -> Vec<f32> {
+    pcm.iter().step_by(2).copied().collect()
+}
+
+/// 复审 I1（方案 a）：立体声是左右相同的双单声道。
+/// - 标准：不补偿，每声道样本与单声道逐位相同（听感与单声道、App 内试听一致）；
+/// - 播客：补偿 -3.01 dB，立体声文件按 BS.1770（声道功率相加）测是 -16 LUFS（AES TD1004）；
+/// - ACX：按各声道 RMS 计，不补偿，每声道与单声道逐位相同、RMS 在 -23～-18 dB。
 #[tokio::test]
-async fn stereo_is_dual_mono_and_keeps_file_loudness_on_target() {
+async fn stereo_is_dual_mono_and_only_podcast_is_compensated() {
     let f = create();
     ready(&f);
     for preset in [
@@ -232,16 +260,47 @@ async fn stereo_is_dual_mono_and_keeps_file_loudness_on_target() {
         assert!(s.chunks(2).all(|p| p[0] == p[1]), "左右声道应相同");
         assert_eq!(audio_fields(&stereo.data).0, 2);
         assert_eq!(stereo.file.chapters, mono.file.chapters);
-        let (lm, ls) = (file_lufs(&m, 1, 24_000), file_lufs(&s, 2, 24_000));
-        if preset == LoudnessPreset::Acx {
-            assert_eq!(s.iter().step_by(2).copied().collect::<Vec<f32>>(), m);
-        } else {
-            assert!(
-                (ls - lm).abs() <= 0.1,
-                "{preset:?}：单声道 {lm:.2}，立体声 {ls:.2}"
-            );
+        match preset {
+            LoudnessPreset::Podcast => {
+                let lufs = file_lufs(&s, 2, 24_000);
+                println!("F-METRIC 播客 24 kHz 立体声文件 {lufs:.2} LUFS");
+                assert!((lufs + 16.0).abs() <= 0.1, "播客立体声 {lufs:.2} LUFS");
+            }
+            LoudnessPreset::Standard => assert_eq!(left(&s), m, "标准立体声每声道应与单声道相同"),
+            LoudnessPreset::Acx => {
+                assert_eq!(left(&s), m, "ACX 立体声每声道应与单声道相同");
+                let rms = rms_db(&left(&s));
+                assert!(
+                    (-23.0..=-18.0).contains(&rms),
+                    "ACX 立体声每声道 RMS {rms:.2}"
+                );
+            }
         }
     }
+}
+
+/// 复审 I1：重采样路径上，标准预设的立体声每声道也与同采样率单声道逐位相同。
+#[tokio::test]
+async fn standard_stereo_matches_mono_after_resampling() {
+    let f = create();
+    ready(&f);
+    set_format(
+        &f,
+        ExportSampleRate::Hz48000,
+        ExportChannels::Mono,
+        LoudnessPreset::Standard,
+    );
+    let mono = run(&f).await;
+    set_format(
+        &f,
+        ExportSampleRate::Hz48000,
+        ExportChannels::Stereo,
+        LoudnessPreset::Standard,
+    );
+    let stereo = run(&f).await;
+    let m = mono.enc.files.lock().unwrap()[0].clone();
+    let s = stereo.enc.files.lock().unwrap()[0].clone();
+    assert_eq!(left(&s), m);
 }
 
 /// 48 kHz 立体声 / 44.1 kHz 单声道：M4B 的格式字段与时长跟着输出采样率走，
@@ -297,9 +356,123 @@ async fn resampled_export_updates_m4b_fields_and_keeps_srt_and_cue_times() {
             total_frames - frames - u64::from(PRIMING)
         );
         assert_eq!(u64::from(movie_ms), frames * 1000 / u64::from(hz));
+        // 复审 M6：elst 播放时长（电影时间）= 有效样本按输出采样率换算的毫秒数，与 mvhd 一致
+        assert_eq!(elst_duration(&out.data), movie_ms);
         assert_eq!(out.file.duration_ms, base.file.duration_ms);
         assert_eq!(out.file.chapters, base.file.chapters);
         assert_eq!(out.cue, base.cue);
         assert_eq!(out.srt, base.srt);
+    }
+}
+
+/// 复审 M4：Rust 导出接口自己校验码率范围（8～320 kbps），越界直接报错、一个文件都不写。
+#[tokio::test]
+async fn export_rejects_bitrate_out_of_range() {
+    let f = create();
+    ready(&f);
+    for kbps in [7, 321, 1000] {
+        let dir = tempfile::tempdir().unwrap();
+        let err = try_run(&f, &dir, Arc::new(FakeEncoder::default()), kbps)
+            .await
+            .expect_err("码率越界应报错");
+        assert!(
+            matches!(&err, ExportError::Invalid { message } if message.contains("码率")),
+            "{kbps} kbps：{err:?}"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+/// 复审 M4：44.1 / 48 kHz 下 ACX / 播客用低于 128 kbps 的码率时照常导出，但给一条警告；
+/// 24 kHz、标准预设、128 kbps 及以上都不警告。
+#[tokio::test]
+async fn low_bitrate_with_strict_preset_above_24k_warns() {
+    let f = create();
+    ready(&f);
+    let warned = |files: &[ExportedFile]| files[0].warnings.iter().any(|w| w.contains("128 kbps"));
+    for (rate, preset, kbps, want) in [
+        (ExportSampleRate::Hz48000, LoudnessPreset::Podcast, 64, true),
+        (ExportSampleRate::Hz44100, LoudnessPreset::Acx, 96, true),
+        (
+            ExportSampleRate::Hz48000,
+            LoudnessPreset::Podcast,
+            128,
+            false,
+        ),
+        (
+            ExportSampleRate::Hz48000,
+            LoudnessPreset::Standard,
+            64,
+            false,
+        ),
+        (ExportSampleRate::Hz24000, LoudnessPreset::Acx, 64, false),
+    ] {
+        set_format(&f, rate, ExportChannels::Mono, preset);
+        let dir = tempfile::tempdir().unwrap();
+        let files = try_run(&f, &dir, Arc::new(FakeEncoder::default()), kbps)
+            .await
+            .expect("导出");
+        assert_eq!(
+            warned(&files),
+            want,
+            "{rate:?} {preset:?} {kbps}：{:?}",
+            files[0].warnings
+        );
+    }
+}
+
+/// 每章第一句（标题）：0.15 幅度的正弦上，100 ms 处叠一个 0.95 的脉冲（章首最大的样本）。
+fn impulse_first_segment(f: &Fixture) {
+    for c in narrated(f) {
+        let id = segment_ids(f, c.id)[0];
+        let mut samples: Vec<f32> = tone_for(id).iter().map(|v| v * 0.5).collect();
+        samples[2_400] = 0.95;
+        make_ready_with(&f.path, id, 1, &samples);
+    }
+}
+
+fn argmax_in(x: &[f32], lo: usize, hi: usize) -> usize {
+    (lo..hi.min(x.len()))
+        .max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))
+        .unwrap()
+}
+
+/// 复审 M6：重采样后第 k 章的音频从 resampled_len(章起点) 开始。每章第一句里放一个脉冲，
+/// 在 24 kHz 成品里的位置为 p，在 44.1 / 48 kHz 成品里应在 resampled_len(p) 上，偏差 ≤ 1 个样本。
+#[tokio::test]
+async fn chapter_audio_starts_at_resampled_chapter_start() {
+    let f = create();
+    ready(&f);
+    impulse_first_segment(&f);
+    let base = run(&f).await;
+    let pcm24 = base.enc.files.lock().unwrap()[0].clone();
+    // 章首有约 1.5 s 的引导停顿，脉冲在标题句里 100 ms 处
+    let window_ms = 2_000;
+    let at24: Vec<usize> = base
+        .file
+        .chapters
+        .iter()
+        .map(|c| {
+            let lo = c.start_ms as usize * 24;
+            argmax_in(&pcm24, lo, lo + window_ms * 24)
+        })
+        .collect();
+    assert_eq!(at24.len(), 3, "三章都应找到脉冲");
+    for (rate, hz) in [
+        (ExportSampleRate::Hz44100, 44_100u32),
+        (ExportSampleRate::Hz48000, 48_000),
+    ] {
+        set_format(&f, rate, ExportChannels::Mono, LoudnessPreset::Standard);
+        let out = run(&f).await;
+        let pcm = out.enc.files.lock().unwrap()[0].clone();
+        for (k, &p) in at24.iter().enumerate() {
+            let want = aw_dsp::resampled_len(p as u64, 24_000, hz) as usize;
+            let got = argmax_in(&pcm, want.saturating_sub(50), want + 50);
+            assert!(
+                got.abs_diff(want) <= 1,
+                "{hz} Hz 第 {} 章脉冲在 {got}，应在 {want}",
+                k + 1
+            );
+        }
     }
 }

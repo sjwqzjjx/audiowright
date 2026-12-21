@@ -224,6 +224,7 @@ dependencies = [
  "aw-text",
  "futures",
  "hound",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "thiserror",
