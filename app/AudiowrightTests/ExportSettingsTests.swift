@@ -168,4 +168,106 @@ final class ExportSettingsTests: XCTestCase {
         XCTAssertTrue(LoudnessPreset.acx.note.contains("试听"))
         XCTAssertTrue(LoudnessPreset.podcast.note.contains("试听"))
     }
+
+    private static let formats: [(ExportSampleRate, ExportChannels)] = [
+        (.hz24000, .mono), (.hz24000, .stereo), (.hz44100, .mono), (.hz44100, .stereo), (.hz48000, .mono), (.hz48000, .stereo),
+    ]
+
+    /// 码率列表按编码器在所选采样率和声道下实际支持的码率过滤；每一项都能建出编码器。
+    func testBitrateListOnlyHasEncoderSupportedRates() throws {
+        for (rate, channels) in Self.formats {
+            let hz = Double(rate.hz), ch = Int(channels.count)
+            let available = AacEncoder.availableBitratesKbps(sampleRate: hz, channels: ch)
+            let list = ExportController.bitrates(sampleRate: rate, channels: channels)
+            print("F-METRIC 可用码率 \(rate.title) \(channels.title)：编码器 \(available)，界面 \(list)")
+            XCTAssertFalse(list.isEmpty, "\(rate) \(channels)")
+            for kbps in list {
+                XCTAssertTrue(available.contains(kbps), "\(rate) \(channels) \(kbps)")
+                XCTAssertNoThrow(try AacEncoder(sampleRate: hz, channels: ch, bitrateKbps: Int(kbps)), "\(kbps)")
+            }
+        }
+        XCTAssertEqual(ExportController.bitrates(sampleRate: .hz24000, channels: .mono), [48, 64])
+        XCTAssertTrue(ExportController.bitrates(sampleRate: .hz48000, channels: .stereo).contains(128))
+        // ACX / 播客在 44.1 / 48 kHz 下低码率编码后峰值压不住（实测），只给 ≥ 128 kbps；24 kHz 不受限
+        XCTAssertEqual(ExportController.bitrates(sampleRate: .hz48000, channels: .stereo, loudness: .acx),
+                       [128, 160, 192, 256])
+        XCTAssertEqual(ExportController.bitrates(sampleRate: .hz44100, channels: .mono, loudness: .podcast),
+                       [128, 160, 192, 256])
+        XCTAssertEqual(ExportController.bitrates(sampleRate: .hz24000, channels: .mono, loudness: .acx), [48, 64])
+    }
+
+    /// 码率按书保存；书上存的码率编码器不支持时回落到最接近的可用值，并给中文提示。
+    func testSavedBitratePersistsAndUnsupportedOneFallsBack() async throws {
+        let store = try await open()
+        let e = ExportController(store: store, directory: outDir)
+        XCTAssertEqual(e.bitrate, 64)
+        e.bitrate = 48
+        e.saveDraft()
+        XCTAssertEqual(ExportController(store: store, directory: outDir).bitrate, 48)
+
+        var saved = try store.project.exportSettings()
+        saved.bitrateKbps = 128
+        _ = try store.project.saveExportSettings(settings: saved)
+        let fallback = ExportController(store: store, directory: outDir)
+        XCTAssertEqual(fallback.bitrate, 64)
+        let notice = try XCTUnwrap(fallback.notice)
+        XCTAssertTrue(notice.contains("128 kbps") && notice.contains("64 kbps"), notice)
+    }
+
+    /// 换采样率 / 声道后码率列表跟着变；当前码率不再支持时收到最接近的可用值。
+    func testChangingFormatRefitsBitrate() async throws {
+        let store = try await open()
+        let e = ExportController(store: store, directory: outDir)
+        e.settings.sampleRate = .hz48000
+        e.settings.channels = .stereo
+        XCTAssertEqual(e.bitrates, ExportController.bitrates(sampleRate: .hz48000, channels: .stereo))
+        e.bitrate = 192
+        var mono24 = e.settings
+        mono24.sampleRate = .hz24000
+        mono24.channels = .mono
+        e.settings = mono24
+        XCTAssertEqual(e.bitrate, 64)
+        XCTAssertTrue(e.notice?.contains("192 kbps") ?? false, e.notice ?? "")
+        // 换成 ACX 时 48 kHz 立体声的 64 kbps 不再可选，收到 128
+        var stereo48 = e.settings
+        stereo48.sampleRate = .hz48000
+        stereo48.channels = .stereo
+        stereo48.bitrateKbps = 64
+        e.settings = stereo48
+        e.settings.loudness = .acx
+        XCTAssertEqual(e.bitrate, 128)
+        XCTAssertEqual(ExportSampleRate.hz44100.title, "44.1 kHz")
+        XCTAssertEqual(ExportChannels.stereo.title, "立体声")
+    }
+
+    /// 48 kHz 立体声导出：用 AVFoundation 读回，时长、声道数、采样率、章节都对。
+    func testStereo48kExportReadsBackWithAVFoundation() async throws {
+        let store = try await open()
+        try await render(store)
+        let e = ExportController(store: store, directory: outDir)
+        e.settings.sampleRate = .hz48000
+        e.settings.channels = .stereo
+        e.bitrate = 128
+        e.start()
+        try await waitDone(e)
+        guard case .finished(let files) = e.phase else { return XCTFail("应导出成功：\(e.phase)") }
+        let file = try XCTUnwrap(files.first)
+        let asset = AVURLAsset(url: URL(fileURLWithPath: file.path))
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds * 1000, Double(file.durationMs), accuracy: 2)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let descs = try await track.load(.formatDescriptions)
+        let desc = try XCTUnwrap(descs.first)
+        let asbd = try XCTUnwrap(CMAudioFormatDescriptionGetStreamBasicDescription(desc)).pointee
+        XCTAssertEqual(asbd.mSampleRate, 48_000)
+        XCTAssertEqual(asbd.mChannelsPerFrame, 2)
+        let locales = try await asset.load(.availableChapterLocales)
+        let groups = try await asset.loadChapterMetadataGroups(
+            withTitleLocale: locales.first ?? Locale(identifier: "und"), containingItemsWithCommonKeys: [.commonKeyTitle])
+        XCTAssertEqual(groups.count, file.chapters.count)
+        for (g, c) in zip(groups, file.chapters) {
+            XCTAssertEqual(g.timeRange.start.seconds * 1000, Double(c.startMs), accuracy: 2)
+        }
+    }
 }

@@ -56,20 +56,7 @@ final class AacEncoder {
         }
         self.sampleRate = sampleRate
         self.channels = channels
-        let bytesPerFrame = UInt32(MemoryLayout<Float>.size * channels)
-        var input = AudioStreamBasicDescription(
-            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: bytesPerFrame, mFramesPerPacket: 1, mBytesPerFrame: bytesPerFrame,
-            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
-        var output = AudioStreamBasicDescription(
-            mSampleRate: sampleRate, mFormatID: kAudioFormatMPEG4AAC,
-            mFormatFlags: UInt32(MPEG4ObjectID.AAC_LC.rawValue), mBytesPerPacket: 0,
-            mFramesPerPacket: UInt32(Self.samplesPerFrame), mBytesPerFrame: 0,
-            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 0, mReserved: 0)
-        var created: AudioConverterRef?
-        let status = AudioConverterNew(&input, &output, &created)
-        guard status == noErr, let created else { throw AacEncoderError.converter(status) }
+        let created = try Self.makeConverter(sampleRate: sampleRate, channels: channels)
         do {
             try Self.setBitrate(created, kbps: bitrateKbps)
             maxPacketSize = try Self.maximumPacketSize(created)
@@ -175,6 +162,42 @@ final class AacEncoder {
     }
 
     // MARK: - 属性
+
+    /// f32 交错 PCM → AAC-LC 的 AudioConverter（调用方负责 Dispose）。
+    private static func makeConverter(sampleRate: Double, channels: Int) throws -> AudioConverterRef {
+        let bytesPerFrame = UInt32(MemoryLayout<Float>.size * channels)
+        var input = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: bytesPerFrame, mFramesPerPacket: 1, mBytesPerFrame: bytesPerFrame,
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
+        var output = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatMPEG4AAC,
+            mFormatFlags: UInt32(MPEG4ObjectID.AAC_LC.rawValue), mBytesPerPacket: 0,
+            mFramesPerPacket: UInt32(samplesPerFrame), mBytesPerFrame: 0,
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 0, mReserved: 0)
+        var created: AudioConverterRef?
+        let status = AudioConverterNew(&input, &output, &created)
+        guard status == noErr, let created else { throw AacEncoderError.converter(status) }
+        return created
+    }
+
+    /// 编码器在这个采样率和声道下接受的码率（kbps，升序；查不到时为空）。
+    /// 用 `kAudioConverterApplicableEncodeBitRates` 查：例如 24 kHz 单声道最高只到 64 kbps。
+    static func availableBitratesKbps(sampleRate: Double, channels: Int) -> [UInt32] {
+        guard supportedSampleRates.contains(sampleRate), (1...2).contains(channels),
+              let converter = try? makeConverter(sampleRate: sampleRate, channels: channels) else { return [] }
+        defer { AudioConverterDispose(converter) }
+        var size = UInt32(0)
+        guard AudioConverterGetPropertyInfo(converter, kAudioConverterApplicableEncodeBitRates, &size, nil) == noErr,
+              size > 0 else { return [] }
+        var ranges = [AudioValueRange](repeating: .init(), count: Int(size) / MemoryLayout<AudioValueRange>.size)
+        guard AudioConverterGetProperty(converter, kAudioConverterApplicableEncodeBitRates, &size, &ranges) == noErr
+        else { return [] }
+        // 返回的是一个个离散值（最小 = 最大），末尾有补零的空项
+        let kbps = ranges.flatMap { [$0.mMinimum, $0.mMaximum] }.filter { $0 > 0 }.map { UInt32($0 / 1000) }
+        return Array(Set(kbps)).sorted()
+    }
 
     private static func setBitrate(_ converter: AudioConverterRef, kbps: Int) throws {
         var bitrate = UInt32(max(kbps, 1) * 1000)

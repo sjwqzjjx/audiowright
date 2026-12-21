@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
-// 编码后的峰值（M2 段 F 审查 I2）：用真 AudioToolbox AAC 编码导出，再用 AVFoundation 解码回 PCM，
+// 编码后的峰值（M2 段 F 审查 I2）：用真 AudioToolbox AAC 编码导出（24 kHz 单声道、48 kHz 立体声，
+// 码率取编码器在该格式下支持的全部候选），再用 AVFoundation 解码回 PCM，
 // 测编码前后的采样峰值和真峰值（BS.1770 的 4 倍过采样口径）。播客编码后须 ≤ -1 dBTP，ACX 编码后须 ≤ -3 dBFS。
 // 解码结果比喂给编码器的 PCM 短 2112 个样本：那是导出时补在开头的零（AAC priming），解码时按 gapless 信息裁掉。
 
@@ -108,11 +109,19 @@ enum PeakMeter {
         return db(max(peak, Double(x.reduce(0) { max($0, abs($1)) })))
     }
 
-    /// 用 AVAssetReader 把 M4B / M4A 解码成单声道 f32。
-    static func decode(_ url: URL) async throws -> [Float] {
+    /// 交错 PCM 的第 `channel` 个声道。
+    static func channel(_ x: [Float], _ channel: Int, of channels: Int) -> [Float] {
+        stride(from: channel, to: x.count, by: channels).map { x[$0] }
+    }
+
+    /// 用 AVAssetReader 把 M4B / M4A 解码成交错 f32，连同声道数和采样率。
+    static func decode(_ url: URL) async throws -> (pcm: [Float], channels: Int, rate: Double) {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         let track = try XCTUnwrap(tracks.first)
+        let descs = try await track.load(.formatDescriptions)
+        let desc = try XCTUnwrap(descs.first)
+        let asbd = try XCTUnwrap(CMAudioFormatDescriptionGetStreamBasicDescription(desc)).pointee
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
@@ -131,7 +140,58 @@ enum PeakMeter {
             out.append(contentsOf: chunk)
         }
         XCTAssertEqual(reader.status, .completed, "解码：\(String(describing: reader.error))")
-        return out
+        return (out, Int(asbd.mChannelsPerFrame), asbd.mSampleRate)
+    }
+}
+
+/// BS.1770-4 积分响度（LUFS）：K 加权（滤波器按 libebur128 的公式对任意采样率设计），400 ms 块、
+/// 75% 重叠，-70 LUFS 绝对门限 + 相对 -10 LU 门限；各声道功率相加（声道权重 1）。
+enum Loudness {
+    private static func biquads(_ rate: Double) -> [(b: [Double], a: [Double])] {
+        var k = tan(.pi * 1681.974450955533 / rate)
+        let vh = pow(10, 3.999843853973347 / 20), vb = pow(vh, 0.4996667741545416)
+        var q = 0.7071752369554196
+        var a0 = 1 + k / q + k * k
+        let shelf = (b: [(vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
+                     a: [1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0])
+        k = tan(.pi * 38.13547087602444 / rate)
+        q = 0.5003270373238773
+        a0 = 1 + k / q + k * k
+        let highpass = (b: [1.0, -2, 1], a: [1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0])
+        return [shelf, highpass]
+    }
+
+    static func integrated(_ pcm: [Float], channels: Int, rate: Double) -> Double {
+        let filters = biquads(rate)
+        let frames = pcm.count / channels
+        var weighted = [[Double]](repeating: [], count: channels)
+        for c in 0..<channels {
+            var x = PeakMeter.channel(pcm, c, of: channels).map(Double.init)
+            for f in filters {
+                var (x1, x2, y1, y2) = (0.0, 0.0, 0.0, 0.0)
+                for n in x.indices {
+                    let y = f.b[0] * x[n] + f.b[1] * x1 + f.b[2] * x2 - f.a[1] * y1 - f.a[2] * y2
+                    (x2, x1, y2, y1) = (x1, x[n], y1, y)
+                    x[n] = y
+                }
+            }
+            weighted[c] = x
+        }
+        let block = Int(0.4 * rate), hop = block / 4
+        var powers: [Double] = []
+        var start = 0
+        while start + block <= frames {
+            powers.append((0..<channels).reduce(0) { sum, c in
+                sum + weighted[c][start..<start + block].reduce(0) { $0 + $1 * $1 } / Double(block)
+            })
+            start += hop
+        }
+        let lufs = { (p: Double) in -0.691 + 10 * log10(p) }
+        let absolute = powers.filter { lufs($0) > -70 }
+        guard !absolute.isEmpty else { return -.infinity }
+        let relative = lufs(absolute.reduce(0, +) / Double(absolute.count)) - 10
+        let gated = absolute.filter { lufs($0) > relative }
+        return lufs(gated.reduce(0, +) / Double(gated.count))
     }
 }
 
@@ -162,41 +222,56 @@ final class ExportCodecPeakTests: XCTestCase {
         return store
     }
 
-    /// AudioToolbox 的 AAC-LC 在 24 kHz 单声道下能不能开这个码率。
-    private static func encoderAccepts(_ kbps: UInt32) -> Bool {
-        (try? AacEncoder(sampleRate: Double(PeakyEngine.sampleRate), channels: 1, bitrateKbps: Int(kbps))) != nil
-    }
-
     func testEncodedPeaksStayWithinPresetLimits() async throws {
         let store = try await renderedStore()
         let project = store.project
         var failures: [String] = []
+        let formats: [(ExportSampleRate, ExportChannels)] = [(.hz24000, .mono), (.hz44100, .mono), (.hz48000, .stereo)]
         for (preset, limit) in [(LoudnessPreset.podcast, -1.0), (.acx, -3.0)] {
-            var settings = try project.exportSettings()
-            settings.loudness = preset
-            _ = try project.saveExportSettings(settings: settings)
-            for kbps in ExportController.bitrates {
-                guard Self.encoderAccepts(kbps) else {
-                    print("F-METRIC \(preset) \(kbps) kbps：24 kHz 单声道编码器不支持这个码率，跳过")
-                    continue
+            for (rate, channels) in formats {
+                for kbps in ExportController.bitrates(sampleRate: rate, channels: channels, loudness: preset) {
+                    let result = try await exportAndMeasure(project, preset: preset, rate: rate, channels: channels, kbps: kbps)
+                    let measured = preset == .podcast ? result.postTP : result.postSP
+                    if measured > limit {
+                        failures.append("\(preset) \(rate.title)\(channels.title) \(kbps) kbps 编码后 \(measured) > \(limit)")
+                    }
                 }
-                let dir = tmp.url.appendingPathComponent("\(preset)-\(kbps)", isDirectory: true)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let encoder = RecordingEncoder()
-                let files = try await exportBookCancellable(
-                    project: project,
-                    options: ExportOptions(split: .wholeBook, volumeIds: nil, outDir: dir.path, bitrateKbps: kbps, srt: false),
-                    encoder: encoder, listener: SilentExportListener())
-                let pre = encoder.pcm
-                let post = try await PeakMeter.decode(URL(fileURLWithPath: try XCTUnwrap(files.first).path))
-                let (preSP, preTP) = (PeakMeter.samplePeak(pre), PeakMeter.truePeak(pre))
-                let (postSP, postTP) = (PeakMeter.samplePeak(post), PeakMeter.truePeak(post))
-                print(String(format: "F-METRIC %@ %3d kbps：编码前 采样 %.2f dBFS / 真峰 %.2f dBTP；编码后 采样 %.2f dBFS / 真峰 %.2f dBTP",
-                             "\(preset)", kbps, preSP, preTP, postSP, postTP))
-                let measured = preset == .podcast ? postTP : postSP
-                if measured > limit { failures.append("\(preset) \(kbps) kbps 编码后 \(measured) > \(limit)") }
             }
         }
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "；"))
+    }
+
+    private struct Measured { var postSP: Double; var postTP: Double }
+
+    private func exportAndMeasure(_ project: Project, preset: LoudnessPreset, rate: ExportSampleRate,
+                                  channels: ExportChannels, kbps: UInt32) async throws -> Measured {
+        var settings = try project.exportSettings()
+        settings.loudness = preset
+        settings.sampleRate = rate
+        settings.channels = channels
+        settings.bitrateKbps = kbps
+        _ = try project.saveExportSettings(settings: settings)
+        let dir = tmp.url.appendingPathComponent("\(preset)-\(rate.hz)-\(channels.count)-\(kbps)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = RecordingEncoder()
+        let files = try await exportBookCancellable(
+            project: project,
+            options: ExportOptions(split: .wholeBook, volumeIds: nil, outDir: dir.path, bitrateKbps: kbps, srt: false),
+            encoder: encoder, listener: SilentExportListener())
+        let ch = Int(channels.count)
+        let pre = PeakMeter.channel(encoder.pcm, 0, of: ch)
+        let decoded = try await PeakMeter.decode(URL(fileURLWithPath: try XCTUnwrap(files.first).path))
+        XCTAssertEqual(decoded.channels, ch)
+        XCTAssertEqual(decoded.rate, Double(rate.hz))
+        let posts = (0..<decoded.channels).map { PeakMeter.channel(decoded.pcm, $0, of: decoded.channels) }
+        let postSP = posts.map(PeakMeter.samplePeak).max() ?? -.infinity
+        let postTP = posts.map(PeakMeter.truePeak).max() ?? -.infinity
+        let preLufs = Loudness.integrated(encoder.pcm, channels: ch, rate: Double(rate.hz))
+        let postLufs = Loudness.integrated(decoded.pcm, channels: decoded.channels, rate: decoded.rate)
+        print(String(format: "F-METRIC %@ %@%@ %3d kbps：编码前 采样 %.2f dBFS / 真峰 %.2f dBTP / %.2f LUFS；"
+                     + "编码后 采样 %.2f dBFS / 真峰 %.2f dBTP / %.2f LUFS",
+                     "\(preset)", rate.title, channels.title, kbps, PeakMeter.samplePeak(pre), PeakMeter.truePeak(pre),
+                     preLufs, postSP, postTP, postLufs))
+        return Measured(postSP: postSP, postTP: postTP)
     }
 }
