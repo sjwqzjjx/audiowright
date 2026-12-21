@@ -16,7 +16,8 @@ use crate::{
 /// 每批给 LLM 看的已知角色上限。
 pub const MAX_KNOWN_CHARACTERS: usize = 80;
 /// 每步最多调用次数（首次 + 重试 1 次）。
-const MAX_ATTEMPTS: usize = 2;
+/// 思考型接口偶尔会想到上限：截断后加倍再试，最多 3 次。
+const MAX_ATTEMPTS: usize = 3;
 const TEMPERATURE: f32 = 0.3;
 const ROSTER_MAX_TOKENS: u32 = 2048;
 
@@ -41,7 +42,7 @@ pub struct BatchOutcome {
 pub enum StepError {
     #[error(transparent)]
     Llm(#[from] LlmError),
-    #[error("LLM 两次输出都不合格：{0}")]
+    #[error("LLM 多次输出都不合格：{0}")]
     Invalid(String),
 }
 

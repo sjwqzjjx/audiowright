@@ -57,6 +57,10 @@ struct ChatBody<'a> {
     chat_template_kwargs: Option<TemplateKwargs>,
 }
 
+/// 思考型模型的推理 token 也算进 `max_tokens`：没关思考时在调用方给的上限上再加这么多。
+/// 实测推理一般 400–1800 token；偶尔想个没完，有这个上限能较快截断再重试。
+pub const REASONING_ALLOWANCE: u32 = 4096;
+
 /// 构造请求体（JSON 文本）。schema 不是合法 JSON 时报 `Other`。
 pub fn request_body(
     cfg: &OpenAiConfig,
@@ -95,7 +99,11 @@ pub fn request_body(
                 content: &req.user,
             },
         ],
-        max_tokens: req.max_tokens,
+        max_tokens: if cfg.disable_thinking {
+            req.max_tokens
+        } else {
+            req.max_tokens.saturating_add(REASONING_ALLOWANCE)
+        },
         temperature: req.temperature,
         seed: req.seed,
         response_format,
@@ -160,6 +168,33 @@ mod tests {
     fn unclosed_think_has_no_json() {
         let err = extract_json("<think>{\"a\":1}").unwrap_err();
         assert!(matches!(err, LlmError::InvalidOutput(_)));
+    }
+
+    fn req(max_tokens: u32) -> LlmJsonRequest {
+        LlmJsonRequest {
+            system: "s".into(),
+            user: "u".into(),
+            schema_name: "n".into(),
+            schema_json: r#"{"type":"object"}"#.into(),
+            max_tokens,
+            temperature: 0.0,
+            seed: None,
+        }
+    }
+
+    fn sent_max_tokens(cfg: &OpenAiConfig) -> u64 {
+        let body = request_body(cfg, JsonMode::JsonSchema, &req(2048)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        v["max_tokens"].as_u64().unwrap()
+    }
+
+    /// 思考型模型的推理 token 也算进 max_tokens：没关思考时额外留出推理余量，关了就按原值。
+    #[test]
+    fn max_tokens_includes_reasoning_allowance() {
+        let mut cfg = OpenAiConfig::new("http://x/v1", "m");
+        assert_eq!(sent_max_tokens(&cfg), 2048 + u64::from(REASONING_ALLOWANCE));
+        cfg.disable_thinking = true;
+        assert_eq!(sent_max_tokens(&cfg), 2048);
     }
 
     #[test]

@@ -123,13 +123,14 @@ async fn retry_once_on_invalid() {
 }
 
 #[tokio::test]
-async fn invalid_twice_fails_batch() {
+async fn invalid_three_times_fails_batch() {
     let (b, lines) = sample();
     let hints = rule_hints(&lines, Lang::Zh);
     let llm = FakeLlm::scripted(vec![
         Ok(roster_json(&["萧寒"])),
         Ok(lines_json(&["萧寒"])),
         Err(LlmError::InvalidOutput("JSON 无法解析".into())),
+        Ok(lines_json(&["萧寒"])),
     ]);
     let mut roster = Roster::new(vec![]);
     let err = cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
@@ -303,4 +304,24 @@ async fn truncated_output_retries_with_more_tokens() {
         reqs[1].max_tokens * 2,
         "截断后加大上限重试"
     );
+}
+
+/// 思考型接口偶尔会想个没完：连续两次截断后还要再试一次（共 3 次），上限继续加倍。
+#[tokio::test]
+async fn truncated_twice_still_gets_a_third_try() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    let truncated = || Err(LlmError::InvalidOutput(aw_cloud::TRUNCATED_MESSAGE.into()));
+    let llm = FakeLlm::scripted(vec![
+        truncated(),
+        truncated(),
+        Ok(roster_json(&["萧寒"])),
+        Ok(lines_json(&["萧寒", "萧寒"])),
+    ]);
+    let mut roster = Roster::new(vec![]);
+    cast_batch(&llm, Lang::Zh, &b, &hints, &mut roster)
+        .await
+        .unwrap();
+    let reqs = llm.requests();
+    assert_eq!(reqs[2].max_tokens, reqs[0].max_tokens * 4);
 }
