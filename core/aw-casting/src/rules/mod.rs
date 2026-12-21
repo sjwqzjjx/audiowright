@@ -2,7 +2,8 @@
 // Copyright 2026 The Audiowright Authors
 
 //! 规则预标注（设计 §3.1，确定性）：同段紧邻引号的说话标签 → 候选说话人；
-//! 同段只有一个已知说话人时段内继承；两人交替时给低置信度的交替候选。
+//! 同段只有一个已知说话人时段内继承。不做两人交替推断：评测里几乎全错，模型又会照抄提示，
+//! 轮流说话交给 LLM（提示词里有说明）。
 //! 结果作为 LLM 的提示输入，也用于批量改的“同模式”判断。
 
 mod en;
@@ -22,8 +23,6 @@ pub enum HintSource {
     TagAfter,
     /// 同段其他台词有明确说话人
     ParagraphInherit,
-    /// 两人交替
-    Alternation,
 }
 
 /// 一句台词的规则线索。`pronoun` 是代词线索（他 / she），不当候选名。
@@ -32,19 +31,20 @@ pub struct RuleHint {
     pub candidate: Option<String>,
     pub source: Option<HintSource>,
     pub pronoun: Option<Gender>,
-    /// 规则自己的把握：显式标签 0.9、段内继承 0.7、交替 0.4。
+    /// 规则自己的把握：显式标签 0.9、段内继承 0.7。
     pub strength: f32,
 }
 
 const TAG_STRENGTH: f32 = 0.9;
 const INHERIT_STRENGTH: f32 = 0.7;
-const ALTERNATION_STRENGTH: f32 = 0.4;
 
 /// 说话标签的识别结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Tag {
     Name(String),
     Pronoun(Gender),
+    /// 描述性主语（`the nephew`、`Scrooge's nephew`）：有人在说话，但给不出名字，不当候选。
+    Described,
     None,
 }
 
@@ -56,7 +56,6 @@ pub fn rule_hints(lines: &[Line], lang: Lang) -> Vec<Option<RuleHint>> {
         .map(|(i, l)| (l.kind == LineKind::Dialogue).then(|| tag_hint(lines, i, lang)))
         .collect();
     inherit_in_paragraph(lines, &mut hints);
-    alternate(lines, &mut hints);
     hints
 }
 
@@ -124,38 +123,5 @@ fn inherit_in_paragraph(lines: &[Line], hints: &mut [Option<RuleHint>]) {
             }
         }
         start = end;
-    }
-}
-
-/// 自成一段、没有候选的台词：前两句台词的说话人已知且不同时，取“前前一句”的人。
-fn alternate(lines: &[Line], hints: &mut [Option<RuleHint>]) {
-    let mut prev: Option<(String, u32)> = None;
-    let mut prev2: Option<String> = None;
-    for i in 0..lines.len() {
-        let Some(h) = hints[i].as_mut() else { continue };
-        let para = lines[i].para;
-        if h.candidate.is_none()
-            && let (Some((p, p_para)), Some(p2)) = (&prev, &prev2)
-            && *p_para != para
-            && p != p2
-        {
-            h.candidate = Some(p2.clone());
-            h.source = Some(HintSource::Alternation);
-            h.strength = ALTERNATION_STRENGTH;
-        }
-        match h.candidate.clone() {
-            Some(name) => {
-                if let Some((p, _)) = &prev
-                    && *p != name
-                {
-                    prev2 = Some(p.clone());
-                }
-                prev = Some((name, para));
-            }
-            None => {
-                prev = None;
-                prev2 = None;
-            }
-        }
     }
 }

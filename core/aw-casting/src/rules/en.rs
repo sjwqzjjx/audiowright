@@ -54,6 +54,24 @@ pub const EN_SPEECH_VERBS: &[&str] = &[
     "sobbed",
     "suggested",
     "thought",
+    "grumbled",
+    "complained",
+    "groaned",
+    "gasped",
+    "sneered",
+    "stammered",
+    "faltered",
+    "ventured",
+    "panted",
+    "wailed",
+    "chuckled",
+    "giggled",
+    "admitted",
+    "agreed",
+    "insisted",
+    "responded",
+    "mused",
+    "ejaculated",
 ];
 
 const TITLES: &str = r"(?:Mr|Mrs|Ms|Miss|Dr|Sir|Lady|Lord|Madam|Madame|Monsieur|Mademoiselle|Captain|Aunt|Uncle|Professor|Father|Mother)\.?";
@@ -62,6 +80,12 @@ const NOT_NAMES: &[&str] = &[
     "The", "A", "An", "His", "Her", "My", "Our", "Their", "Your", "This", "That", "It", "They",
     "We", "You", "Some", "One", "Each",
 ];
+/// 名字前常见的小写形容词：`added little Amy` → Amy。
+const NAME_ADJECTIVES: &str = r"(?:little|old|young|poor|dear|good|big|tall|kind)";
+/// 小写的冠词、物主词开头的描述性主语：`returned the nephew`、`cried a cheerful voice`。
+const DESCRIPTOR: &str = r"(?:the|a|an|his|her|their|my|our|your)(?:\s+[a-zA-Z'’\-]+){1,2}";
+/// 出现在候选短语里就说明匹配跨过了主语（`her and said`）。
+const CONJUNCTIONS: &[&str] = &["and", "or", "but", "then", "as", "to", "that"];
 /// 句首连接词：去掉后再看（Then Meg said → Meg）。
 const LEADING_FILLERS: &[&str] = &[
     "Then", "But", "And", "So", "Yet", "Now", "Here", "There", "At", "Still",
@@ -77,23 +101,26 @@ fn verbs() -> String {
 
 fn name_pattern() -> String {
     let word = r"[A-Z][a-zA-Z'’\-]+";
-    format!(r"(?:{TITLES}\s+{word}(?:\s+{word})?|{word}(?:\s+{word}){{0,2}}|he|she|He|She|I)")
+    format!(
+        r"(?:{TITLES}\s+{word}(?:\s+{word})?|{word}(?:\s+{word}){{0,2}}|{DESCRIPTOR}|he|she|He|She|I)"
+    )
 }
 
 /// `said X` / `X said` 出现在旁白开头。
 static AFTER: LazyLock<Regex> = LazyLock::new(|| {
     let (v, n) = (verbs(), name_pattern());
     Regex::new(&format!(
-        r"^(?:(?:{v})\s+(?P<x1>{n})\b|(?P<x2>{n})\s+(?:{v})\b)"
+        r"^(?:(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x1>{n})\b|(?P<x2>{n})\s+(?:{v})\b)"
     ))
     .expect("英文标签正则")
 });
 
-/// `X said,` / `said X:` 出现在旁白末尾（引号前）。
+/// `X said,` / `said X:` 出现在旁白末尾（引号前）。`X said` 后面可以跟副词，
+/// 或跟最多 6 个小写词的短语再以逗号 / 冒号收尾（`Meg said in an altered tone,`）。
 static BEFORE: LazyLock<Regex> = LazyLock::new(|| {
     let (v, n) = (verbs(), name_pattern());
     Regex::new(&format!(
-        r"(?:^|[\s,;.])(?:(?P<x1>{n})\s+(?:{v})(?:\s+[a-z]+ly)?|(?:{v})\s+(?P<x2>{n}))\s*[,:]?\s*$"
+        r"(?:^|[\s,;.])(?:(?P<x1>{n})\s+(?:{v})(?:(?:\s+[a-z]+ly)?\s*[,:]?|(?:\s+[a-z][a-z'’\-]*){{1,6}}\s*[,:])|(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x2>{n})\s*[,:]?)\s*$"
     ))
     .expect("英文标签正则")
 });
@@ -129,9 +156,18 @@ fn classify(x: &str) -> Tag {
         .collect();
     match words.first() {
         None => Tag::None,
-        Some(first) if NOT_NAMES.contains(first) => Tag::None,
+        // `looked at her and said`：“her and” 不是主语
+        Some(_) if words.iter().any(|w| CONJUNCTIONS.contains(w)) => Tag::None,
+        // The Count、the nephew、a cheerful voice：有人在说话，但不是名字
+        Some(first) if is_determiner(first) => Tag::Described,
+        // Scrooge's nephew：所有格后面是描述，不是名字
+        Some(_) if words.iter().any(|w| w.ends_with("'s") || w.ends_with("’s")) => Tag::Described,
         Some(_) => classify_words(&words),
     }
+}
+
+fn is_determiner(word: &str) -> bool {
+    NOT_NAMES.iter().any(|n| n.eq_ignore_ascii_case(word))
 }
 
 fn classify_words(words: &[&str]) -> Tag {

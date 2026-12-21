@@ -123,7 +123,8 @@ fn paragraph_inherit() {
 }
 
 #[test]
-fn alternation() {
+fn no_alternation_guess() {
+    // 交替推断在评测集里几乎全错，模型又会照抄提示：没有标签的台词不给候选，轮流说话交给 LLM 判断
     let lines = [
         l('D', 1, "“Is he married?”"),
         l('N', 1, "said Mr. Bennet."),
@@ -133,12 +134,63 @@ fn alternation() {
         l('D', 4, "“You know.”"),
     ];
     let hints = rule_hints(&lines, Lang::En);
-    let h4 = hints[4].as_ref().unwrap();
-    assert_eq!(h4.candidate.as_deref(), Some("Mr. Bennet"));
-    assert_eq!(h4.source, Some(HintSource::Alternation));
-    assert!(h4.strength < 0.5);
-    assert_eq!(
-        hints[5].as_ref().unwrap().candidate.as_deref(),
-        Some("Mrs. Bennet")
-    );
+    assert_eq!(hints[4].as_ref().unwrap().candidate, None);
+    assert_eq!(hints[5].as_ref().unwrap().candidate, None);
+}
+
+// —— 英文规则修正（评测集 en-03 / en-06 暴露的错误提示）——
+
+#[test]
+fn en_more_speech_verbs_and_adjective_before_name() {
+    let lines = [
+        l(
+            'D',
+            1,
+            "“Christmas won’t be Christmas without any presents,”",
+        ),
+        l('N', 1, "grumbled Jo, lying on the rug."),
+    ];
+    assert_eq!(cand(&lines, Lang::En, 0).as_deref(), Some("Jo"));
+    let lines = [
+        l('D', 1, "“I don’t think it’s fair,”"),
+        l('N', 1, "added little Amy, with an injured sniff."),
+    ];
+    assert_eq!(cand(&lines, Lang::En, 0).as_deref(), Some("Amy"));
+}
+
+#[test]
+fn en_tag_before_with_trailing_phrase() {
+    let lines = [
+        l(
+            'N',
+            1,
+            "Nobody spoke for a minute; then Meg said in an altered tone,",
+        ),
+        l(
+            'D',
+            1,
+            "“You know the reason Mother proposed not having any presents.”",
+        ),
+    ];
+    assert_eq!(cand(&lines, Lang::En, 1).as_deref(), Some("Meg"));
+}
+
+#[test]
+fn en_possessive_is_not_a_name() {
+    let lines = [
+        l('D', 1, "\"Christmas a humbug, uncle!\""),
+        l('N', 1, "said Scrooge's nephew."),
+    ];
+    assert_eq!(cand(&lines, Lang::En, 0), None);
+}
+
+#[test]
+fn en_descriptive_subject_gives_no_candidate() {
+    let lines = [
+        l('D', 3, "\"Come, then,\""),
+        l('N', 3, "returned the nephew gaily."),
+    ];
+    assert_eq!(cand(&lines, Lang::En, 0), None);
+    let lines = [l('N', 1, "He looked at her and said,"), l('D', 1, "“No.”")];
+    assert_eq!(cand(&lines, Lang::En, 1), None);
 }
