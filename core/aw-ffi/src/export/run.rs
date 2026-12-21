@@ -32,6 +32,33 @@ const CHANNELS: u32 = 1;
 /// 按码率预估文件大小时留的余量（AAC 实际码率会略有波动，另有容器开销）。
 const SIZE_MARGIN: f64 = 1.05;
 
+/// 有损编码会把峰值抬高，母带时给 ACX / 播客的峰值上限按码率再压低这么多（dB）。
+/// 低码率时编码器对噪声类内容（擦音）只保留能量、不保留波形，重建出的峰值和限幅前的波形无关，
+/// 所以只能按码率留经验余量。App 测试（24 kHz 单声道 AudioToolbox AAC-LC、尖峰和擦音很多的内容）
+/// 实测：编码后采样峰值比限幅上限最多高 48 kbps 约 1.5 dB、64 kbps 约 0.7 dB；余量在此之上再留 0.3～0.5 dB。
+fn codec_headroom_db(bitrate_kbps: u32) -> f64 {
+    match bitrate_kbps {
+        0..=48 => 2.0,
+        49..=64 => 1.0,
+        _ => 0.8,
+    }
+}
+
+/// 导出用的母带规格：标准预设保持 M1 原样（不加余量）；ACX / 播客按真峰值限幅，并按码率留编码余量。
+/// ACX 的要求虽是采样峰值，但编码会把样点间的峰值重建到样点上（实测 64 kbps 时编码后采样峰值
+/// 比编码前高 1 dB，接近编码前的真峰值），只限采样峰值压不住，所以导出时也按真峰值限。
+fn master_spec(preset: LoudnessPreset, bitrate_kbps: u32) -> aw_dsp::MasterSpec {
+    let spec = preset.dsp().spec();
+    match preset {
+        LoudnessPreset::Standard => spec,
+        LoudnessPreset::Acx | LoudnessPreset::Podcast => aw_dsp::MasterSpec {
+            true_peak: true,
+            ..spec
+        }
+        .with_headroom(codec_headroom_db(bitrate_kbps)),
+    }
+}
+
 /// 按码率预估 `ms` 毫秒音频的字节数（含余量）。
 fn estimated_bytes(ms: u64, bitrate_kbps: u32) -> u64 {
     (ms as f64 * f64::from(bitrate_kbps) / 8.0 * SIZE_MARGIN) as u64
@@ -298,11 +325,11 @@ impl Job<'_> {
     ) -> Result<Vec<String>, ExportError> {
         let levels = planned.levels(&|| self.cancel.is_cancelled())?;
         let preset = self.ctx.settings.loudness.dsp();
-        let mut stream = MasteredStream::owned_with_preset(
+        let mut stream = MasteredStream::owned_with_spec(
             planned.plan.clone(),
             planned.segments.clone(),
             levels,
-            preset,
+            master_spec(self.ctx.settings.loudness, self.ctx.bitrate_kbps),
         );
         let mut meter = (self.ctx.settings.loudness != LoudnessPreset::Standard)
             .then(|| OutputMeter::new(enc.sample_rate));
@@ -585,6 +612,26 @@ mod tests {
 
     use super::*;
     use crate::export::ExportSplit;
+
+    /// 审查 I2：编码余量按码率给，标准预设不加（保持 M1 逐位不变）。
+    #[test]
+    fn master_spec_adds_codec_headroom_by_bitrate() {
+        let ceiling = |p, kbps| master_spec(p, kbps).ceiling_db;
+        assert_eq!(ceiling(LoudnessPreset::Standard, 48), -3.0);
+        assert_eq!(
+            master_spec(LoudnessPreset::Standard, 64),
+            aw_dsp::LoudnessPreset::Standard.spec()
+        );
+        assert!((ceiling(LoudnessPreset::Acx, 48) + 5.0).abs() < 1e-9);
+        assert!((ceiling(LoudnessPreset::Acx, 64) + 4.0).abs() < 1e-9);
+        assert!((ceiling(LoudnessPreset::Acx, 128) + 3.8).abs() < 1e-9);
+        assert!((ceiling(LoudnessPreset::Podcast, 64) + 2.0).abs() < 1e-9);
+        assert!((ceiling(LoudnessPreset::Podcast, 32) + 3.0).abs() < 1e-9);
+        // 编码会把样点间峰值“搬”到样点上，ACX 只限采样峰值压不住，导出时也按真峰值限
+        assert!(master_spec(LoudnessPreset::Acx, 64).true_peak);
+        assert!(master_spec(LoudnessPreset::Podcast, 64).true_peak);
+        assert!(!master_spec(LoudnessPreset::Standard, 64).true_peak);
+    }
 
     const BOOK: &str = "测试书\n第一章 开始\n\u{3000}\u{3000}天气很好。他说：“走吧。”\n\
         第二章 继续\n\u{3000}\u{3000}第二章正文。又一句。\n";

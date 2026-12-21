@@ -11,7 +11,7 @@ use crate::held::Held;
 use crate::limiter::Limiter;
 use crate::loudness::db_to_linear;
 use crate::plan::{ChapterPlan, Segment};
-use crate::preset::{ChapterLevels, LoudnessPreset};
+use crate::preset::{ChapterLevels, LoudnessPreset, MasterSpec};
 use crate::render::FADE_MS;
 use crate::render::{PreMasterStream, measure_chapter};
 use crate::source::SegmentSource;
@@ -75,6 +75,16 @@ impl<S: SegmentSource + 'static> MasteredStream<'static, S> {
     ) -> Self {
         Self::from_held(Held::Shared(plan), Held::Shared(segments), levels, preset)
     }
+
+    /// 同 [`Self::owned`]，按指定母带规格。
+    pub fn owned_with_spec(
+        plan: Arc<ChapterPlan>,
+        segments: Arc<[Segment<S>]>,
+        levels: ChapterLevels,
+        spec: MasterSpec,
+    ) -> Self {
+        Self::from_spec(Held::Shared(plan), Held::Shared(segments), levels, spec)
+    }
 }
 
 /// 只有积分响度（标准预设只用它）。
@@ -115,13 +125,31 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
         )
     }
 
+    /// 按一份母带规格开第二遍（导出时用：预设的规格再加上编码余量）。
+    pub fn with_spec(
+        plan: &'a ChapterPlan,
+        segments: &'a [Segment<S>],
+        levels: ChapterLevels,
+        spec: MasterSpec,
+    ) -> Self {
+        Self::from_spec(Held::Borrowed(plan), Held::Borrowed(segments), levels, spec)
+    }
+
     fn from_held(
         plan: Held<'a, ChapterPlan>,
         segments: Held<'a, [Segment<S>]>,
         levels: ChapterLevels,
         preset: LoudnessPreset,
     ) -> Self {
-        let spec = preset.spec();
+        Self::from_spec(plan, segments, levels, preset.spec())
+    }
+
+    fn from_spec(
+        plan: Held<'a, ChapterPlan>,
+        segments: Held<'a, [Segment<S>]>,
+        levels: ChapterLevels,
+        spec: MasterSpec,
+    ) -> Self {
         let gain_db = spec.gain_db(levels);
         let sample_rate = plan.sample_rate;
         Self {

@@ -248,7 +248,10 @@ async fn whole_book_m4b_chapters() {
     assert_eq!(&bytes[4..8], b"ftyp");
     // M2 §11-4：M4B 旁边另出同名 cue 表
     let t = title(&f);
-    assert_eq!(names(out.path()), [format!("{t}.cue.txt"), format!("{t}.m4b")]);
+    assert_eq!(
+        names(out.path()),
+        [format!("{t}.cue.txt"), format!("{t}.m4b")]
+    );
 }
 
 #[tokio::test]

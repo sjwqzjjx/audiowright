@@ -61,6 +61,14 @@ pub struct MasterSpec {
 }
 
 impl MasterSpec {
+    /// 把峰值上限再压低 `db`（给有损编码留余量；负数当 0）。
+    pub fn with_headroom(self, db: f64) -> Self {
+        Self {
+            ceiling_db: self.ceiling_db - db.max(0.0),
+            ..self
+        }
+    }
+
     /// 章增益（dB）：目标减测量值，夹在 ±上限；测不出（静音）时为 0。
     pub fn gain_db(&self, levels: ChapterLevels) -> f64 {
         let measured = match self.measure {

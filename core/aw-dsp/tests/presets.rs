@@ -337,3 +337,159 @@ fn presets_hold_peaks_on_peaky_content() {
     assert!(peak <= -3.0 + 1e-6, "{peak}");
     assert!((-23.0..=-18.0).contains(&rms), "{rms}");
 }
+
+/// 稳态正弦的幅度（= 真峰值）：√(2·均方)，只看中间一段（避开限幅器起压的过渡）。
+fn steady_amplitude(y: &[f32]) -> f64 {
+    let mid = &y[y.len() / 4..y.len() * 3 / 4];
+    let ms: f64 = mid
+        .iter()
+        .map(|&v| f64::from(v) * f64::from(v))
+        .sum::<f64>()
+        / mid.len() as f64;
+    (2.0 * ms).sqrt()
+}
+
+/// 审查 M7：接近 fs/2 的正弦，4 倍过采样会低估真峰值。真峰值限幅后的实际幅度必须 ≤ -1 dBTP。
+#[test]
+fn true_peak_limiter_holds_near_nyquist() {
+    for (ratio, phase) in [
+        (0.45f32, 0.0f32),
+        (0.45, 0.7),
+        (0.47, 1.3),
+        (0.40, 0.4),
+        (0.33, 0.2),
+    ] {
+        let x: Vec<f32> = (0..48_000)
+            .map(|k| (std::f32::consts::TAU * ratio * k as f32 + phase).sin())
+            .collect();
+        let mut lim = Limiter::with_ceiling(SR, -1.0, true);
+        let mut y = lim.process(&x);
+        y.extend(lim.flush());
+        let amp = db(steady_amplitude(&y));
+        assert!(amp <= -1.0, "{ratio}·fs 相位 {phase}：真峰值 {amp:.3} dBTP");
+        assert!(amp >= -1.6, "{ratio}·fs：压得太多 {amp:.3} dBTP");
+    }
+}
+
+/// 高精度参考真峰值：8 倍过采样、每侧 32 个样本的 Hann 窗 sinc。
+fn reference_tp_8x(x: &[f32]) -> f64 {
+    const OS: usize = 8;
+    const HALF: usize = 32;
+    let phases: Vec<Vec<f64>> = (1..OS)
+        .map(|p| {
+            let f = p as f64 / OS as f64;
+            (0..2 * HALF)
+                .map(|j| {
+                    let u = f - (j as f64 - (HALF as f64 - 1.0));
+                    let s = if u == 0.0 {
+                        1.0
+                    } else {
+                        (std::f64::consts::PI * u).sin() / (std::f64::consts::PI * u)
+                    };
+                    s * 0.5 * (1.0 + (std::f64::consts::PI * u / HALF as f64).cos())
+                })
+                .collect()
+        })
+        .collect();
+    let mut peak = x.iter().fold(0f64, |m, &v| m.max(f64::from(v).abs()));
+    for c in HALF - 1..x.len().saturating_sub(HALF) {
+        let win = &x[c + 1 - HALF..c + 1 + HALF];
+        for coefs in &phases {
+            let acc: f64 = win.iter().zip(coefs).map(|(&v, &k)| f64::from(v) * k).sum();
+            peak = peak.max(acc.abs());
+        }
+    }
+    db(peak)
+}
+
+/// 同相谐波叠成的脉冲串（基频 130 Hz，谐波到 11 kHz），按音节起伏，夹擦音噪声：尖峰多、高频多。
+fn pulse_chapter() -> Vec<Segment<MemorySource>> {
+    (0..6)
+        .map(|i| {
+            let f0 = 110.0 + 10.0 * i as f64;
+            let harmonics = (11_000.0 / f0) as usize;
+            let mut seed = 99u32 + i as u32;
+            let v: Vec<f32> = (0..(1.4 * SR as f64) as usize)
+                .map(|k| {
+                    let t = k as f64 / SR as f64;
+                    if (k / 2400) % 5 == 4 {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        return (0.25 * (f64::from(seed >> 8) / f64::from(1u32 << 24) * 2.0 - 1.0))
+                            as f32;
+                    }
+                    let env = 0.5 + 0.5 * (std::f64::consts::TAU * 4.0 * t + i as f64).sin();
+                    let s: f64 = (1..=harmonics)
+                        .map(|h| {
+                            (std::f64::consts::TAU * f0 * h as f64 * t).sin() / (h as f64).sqrt()
+                        })
+                        .sum();
+                    (0.04 * env * s).clamp(-1.0, 1.0) as f32
+                })
+                .collect();
+            Segment {
+                id: i,
+                kind: Narration,
+                para_idx: i as u32,
+                pause_ms: 0,
+                source: Some(MemorySource::new(SR, v)),
+            }
+        })
+        .collect()
+}
+
+/// 审查 I2 / M7：高频多、尖峰多的内容，播客档按 BS.1770 真峰值（ebur128，4 倍过采样）≤ -1 dBTP。
+/// 8 倍参考只打印：谐波一直到 11 kHz（贴近 24 kHz 采样的奈奎斯特频率）时，各种有限长插值
+/// 滤波器的读数会差到 1 dB，平台和标准用的是 4 倍的 BS.1770 读数。
+#[test]
+fn podcast_true_peak_holds_on_pulse_content() {
+    let out = master_with(&pulse_chapter(), LoudnessPreset::Podcast);
+    let tp8 = reference_tp_8x(&out);
+    let (lufs, _, tp) = reference(&out);
+    println!("脉冲内容 播客：{lufs:.2} LUFS，BS.1770 真峰值 {tp:.2} dBTP（8 倍参考 {tp8:.2}）");
+    assert!(tp <= -1.0, "真峰值 {tp:.3} dBTP");
+    assert!((lufs + 16.0).abs() <= 1.0, "{lufs}");
+}
+
+/// 审查 M1：数字静音和 -55 dB 噪声相邻、边界落在窗口中间时，底噪不能被零样本稀释成低于 -60 dB。
+#[test]
+fn noise_floor_is_not_diluted_by_partial_digital_silence() {
+    let noise_amp = 10f64.powf(-55.0 / 20.0) as f32 * 3f32.sqrt();
+    let mut seed = 7u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        noise_amp * ((seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0)
+    };
+    let mut v = tone(SR as usize, 300.0, 0.14, SR);
+    // 数字静音 0.5 s + 半个窗口，再接 0.3 s 噪声：每个跨边界的窗口里零样本都不到一半
+    v.extend(std::iter::repeat_n(0.0, SR as usize / 2 + 600));
+    v.extend((0..SR as usize * 3 / 10).map(|_| noise()));
+    v.extend(tone(SR as usize, 300.0, 0.14, SR));
+    let mut m = OutputMeter::new(SR);
+    m.feed(&v);
+    let floor = m.stats().noise_floor_db.unwrap();
+    assert!((floor + 55.0).abs() < 1.5, "底噪 {floor:.2}");
+}
+
+/// 审查 I2：给编码留余量时，母带按降低后的上限限幅。
+#[test]
+fn headroom_lowers_the_ceiling() {
+    let segs = peaky_chapter();
+    let plan = plan_chapter(&segs, &PauseRules::default()).unwrap();
+    let levels = measure_chapter_levels(&plan, &segs).unwrap();
+    let acx = LoudnessPreset::Acx.spec().with_headroom(0.8);
+    assert!((acx.ceiling_db + 3.8).abs() < 1e-9);
+    let mut m = MasteredStream::with_spec(&plan, &segs, levels, acx);
+    let out = collect(|n| m.next_block(n).unwrap(), 4096);
+    let (_, peak, _) = reference(&out);
+    assert!(peak <= -3.8 + 1e-6, "{peak}");
+    let pod = LoudnessPreset::Podcast.spec().with_headroom(0.8);
+    let mut m = MasteredStream::with_spec(&plan, &segs, levels, pod);
+    let out = collect(|n| m.next_block(n).unwrap(), 4096);
+    let (_, _, tp) = reference(&out);
+    assert!(tp <= -1.8, "{tp}");
+    // 余量不能是负数（不会把上限抬高）
+    assert_eq!(
+        LoudnessPreset::Acx.spec().with_headroom(-1.0).ceiling_db,
+        -3.0
+    );
+}

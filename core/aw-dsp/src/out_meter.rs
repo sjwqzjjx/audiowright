@@ -3,12 +3,15 @@
 
 //! 母带后输出的统计：整体 RMS、采样峰值、底噪估计。流式喂入，内存不随时长增长。
 //!
-//! 底噪：50 ms 不重叠窗口的 RMS 取最低值；一半以上样本恰为 0 的窗口（句间插入的数字静音）
-//! 不算。我们把句首尾静音裁掉换成了数字静音，真正的底噪只留在句内的字词间隙里，
+//! 底噪：50 ms 不重叠窗口的 RMS 取最低值；超过 5% 样本恰为 0 的窗口（句间插入的数字静音及其
+//! 边上的窗口）不算。我们把句首尾静音裁掉换成了数字静音，真正的底噪只留在句内的字词间隙里，
 //! 短窗口才能落进这些间隙。这是估计值，只用来给警告。
 
 /// 底噪窗口长度。
 pub const NOISE_WINDOW_MS: u32 = 50;
+/// 零样本超过窗口的 1/20（5%）就不算：跨在数字静音边上的窗口会把底噪稀释得偏低。
+/// 留 5% 而不是 0，是因为 16 位缓存里很安静的地方本来就会有个别恰为 0 的样本。
+const ZERO_SHARE_DENOM: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutputStats {
@@ -68,7 +71,7 @@ impl OutputMeter {
     }
 
     fn close_window(&mut self) {
-        if self.win_zeros * 2 <= self.win_len {
+        if self.win_zeros * ZERO_SHARE_DENOM <= self.win_len {
             let ms = self.win_sum / self.win_len as f64;
             self.floor_ms = Some(self.floor_ms.map_or(ms, |f| f.min(ms)));
         }
