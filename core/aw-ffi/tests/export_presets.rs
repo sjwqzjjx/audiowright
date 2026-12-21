@@ -347,3 +347,71 @@ async fn per_chapter_export_writes_no_cue() {
         .collect();
     assert!(!names.iter().any(|n| n.ends_with(".cue.txt")), "{names:?}");
 }
+
+/// 审查 M3：自定义封面只认项目包里的 `export-cover.jpg` / `.png`，设置里写别的名字不当封面用。
+#[test]
+fn custom_cover_name_must_be_whitelisted() {
+    let f = create();
+    std::fs::write(f.path.join("export-cover-x.png"), PNG).unwrap();
+    let raw = aw_project::Project::open(&f.path).unwrap();
+    raw.set_book_setting(
+        "export",
+        &serde_json::json!({"cover": "custom", "custom_cover": "export-cover-x.png"}),
+    )
+    .unwrap();
+    assert_ne!(
+        f.project.export_settings().unwrap().cover,
+        ExportCoverChoice::Custom
+    );
+    assert_eq!(
+        f.project
+            .export_cover_path(ExportCoverChoice::Custom)
+            .unwrap(),
+        None
+    );
+}
+
+/// 审查 M4：单行字段的控制字符换成空格，简介只留换行；年份只收 YYYY / YYYY-MM / YYYY-MM-DD。
+#[test]
+fn metadata_is_sanitized_and_year_validated() {
+    let f = create();
+    let base = f.project.export_settings().unwrap();
+    let with = |m: ExportMetadata| ExportSettings {
+        metadata: m,
+        ..base.clone()
+    };
+    let saved = f
+        .project
+        .save_export_settings(with(ExportMetadata {
+            title: "书\t名\n".into(),
+            author: "甲\u{0}乙".into(),
+            description: "第一行\r\n第二行\t完".into(),
+            year: "2026-05".into(),
+            ..sample_metadata()
+        }))
+        .unwrap();
+    assert_eq!(saved.metadata.title, "书 名");
+    assert_eq!(saved.metadata.author, "甲 乙");
+    assert_eq!(saved.metadata.description, "第一行\n第二行 完");
+    assert_eq!(saved.metadata.year, "2026-05");
+    for year in ["二〇二六年春", "2026-5", "26", "2026-05-01x"] {
+        assert!(
+            matches!(
+                f.project.save_export_settings(with(ExportMetadata {
+                    year: year.into(),
+                    ..sample_metadata()
+                })),
+                Err(ProjectError::Invalid { .. })
+            ),
+            "{year}"
+        );
+    }
+    for year in ["", "2026", "2026-05-01"] {
+        f.project
+            .save_export_settings(with(ExportMetadata {
+                year: year.into(),
+                ..sample_metadata()
+            }))
+            .unwrap();
+    }
+}

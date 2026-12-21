@@ -110,8 +110,12 @@ fn read_cover(path: Option<PathBuf>, warnings: &mut Vec<String>) -> Option<Vec<u
     }
 }
 
-/// 文件的元数据标题：以导入书名开头时（整本“书名”、每卷“书名 · 卷名”）换成设置里的书名。
-fn retitle(meta_title: &str, book_title: &str, title: &str) -> String {
+/// 文件的元数据标题：M4B 的标题以导入书名开头（整本“书名”、每卷“书名 · 卷名”），换成设置里的书名。
+/// 每章一个的 M4A 标题是章名，不换（章名可能恰好以书名开头）；导入书名或新书名为空时也不换。
+fn retitle(kind: FileKind, meta_title: &str, book_title: &str, title: &str) -> String {
+    if kind != FileKind::M4b || book_title.is_empty() || title.is_empty() {
+        return meta_title.to_string();
+    }
     match meta_title.strip_prefix(book_title) {
         Some(rest) => format!("{title}{rest}"),
         None => meta_title.to_string(),
@@ -559,7 +563,7 @@ fn write_temp(dest: &Path, text: &str) -> Result<TempFile, ExportError> {
 fn file_meta(ctx: &Context, plan: &FilePlan) -> M4bMeta {
     let m = &ctx.settings.metadata;
     M4bMeta {
-        title: retitle(&plan.meta_title, &ctx.book_title, &m.title),
+        title: retitle(plan.kind, &plan.meta_title, &ctx.book_title, &m.title),
         author: m.author.clone(),
         narrator: m.narrator.clone(),
         year: m.year.clone(),
@@ -612,6 +616,21 @@ mod tests {
 
     use super::*;
     use crate::export::ExportSplit;
+
+    /// 审查 M2：只给 M4B 换书名；每章一个的 M4A 标题是章名，不动；导入书名为空时也不动。
+    #[test]
+    fn retitle_only_touches_m4b_titles_starting_with_book_title() {
+        assert_eq!(
+            retitle(FileKind::M4b, "三体 · 卷一", "三体", "三体（典藏版）"),
+            "三体（典藏版） · 卷一"
+        );
+        assert_eq!(
+            retitle(FileKind::M4a, "三体问题", "三体", "三体（典藏版）"),
+            "三体问题"
+        );
+        assert_eq!(retitle(FileKind::M4b, "合集", "", "新书名"), "合集");
+        assert_eq!(retitle(FileKind::M4b, "三体", "三体", ""), "三体");
+    }
 
     /// 审查 I2：编码余量按码率给，标准预设不加（保持 M1 逐位不变）。
     #[test]

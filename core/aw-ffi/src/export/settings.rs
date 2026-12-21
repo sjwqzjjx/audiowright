@@ -15,10 +15,11 @@ use crate::project::Project;
 
 const SETTINGS_KEY: &str = "export";
 const CUSTOM_COVER_STEM: &str = "export-cover";
+/// 自定义封面在项目包里只可能是这两个文件名（设置里写别的名字一律不认）。
+const CUSTOM_COVER_NAMES: [&str; 2] = ["export-cover.jpg", "export-cover.png"];
 /// 自定义封面的大小上限。
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_FIELD_CHARS: usize = 500;
-const MAX_YEAR_CHARS: usize = 32;
 const MAX_DESCRIPTION_CHARS: usize = 10_000;
 
 /// 响度预设。
@@ -124,7 +125,7 @@ pub(crate) fn load(p: &aw_project::Project) -> Result<Stored, ProjectError> {
         description: field("description"),
     };
     let custom_cover = text(&raw, "custom_cover")
-        .filter(|f| f.starts_with(CUSTOM_COVER_STEM) && p.path().join(f).is_file());
+        .filter(|f| CUSTOM_COVER_NAMES.contains(&f.as_str()) && p.path().join(f).is_file());
     let imported_cover = book.cover_path.filter(|c| p.path().join(c).is_file());
     let default_cover = if imported_cover.is_some() {
         ExportCoverChoice::Imported
@@ -163,18 +164,53 @@ fn check_len(name: &str, value: &str, max: usize) -> Result<(), ProjectError> {
     Ok(())
 }
 
-/// 去掉首尾空白，并检查长度。
+/// 单行字段：控制字符（换行、制表、NUL 等）换成空格，再去掉首尾空白。
+fn one_line(v: &str) -> String {
+    v.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 简介：统一成 `\n` 换行，其他控制字符换成空格，再去掉首尾空白。
+fn multi_line(v: &str) -> String {
+    v.replace("\r\n", "\n")
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 年份为空，或是 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`（播放器按日期解析 ©day）。
+fn valid_year(y: &str) -> bool {
+    let b = y.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    match b.len() {
+        0 => true,
+        4 => digits(0..4),
+        7 => digits(0..4) && b[4] == b'-' && digits(5..7),
+        10 => digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10),
+        _ => false,
+    }
+}
+
+/// 清洗控制字符、去掉首尾空白，并检查长度和年份格式。
 fn cleaned(m: &ExportMetadata) -> Result<ExportMetadata, ProjectError> {
     let out = ExportMetadata {
-        title: m.title.trim().to_string(),
-        author: m.author.trim().to_string(),
-        narrator: m.narrator.trim().to_string(),
-        year: m.year.trim().to_string(),
-        genre: m.genre.trim().to_string(),
-        description: m.description.trim().to_string(),
+        title: one_line(&m.title),
+        author: one_line(&m.author),
+        narrator: one_line(&m.narrator),
+        year: one_line(&m.year),
+        genre: one_line(&m.genre),
+        description: multi_line(&m.description),
     };
     if out.title.is_empty() {
         return Err(invalid("书名不能为空"));
+    }
+    if !valid_year(&out.year) {
+        return Err(invalid("年份请写成 2026、2026-05 或 2026-05-01 的样子"));
     }
     for (name, v) in [
         ("书名", &out.title),
@@ -184,7 +220,6 @@ fn cleaned(m: &ExportMetadata) -> Result<ExportMetadata, ProjectError> {
     ] {
         check_len(name, v, MAX_FIELD_CHARS)?;
     }
-    check_len("年份", &out.year, MAX_YEAR_CHARS)?;
     check_len("简介", &out.description, MAX_DESCRIPTION_CHARS)?;
     Ok(out)
 }
@@ -260,15 +295,16 @@ pub(crate) fn set_cover_image(
             let _ = std::fs::remove_file(&temp);
             io_invalid("保存封面失败", &e)
         })?;
-    for other in ["jpg", "png"].iter().filter(|e| **e != ext) {
-        let _ = std::fs::remove_file(p.path().join(format!("{CUSTOM_COVER_STEM}.{other}")));
-    }
+    // 先写设置、再删另一种扩展名的旧图：写设置失败时旧图还在，设置仍指向它
     let current = load(p)?;
     let settings = ExportSettings {
         cover: ExportCoverChoice::Custom,
         ..current.settings
     };
     store(p, &settings, Some(&name))?;
+    for other in CUSTOM_COVER_NAMES.iter().filter(|n| **n != name) {
+        let _ = std::fs::remove_file(p.path().join(other));
+    }
     Ok(settings)
 }
 
