@@ -98,7 +98,8 @@ extension Scheduler {
         worker.idleSince = nil
         workers[workerID] = worker
         let r = item.request
-        worker.handle.send(.synthesize(WorkerJob(id: r.id, text: r.text, voice: r.voice, language: r.language, seed: r.seed)))
+        worker.handle.send(.synthesize(WorkerJob(id: r.id, text: r.text, voice: r.voice, language: r.language, seed: r.seed,
+                                                 instruct: r.instruct)))
     }
 
     private enum LaunchOutcome { case launched, failed(failedQueued: Bool) }

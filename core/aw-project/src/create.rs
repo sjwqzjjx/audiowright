@@ -163,7 +163,7 @@ fn build(
     )?;
     let book_id = conn.last_insert_rowid();
     conn.execute(
-        "INSERT INTO character (book_id, name) VALUES (?1, ?2)",
+        "INSERT INTO character (book_id, name, is_narrator) VALUES (?1, ?2, 1)",
         params![book_id, NARRATOR],
     )?;
     let narrator = conn.last_insert_rowid();

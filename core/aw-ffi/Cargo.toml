@@ -11,6 +11,8 @@ name = "aw_ffi"
 
 [dependencies]
 uniffi = { workspace = true, features = ["tokio"] }
+aw-casting = { path = "../aw-casting" }
+aw-cloud = { path = "../aw-cloud" }
 aw-dsp = { path = "../aw-dsp" }
 aw-export = { path = "../aw-export" }
 aw-import = { path = "../aw-import" }
@@ -19,10 +21,12 @@ aw-render = { path = "../aw-render" }
 aw-text = { path = "../aw-text" }
 async-trait.workspace = true
 futures.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 
 [dev-dependencies]
 hound = "3.5"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync"] }

@@ -7,6 +7,10 @@ use quick_xml::events::Event;
 
 use super::xml::{attr, collapse_ws, end_local_name, local_name, reader, resolve_ref};
 
+/// 目录树最多这么多层；更深的目录项挂到第 `MAX_TOC_DEPTH` 层的祖先下（和兄弟并列）。
+/// 防止构造的深层目录在递归（建树、拍平、释放）时把后台线程栈打爆。
+pub(crate) const MAX_TOC_DEPTH: usize = 8;
+
 /// 目录项。`href` 是目录文件里的原始写法（相对目录文件）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TocEntry {
@@ -22,11 +26,13 @@ impl TocEntry {
     }
 }
 
-/// 把栈顶目录项挂到父项或根列表上。
+/// 把栈顶目录项挂到父项或根列表上。超过 `MAX_TOC_DEPTH` 层的挂到最深允许层的祖先下，
+/// 这样栈里第 `MAX_TOC_DEPTH` 层及以下的项永远没有子项，树深不超过 `MAX_TOC_DEPTH + 1`。
 fn pop_into(stack: &mut Vec<TocEntry>, roots: &mut Vec<TocEntry>) {
     if let Some(mut done) = stack.pop() {
         done.title = collapse_ws(&done.title);
-        match stack.last_mut() {
+        let parent = stack.len().min(MAX_TOC_DEPTH).checked_sub(1);
+        match parent.and_then(|i| stack.get_mut(i)) {
             Some(parent) => parent.children.push(done),
             None => roots.push(done),
         }
@@ -138,4 +144,37 @@ fn set_src(stack: &mut [TocEntry], e: &quick_xml::events::BytesStart<'_>) {
     if let (Some(top), Some(src)) = (stack.last_mut(), attr(e, "src")) {
         top.href.get_or_insert(src);
     }
+}
+
+/// 解析 nav.xhtml 里的 `<nav epub:type="landmarks">`：(epub:type, href 原始写法)。
+pub fn parse_landmarks(src: &str) -> Vec<(String, String)> {
+    let mut r = reader(src);
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = local_name(&e);
+                if depth > 0 {
+                    depth += 1;
+                } else if name == "nav"
+                    && attr(&e, "type")
+                        .is_some_and(|t| t.split_whitespace().any(|x| x == "landmarks"))
+                {
+                    depth = 1;
+                    continue;
+                }
+                if depth > 0
+                    && name == "a"
+                    && let (Some(kind), Some(href)) = (attr(&e, "type"), attr(&e, "href"))
+                {
+                    out.push((kind, href));
+                }
+            }
+            Ok(Event::End(_)) if depth > 0 => depth -= 1,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
 }

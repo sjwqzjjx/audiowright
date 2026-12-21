@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classify::is_exact_keyword;
+use crate::classify::exact_keyword;
 
 /// 标题行（去掉首尾空白后）最多这么多个字。
 pub const MAX_HEADING_CHARS: usize = 40;
@@ -28,6 +28,22 @@ static CHAPTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"^(第{NUM}[章回节]|(?i:chapter\s+([0-9]+|[ivxlc]+)\b)|序章|楔子|尾声|番外)"
     ))
 });
+
+/// 英文书常见的正文开篇标题（不参与 TXT 的标题识别，只用于前置页判断的“正文保护”）。
+static PROLOGUE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile(r"^(?i:(prologue|epilogue|chapter\s+\w+)\b)"));
+
+/// 标题像卷（第X卷、Part N、Book N）。
+pub(crate) fn is_volume_heading(title: &str) -> bool {
+    VOLUME.as_ref().is_some_and(|r| r.is_match(title.trim()))
+}
+
+/// 标题像正文章节或卷（第X章、Chapter N、序章、楔子、Part N、Prologue）。
+pub(crate) fn is_body_heading(title: &str) -> bool {
+    let t = title.trim();
+    let is = |re: &LazyLock<Option<Regex>>| re.as_ref().is_some_and(|r| r.is_match(t));
+    is(&CHAPTER) || is(&VOLUME) || is(&PROLOGUE)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -63,8 +79,14 @@ fn raw_heading(line: &str) -> Option<(Level, String)> {
         Some((Level::Volume, t.to_string()))
     } else if is(&CHAPTER) {
         Some((Level::Chapter, t.to_string()))
-    } else if is_exact_keyword(t) {
-        Some((Level::Keyword, t.trim_end_matches([':', '：']).to_string()))
+    } else if let Some(k) = exact_keyword(t) {
+        // 中文关键词去掉中间空白（“目　录” → “目录”）；英文保留原写法
+        let title = if k.is_ascii() {
+            t.trim_end_matches([':', '：'])
+        } else {
+            k
+        };
+        Some((Level::Keyword, title.to_string()))
     } else {
         None
     }

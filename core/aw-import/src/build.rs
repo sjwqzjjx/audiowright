@@ -3,12 +3,13 @@
 
 //! 构建预览：按阅读顺序追加卷和章，最后统一计算字数和时长。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use aw_text::Lang;
 
-use crate::classify::classify_title;
+use crate::matter::{ChapterFacts, classify_chapters};
 use crate::stats::recompute;
 use crate::{
     ChapterKind, ImportPreview, ImportWarning, ImportedBook, NodeKind, PreviewNode, SourceFormat,
@@ -24,11 +25,19 @@ pub struct BookMeta {
     pub cover: Option<Vec<u8>>,
 }
 
+/// 每章的结构信号：结构语义（epub:type 等）和图片数，交给 `matter` 判断前置 / 后置。
+#[derive(Default, Clone, Copy)]
+struct Signal {
+    semantic: Option<ChapterKind>,
+    images: u32,
+}
+
 #[derive(Default)]
 pub struct BookBuilder {
     nodes: Vec<PreviewNode>,
     paragraphs: Vec<String>,
     warnings: Vec<ImportWarning>,
+    signals: HashMap<u32, Signal>,
 }
 
 impl BookBuilder {
@@ -66,6 +75,7 @@ impl BookBuilder {
             source_ref,
             paragraphs: at..at,
             cover,
+            maybe_front: false,
         });
         id
     }
@@ -86,28 +96,71 @@ impl BookBuilder {
         let id = self.next_id();
         let start = self.para_index();
         self.paragraphs.extend(paragraphs);
-        let kind = classify_title(title);
         self.nodes.push(PreviewNode {
             id,
             kind: NodeKind::Chapter,
             parent,
             title: title.to_string(),
-            chapter_kind: kind,
-            narrate: kind == ChapterKind::Body,
+            chapter_kind: ChapterKind::Body,
+            narrate: true,
             char_count: 0,
             est_duration_ms: 0,
             source_ref,
             paragraphs: start..self.para_index(),
             cover: None,
+            maybe_front: false,
         });
         Some(id)
     }
 
-    /// 把某章标成前置内容、默认不朗读。
+    /// 把某章标成前置内容（结构上就是前置，比如第一个标题之前的文字）。
     pub fn mark_front(&mut self, id: Option<u32>) {
-        if let Some(node) = id.and_then(|id| self.nodes.iter_mut().find(|n| n.id == id)) {
-            node.chapter_kind = ChapterKind::Front;
-            node.narrate = false;
+        self.set_semantic(id, ChapterKind::Front);
+    }
+
+    /// 记下某章的结构语义（`Body` 表示明确是正文）。
+    pub fn set_semantic(&mut self, id: Option<u32>, kind: ChapterKind) {
+        if let Some(id) = id {
+            self.signals.entry(id).or_default().semantic = Some(kind);
+        }
+    }
+
+    /// 记下某章里的图片数（封面判据用）。
+    pub fn add_images(&mut self, id: Option<u32>, n: u32) {
+        if let Some(id) = id {
+            let s = self.signals.entry(id).or_default();
+            s.images = s.images.saturating_add(n);
+        }
+    }
+
+    /// 对全书的章统一判断前置 / 后置，写回节点。
+    fn classify_matter(&mut self, title: &str, author: Option<&str>) {
+        let verdicts = {
+            let facts: Vec<ChapterFacts<'_>> = self
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Chapter)
+                .map(|n| {
+                    let signal = self.signals.get(&n.id).copied().unwrap_or_default();
+                    let range = n.paragraphs.start as usize..n.paragraphs.end as usize;
+                    ChapterFacts {
+                        title: &n.title,
+                        paragraphs: self.paragraphs.get(range).unwrap_or(&[]),
+                        images: signal.images,
+                        semantic: signal.semantic,
+                    }
+                })
+                .collect();
+            classify_chapters(&facts, title, author)
+        };
+        let chapters = self
+            .nodes
+            .iter_mut()
+            .filter(|n| n.kind == NodeKind::Chapter);
+        for (node, v) in chapters.zip(verdicts) {
+            node.chapter_kind = v.kind;
+            node.narrate = v.kind == ChapterKind::Body;
+            node.maybe_front = v.maybe_front;
         }
     }
 
@@ -132,6 +185,7 @@ impl BookBuilder {
             }
         }
         self.nodes.retain(|n| !empty.contains(&n.id));
+        self.classify_matter(&meta.title, meta.author.as_deref());
         let preview = ImportPreview {
             source_path: meta.source_path,
             format: meta.format,

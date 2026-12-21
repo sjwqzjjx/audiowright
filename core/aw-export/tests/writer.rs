@@ -37,7 +37,8 @@ fn meta() -> M4bMeta {
     M4bMeta {
         title: "测试书名".into(),
         author: "作者甲".into(),
-        cover_jpeg: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9]),
+        cover: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9]),
+        ..M4bMeta::default()
     }
 }
 
@@ -63,7 +64,7 @@ fn regenerate_legacy_fixtures() {
     )
     .unwrap();
     let plain = M4bMeta {
-        cover_jpeg: None,
+        cover: None,
         ..meta()
     };
     write_m4b(
@@ -122,7 +123,7 @@ fn writer_matches_legacy_bytes_without_chapters() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("book.m4b");
     let plain = M4bMeta {
-        cover_jpeg: None,
+        cover: None,
         ..meta()
     };
     stream_write(&out, FileKind::M4b, &frames_for_seconds(30), &[], &plain).unwrap();

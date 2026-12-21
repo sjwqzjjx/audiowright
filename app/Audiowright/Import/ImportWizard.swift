@@ -3,17 +3,17 @@
 
 import SwiftUI
 
-/// 导入向导：① 选文件 → ② 确认分章 → ③ 语言、旁白声音、保存位置 → 建项目进度。
+/// 导入向导：① 选文件 → ② 确认分章 → ③ 语言、旁白声音、单人 / 多人、保存位置 → 建项目进度。
 struct ImportWizard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let store: ImportStore
 
-    static let steps = ["选择文件", "确认分章", "语言与声音"]
+    static let steps = ["选择文件", "确认分章", "声音与朗读方式"]
 
     var body: some View {
         SheetChrome(icon: "import-book", title: "导入书籍",
-                    subtitle: "支持 EPUB / TXT / Markdown。先确认分章，再选语言和旁白声音。",
+                    subtitle: "支持 \(ImportableTypes.summary)。先确认分章，再选旁白声音和朗读方式。",
                     steps: Self.steps, step: min(store.step, 2)) {
             Group {
                 switch store.step {
@@ -84,11 +84,17 @@ struct ImportWizard: View {
 
     private func advance() {
         switch store.step {
-        case 0, 1: withAnimation { store.step += 1 }
+        case 0: withAnimation { store.step += 1 }
+        case 1:
+            Task {
+                await store.prepareNarrationChoice()
+                withAnimation { store.step += 1 }
+            }
         default:
             model.voicePreview.stop()
             Task {
-                if let summary = await store.create() { await model.finishImport(summary) }
+                let mode = store.narrationMode
+                if let summary = await store.create() { await model.finishImport(summary, narration: mode) }
             }
         }
     }

@@ -14,6 +14,9 @@ pub enum SourceFormat {
     Epub,
     Txt,
     Markdown,
+    Mobi,
+    Azw3,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub struct PreviewNode {
     pub paragraphs: Range<u32>,
     /// 卷封面（册首页的图片），只有卷才可能有。
     pub cover: Option<Vec<u8>>,
+    /// 拿不准：留作正文，但可能是前置页（预览里提示用户）。
+    pub maybe_front: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

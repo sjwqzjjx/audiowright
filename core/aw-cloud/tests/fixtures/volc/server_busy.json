@@ -1,0 +1,10 @@
+{
+  "_note": "按火山引擎“豆包语音合成”HTTP 非流式接口文档构造的回放夹具，未经真实接口录制",
+  "status": 500,
+  "headers": {},
+  "body": {
+    "reqid": "fixture-reqid",
+    "code": 3005,
+    "message": "server busy"
+  }
+}

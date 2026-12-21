@@ -12,8 +12,12 @@ use rusqlite::{Connection, params};
 use crate::ProjectError;
 
 /// 当前表结构版本。v1：M1-② 导入与项目库；v2：M1-③ 渲染列与任务表；
-/// v3：书的“建完”标记；v4：句子的内容版本号 rev（渲染结果写回时比对）和合成时的模型档位。
-pub const SCHEMA_VERSION: u32 = 4;
+/// v3：书的“建完”标记；v4：句子的内容版本号 rev（渲染结果写回时比对）和合成时的模型档位；
+/// v5：M2 选角（句子的情绪、强度、说话人锁定，角色扩展列，选角任务与草稿表）；
+/// v6：草稿角色的“互为别名”合并建议；
+/// v7：M2 多声音（单句换声音、按书累计的云端花费与上限，单位微元 = 百万分之一元）；
+/// v8：书的朗读模式（单人 / 多人）与云端选角首次发送确认过的主机名。
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -130,6 +134,70 @@ ALTER TABLE segment ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE segment ADD COLUMN model_profile TEXT;
 ";
 
+/// v4 → v5：选角。`character.voice_id` v1 已有。草稿随句子删除级联删除（改文字会删句重建）。
+const MIGRATE_V5: &str = "
+ALTER TABLE segment ADD COLUMN emotion TEXT;
+ALTER TABLE segment ADD COLUMN intensity REAL;
+ALTER TABLE segment ADD COLUMN speaker_locked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE character ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE character ADD COLUMN gender TEXT;
+ALTER TABLE character ADD COLUMN age TEXT;
+ALTER TABLE character ADD COLUMN description TEXT;
+ALTER TABLE character ADD COLUMN is_narrator INTEGER NOT NULL DEFAULT 0;
+UPDATE character SET is_narrator = 1 WHERE id IN
+    (SELECT MIN(id) FROM character WHERE name = '旁白' GROUP BY book_id);
+CREATE TABLE casting_job (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL UNIQUE REFERENCES book(id),
+    state TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    cursor_chapter INTEGER,
+    cursor_batch INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE casting_draft (
+    segment_id INTEGER PRIMARY KEY REFERENCES segment(id) ON DELETE CASCADE,
+    speaker_name TEXT,
+    emotion TEXT NOT NULL,
+    intensity REAL NOT NULL,
+    confidence REAL NOT NULL,
+    rule_candidate TEXT,
+    batch_no INTEGER NOT NULL
+);
+CREATE TABLE casting_draft_character (
+    name TEXT PRIMARY KEY,
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    gender TEXT NOT NULL,
+    age TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    first_seen_segment INTEGER
+);
+";
+
+/// v6：草稿角色记下 LLM 给出的“互为别名”合并建议（审核面板和续跑都要从库里读回）。
+const MIGRATE_V6: &str = "
+ALTER TABLE casting_draft_character ADD COLUMN merge_into_json TEXT NOT NULL DEFAULT '[]';
+";
+
+/// v6 → v7：单句换声音；云端花费（累计与上限，NULL 表示不设上限）。
+const MIGRATE_V7: &str = "
+ALTER TABLE segment ADD COLUMN voice_override TEXT;
+ALTER TABLE book ADD COLUMN cloud_spent_micro INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE book ADD COLUMN cloud_limit_micro INTEGER;
+";
+
+/// v7 → v8：朗读模式默认单人；已有非旁白角色说话的书（选过角）记为多人。
+const MIGRATE_V8: &str = "
+ALTER TABLE book ADD COLUMN narration_mode TEXT NOT NULL DEFAULT 'single';
+ALTER TABLE book ADD COLUMN casting_consent_host TEXT;
+UPDATE book SET narration_mode = 'multi' WHERE id IN (
+    SELECT k.book_id FROM character k JOIN segment s ON s.character_id = k.id
+    WHERE k.is_narrator = 0 AND s.kind = 'Dialogue');
+";
+
 pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
     conn.execute_batch(SCHEMA_V1)?;
     conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
@@ -155,6 +223,18 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     }
     if version < 4 {
         tx.execute_batch(MIGRATE_V4)?;
+    }
+    if version < 5 {
+        tx.execute_batch(MIGRATE_V5)?;
+    }
+    if version < 6 {
+        tx.execute_batch(MIGRATE_V6)?;
+    }
+    if version < 7 {
+        tx.execute_batch(MIGRATE_V7)?;
+    }
+    if version < 8 {
+        tx.execute_batch(MIGRATE_V8)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

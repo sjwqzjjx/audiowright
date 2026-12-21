@@ -18,6 +18,9 @@ pub enum SourceFormat {
     Epub,
     Txt,
     Markdown,
+    Mobi,
+    Azw3,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -47,6 +50,36 @@ pub struct PreviewNode {
     pub source_ref: Option<String>,
     pub paragraph_count: u32,
     pub has_cover: bool,
+    /// 拿不准：留作正文（默认朗读），但可能是前置页，预览里提示“可能是前置页”。
+    pub maybe_front: bool,
+}
+
+/// 朗读章里的引号台词统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct DialogueStats {
+    /// 引号台词片段数。
+    pub dialogue_segments: u32,
+    /// 台词里的文字数。
+    pub dialogue_chars: u64,
+    /// 朗读章的文字数。
+    pub total_chars: u64,
+}
+
+/// PDF 书签（PDFKit 的 outline，先序排列）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PdfOutlineEntry {
+    pub title: String,
+    /// 指向的页，从 0 起。
+    pub page_index: u32,
+    /// 深度，从 0 起。
+    pub depth: u32,
+}
+
+/// PDF 元数据（PDFKit 的 documentAttributes）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PdfMeta {
+    pub title: Option<String>,
+    pub author: Option<String>,
 }
 
 /// 导入向导显示的预览：卷章树、汇总和警告。
@@ -115,6 +148,34 @@ impl ImportSession {
         }))
     }
 
+    /// PDF：App 用 PDFKit 抽出每页文字（行之间 `\n`）、书签和元数据，这里组装成预览。
+    /// 没有文字层时返回 `UnsupportedFormat`（中文说明）。
+    #[uniffi::constructor]
+    pub fn import_pdf_extracted(
+        source_path: String,
+        pages: Vec<String>,
+        outline: Vec<PdfOutlineEntry>,
+        meta: PdfMeta,
+    ) -> Result<Arc<Self>, ImportError> {
+        let extract = aw_import::PdfExtract {
+            pages,
+            outline: outline
+                .into_iter()
+                .map(|o| aw_import::PdfOutlineEntry {
+                    title: o.title,
+                    page_index: o.page_index,
+                    depth: o.depth,
+                })
+                .collect(),
+            title: meta.title,
+            author: meta.author,
+        };
+        let book = aw_import::import_pdf_extracted(&PathBuf::from(source_path), &extract)?;
+        Ok(Arc::new(Self {
+            book: Mutex::new(book),
+        }))
+    }
+
     pub fn preview(&self) -> ImportPreview {
         match self.book.lock() {
             Ok(book) => to_preview(&book),
@@ -138,6 +199,29 @@ impl ImportSession {
             .chars()
             .take(limit)
             .collect())
+    }
+
+    /// 朗读章里的引号台词统计（只数文字，不数标点、引号和空白）。向导据此推荐单人 / 多人。
+    pub fn dialogue_stats(&self) -> DialogueStats {
+        let book = match self.book.lock() {
+            Ok(book) => book,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut stats = DialogueStats::default();
+        for node in book.preview.chapters().filter(|n| n.narrate) {
+            for paragraph in book.chapter_paragraphs(node) {
+                for (kind, piece) in aw_text::split_quotes(paragraph) {
+                    let chars = piece.chars().filter(|c| c.is_alphanumeric()).count();
+                    let chars = u64::try_from(chars).unwrap_or(u64::MAX);
+                    stats.total_chars = stats.total_chars.saturating_add(chars);
+                    if kind == aw_text::SegmentKind::Dialogue && chars > 0 {
+                        stats.dialogue_chars = stats.dialogue_chars.saturating_add(chars);
+                        stats.dialogue_segments = stats.dialogue_segments.saturating_add(1);
+                    }
+                }
+            }
+        }
+        stats
     }
 
     pub fn merge_into_previous(&self, node_id: u32) -> Result<ImportPreview, ImportError> {
@@ -244,6 +328,9 @@ fn to_preview(book: &ImportedBook) -> ImportPreview {
             aw_import::SourceFormat::Epub => SourceFormat::Epub,
             aw_import::SourceFormat::Txt => SourceFormat::Txt,
             aw_import::SourceFormat::Markdown => SourceFormat::Markdown,
+            aw_import::SourceFormat::Mobi => SourceFormat::Mobi,
+            aw_import::SourceFormat::Azw3 => SourceFormat::Azw3,
+            aw_import::SourceFormat::Pdf => SourceFormat::Pdf,
         },
         title: p.title.clone(),
         author: p.author.clone(),
@@ -275,6 +362,7 @@ fn to_node(n: &aw_import::PreviewNode) -> PreviewNode {
         source_ref: n.source_ref.clone(),
         paragraph_count: n.paragraphs.end.saturating_sub(n.paragraphs.start),
         has_cover: n.cover.is_some(),
+        maybe_front: n.maybe_front,
     }
 }
 

@@ -30,7 +30,8 @@ fn meta() -> M4bMeta {
     M4bMeta {
         title: "书".into(),
         author: "作者".into(),
-        cover_jpeg: None,
+        cover: None,
+        ..M4bMeta::default()
     }
 }
 

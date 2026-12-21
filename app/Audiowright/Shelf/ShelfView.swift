@@ -47,7 +47,7 @@ struct ShelfView: View {
                 PrimaryMenu(title: "新建", systemImage: "plus.circle") {
                     Button("导入书籍…（⌘I）") { model.beginImport() }
                 }
-                .help("导入一本书（EPUB / TXT / Markdown）")
+                .help("导入一本书（\(ImportableTypes.summary)）")
             }
             if all.isEmpty {
                 emptyShelf
@@ -131,7 +131,7 @@ struct ShelfView: View {
     private var emptyShelf: some View {
         VStack(spacing: 14) {
             NewBookDropCard(minHeight: 320).frame(maxWidth: 560)
-            Text("书架还是空的。导入一本 EPUB、TXT 或 Markdown，开始做第一本有声书。")
+            Text("书架还是空的。导入一本 EPUB、MOBI、PDF、TXT 或 Markdown，开始做第一本有声书。")
                 .font(.system(size: 12.5)).foregroundStyle(p.text3)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

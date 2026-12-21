@@ -47,9 +47,15 @@ struct SentenceRow: View {
         HStack(spacing: 0) {
             Text("\(segment.idx + 1)").font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(p.text3).frame(width: 56, alignment: .trailing)
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 1.5).fill(tint).frame(width: 3, height: 18)
-                Text(segment.kind.label).font(.system(size: 13, weight: .medium)).foregroundStyle(tint)
+            Group {
+                if store.narrationMode == .multi, segment.kind == .dialogue {
+                    SpeakerCapsule(store: store, segment: segment)
+                } else {
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(tint).frame(width: 3, height: 18)
+                        Text(segment.kind.label).font(.system(size: 13, weight: .medium)).foregroundStyle(tint)
+                    }
+                }
             }
             .frame(width: 84, alignment: .leading).padding(.leading, 18)
             content

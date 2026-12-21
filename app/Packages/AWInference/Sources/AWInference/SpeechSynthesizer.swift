@@ -12,4 +12,13 @@ public protocol SpeechSynthesizer: Sendable {
     func synthesize(_ job: WorkerJob) async throws -> [Float]
 }
 
+/// mlx-audio-swift 的 Qwen3-TTS CustomVoice 把 `voice` 参数解析成 "音色, 指令"
+/// （见其 `Qwen3TTSModel.parseCustomVoicePrompt`：按第一个英文逗号切开）。没有指令时只传音色。
+public enum CustomVoicePrompt {
+    public static func voice(speaker: String, instruct: String?) -> String {
+        guard let instruct, !instruct.isEmpty else { return speaker }
+        return "\(speaker), \(instruct)"
+    }
+}
+
 public typealias SynthesizerLoader = @Sendable (_ directory: URL, _ modelID: ModelID) async throws -> any SpeechSynthesizer

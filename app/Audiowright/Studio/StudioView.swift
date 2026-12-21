@@ -16,6 +16,8 @@ struct StudioView: View {
                     .padding(.horizontal, 18).padding(.bottom, 8)
                     .transition(.opacity)
             }
+            RenderAlertBanners()
+                .padding(.horizontal, 18)
             if let message = model.studioMessage {
                 NoticeBanner(text: message) { model.dismissStudioMessage() }
                     .padding(.horizontal, 18).padding(.bottom, 8)
@@ -49,7 +51,7 @@ private struct StudioStatusLine: View {
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(dotColor).frame(width: 6, height: 6)
-            Text(RenderText.line(model.renderer, store: store))
+            Text(RenderText.line(model.renderer, store: store, awaitingCasting: model.awaitingCastingApply))
             Text("·")
             Text(model.renderer?.profile.summary ?? model.settings.renderProfile.summary)
             Spacer()
@@ -75,8 +77,15 @@ private struct StudioStatusLine: View {
 /// 渲染状态的中文说明（状态行、卡片下方共用）。
 enum RenderText {
     @MainActor
-    static func line(_ renderer: RenderController?, store: ProjectStore) -> String {
+    static func line(_ renderer: RenderController?, store: ProjectStore, awaitingCasting: Bool = false) -> String {
         guard let renderer else { return "渲染器没有运行" }
+        if awaitingCasting, renderer.state == .paused || renderer.isHeldForCasting {
+            return "多人演播：选角审核应用后开始整书合成"
+        }
+        if renderer.isHeldForCasting { return "选角中，合成已暂停：选角结束后自动继续" }
+        if renderer.state == .paused, renderer.cloudBlock != nil || renderer.spendLimitMessage != nil {
+            return "已暂停：先处理上方的提示"
+        }
         let chapter = store.selectedChapter?.displayTitle ?? ""
         let failed = renderer.failed > 0 ? "，\(renderer.failed) 句失败可重试" : ""
         if let text = state(renderer.state) { return text }

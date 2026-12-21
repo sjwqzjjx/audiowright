@@ -18,6 +18,8 @@ pub struct Package {
     pub nav_path: Option<String>,
     pub ncx_path: Option<String>,
     pub cover_path: Option<String>,
+    /// EPUB 2 guide：(type, 位置)。
+    pub guide: Vec<(String, super::path::Location)>,
 }
 
 /// container.xml 里第一个 rootfile 的路径。
@@ -51,6 +53,7 @@ struct Raw {
     items: Vec<Item>,
     spine_ids: Vec<String>,
     toc_id: Option<String>,
+    guide: Vec<(String, super::path::Location)>,
 }
 
 pub fn parse_opf(src: &str, opf_path: &str) -> Package {
@@ -93,6 +96,7 @@ pub fn parse_opf(src: &str, opf_path: &str) -> Package {
         nav_path,
         ncx_path,
         cover_path,
+        guide: raw.guide,
     }
 }
 
@@ -167,6 +171,11 @@ fn element(raw: &mut Raw, e: &quick_xml::events::BytesStart<'_>, name: &str, opf
             }
         }
         "spine" => raw.toc_id = attr(e, "toc"),
+        "reference" => {
+            if let (Some(kind), Some(href)) = (attr(e, "type"), attr(e, "href")) {
+                raw.guide.push((kind, resolve(opf_path, &href)));
+            }
+        }
         "meta" if attr(e, "name").as_deref() == Some("cover") => raw.cover_id = attr(e, "content"),
         _ => {}
     }

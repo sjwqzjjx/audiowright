@@ -15,7 +15,7 @@ struct EmptyProjectView: View {
                 .frame(width: 60, height: 60)
                 .background(RoundedRectangle(cornerRadius: 16).fill(p.glyphFill))
             Text(message).font(.system(size: 16, weight: .semibold))
-            Text("从书架打开一本书，或者导入 EPUB / TXT / Markdown 开始做有声书。")
+            Text("从书架打开一本书，或者导入 EPUB / MOBI / PDF / TXT / Markdown 开始做有声书。")
                 .font(.system(size: 12.5)).foregroundStyle(p.text2)
             HStack(spacing: 10) {
                 Button("回到书架") { model.go(.shelf) }.buttonStyle(GhostButtonStyle(height: 32))

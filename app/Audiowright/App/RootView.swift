@@ -9,7 +9,9 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
 
-    private var modalOpen: Bool { model.showSettings || model.sheet != nil }
+    private var modalOpen: Bool {
+        model.showSettings || model.sheet != nil || model.castingConsentHost != nil || model.costConfirm != nil
+    }
 
     var body: some View {
         ZStack {
@@ -63,6 +65,10 @@ struct RootView: View {
             ModalLayer(onClose: { model.closeExport() }) {
                 ExportSheet(exporter: exporter)
             }
+        } else if let host = model.castingConsentHost {
+            ModalLayer(onClose: { model.declineCastingConsent() }) { CastingConsentModal(host: host) }
+        } else if let estimate = model.costConfirm {
+            ModalLayer(onClose: { model.costConfirm = nil }) { CostConfirmModal(estimate: estimate) }
         }
     }
 

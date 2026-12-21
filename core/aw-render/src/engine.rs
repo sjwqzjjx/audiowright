@@ -4,12 +4,18 @@
 //! 渲染器看到的推理引擎。`aw-ffi` 把 Swift 的 `TtsEngine` 适配成它，测试里用假引擎。
 
 /// 一句的合成请求。`language` 是推理服务的语言名（如 "chinese"）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 情绪只给角色台词（旁白固定平静）：`emotion` / `intensity` 给云端引擎映射成服务商参数，
+/// `instruct` 是同一情绪在 Qwen3-TTS CustomVoice 下的指令文本（neutral 为 None）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct SynthRequest {
     pub text: String,
     pub voice_id: String,
     pub language: String,
     pub seed: u64,
+    pub instruct: Option<String>,
+    pub emotion: Option<aw_project::Emotion>,
+    /// 情绪强度 0–1（没有情绪时无意义）。
+    pub intensity: f32,
 }
 
 /// 单声道小端 Float32 PCM。渲染器拿到后立即写进缓存并释放。
@@ -48,4 +54,15 @@ pub enum SynthError {
 #[async_trait::async_trait]
 pub trait Synth: Send + Sync {
     async fn synthesize(&self, req: SynthRequest) -> Result<SynthAudio, SynthError>;
+
+    /// 这次请求的“合成风格”，进缓存键：同风格同键。默认是 Qwen3-TTS 的指令文本；
+    /// 云端引擎返回它实际发给服务商的情绪参数（声音不支持情绪时返回 None，免得改情绪白白重做付费）。
+    fn style_key(&self, req: &SynthRequest) -> Option<String> {
+        req.instruct.clone()
+    }
+
+    /// 这个声音能不能按情绪合成（设计 §11-8）。不能时渲染器不传情绪指令和情绪参数。
+    fn supports_emotion(&self, _voice_id: &str) -> bool {
+        true
+    }
 }

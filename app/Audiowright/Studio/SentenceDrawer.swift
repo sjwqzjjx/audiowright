@@ -4,7 +4,7 @@
 import AWCore
 import SwiftUI
 
-/// 句子抽屉：朗读文本覆盖（不改原文，只改念出来的字，例如多音字、数字读法）与“换一版”。
+/// 句子抽屉：声音与情绪（多人模式）、朗读文本覆盖（不改原文，只改念出来的字，例如多音字、数字读法）与“换一版”。
 struct SentenceDrawer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -17,6 +17,10 @@ struct SentenceDrawer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if segment.kind == .dialogue || segment.kind == .narration {
+                DrawerVoiceEmotion(store: store, segment: segment)
+                Hairline()
+            }
             HStack(spacing: 5) {
                 AWIcon("edit-sentence", size: 13).foregroundStyle(p.text3)
                 Text("朗读文本").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.text2)

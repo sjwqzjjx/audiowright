@@ -11,6 +11,7 @@ use crate::held::Held;
 use crate::limiter::Limiter;
 use crate::loudness::db_to_linear;
 use crate::plan::{ChapterPlan, Segment};
+use crate::preset::{ChapterLevels, LoudnessPreset, MasterSpec};
 use crate::render::FADE_MS;
 use crate::render::{PreMasterStream, measure_chapter};
 use crate::source::SegmentSource;
@@ -19,18 +20,19 @@ use crate::trim::ms_to_samples;
 pub const CHAPTER_TARGET_LUFS: f64 = -18.0;
 pub const CHAPTER_GAIN_LIMIT_DB: f64 = 10.0;
 
-/// 章增益（dB）。整章静音（负无穷）或测不出时为 0。
+/// 标准预设的章增益（dB）。整章静音（负无穷）或测不出时为 0。
 pub fn chapter_gain_db(measured_lufs: f64) -> f64 {
-    if !measured_lufs.is_finite() {
-        return 0.0;
-    }
-    (CHAPTER_TARGET_LUFS - measured_lufs).clamp(-CHAPTER_GAIN_LIMIT_DB, CHAPTER_GAIN_LIMIT_DB)
+    LoudnessPreset::Standard.spec().gain_db(ChapterLevels {
+        lufs: measured_lufs,
+        rms_db: f64::NAN,
+    })
 }
 
 /// 第二遍：母带后的样本流。
 pub struct MasteredStream<'a, S> {
     pre: PreMasterStream<'a, S>,
-    limiter: Limiter,
+    /// None：只乘增益、不限幅（换输出采样率时在输出采样率上另做限幅）。
+    limiter: Option<Limiter>,
     /// 章采样率。
     sample_rate: u32,
     gain: f32,
@@ -57,7 +59,40 @@ pub fn master_chapter<'a, S: SegmentSource>(
 impl<S: SegmentSource + 'static> MasteredStream<'static, S> {
     /// 持有计划和句子的流，可以放进长期存在的对象（播放拉流）。
     pub fn owned(plan: Arc<ChapterPlan>, segments: Arc<[Segment<S>]>, measured_lufs: f64) -> Self {
-        Self::from_held(Held::Shared(plan), Held::Shared(segments), measured_lufs)
+        Self::owned_with_preset(
+            plan,
+            segments,
+            lufs_only(measured_lufs),
+            LoudnessPreset::Standard,
+        )
+    }
+
+    /// 同 [`Self::owned`]，按指定预设做母带。
+    pub fn owned_with_preset(
+        plan: Arc<ChapterPlan>,
+        segments: Arc<[Segment<S>]>,
+        levels: ChapterLevels,
+        preset: LoudnessPreset,
+    ) -> Self {
+        Self::from_held(Held::Shared(plan), Held::Shared(segments), levels, preset)
+    }
+
+    /// 同 [`Self::owned`]，按指定母带规格。
+    pub fn owned_with_spec(
+        plan: Arc<ChapterPlan>,
+        segments: Arc<[Segment<S>]>,
+        levels: ChapterLevels,
+        spec: MasterSpec,
+    ) -> Self {
+        Self::from_spec(Held::Shared(plan), Held::Shared(segments), levels, spec)
+    }
+}
+
+/// 只有积分响度（标准预设只用它）。
+fn lufs_only(lufs: f64) -> ChapterLevels {
+    ChapterLevels {
+        lufs,
+        rms_db: f64::NAN,
     }
 }
 
@@ -68,33 +103,85 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
         segments: &'a [Segment<S>],
         measured_lufs: f64,
     ) -> Self {
+        Self::with_preset(
+            plan,
+            segments,
+            lufs_only(measured_lufs),
+            LoudnessPreset::Standard,
+        )
+    }
+
+    /// 已经测过（[`crate::measure_chapter_levels`]）时，按指定预设开第二遍。
+    pub fn with_preset(
+        plan: &'a ChapterPlan,
+        segments: &'a [Segment<S>],
+        levels: ChapterLevels,
+        preset: LoudnessPreset,
+    ) -> Self {
         Self::from_held(
             Held::Borrowed(plan),
             Held::Borrowed(segments),
-            measured_lufs,
+            levels,
+            preset,
         )
+    }
+
+    /// 按一份母带规格开第二遍（导出时用：预设的规格再加上编码余量）。
+    pub fn with_spec(
+        plan: &'a ChapterPlan,
+        segments: &'a [Segment<S>],
+        levels: ChapterLevels,
+        spec: MasterSpec,
+    ) -> Self {
+        Self::from_spec(Held::Borrowed(plan), Held::Borrowed(segments), levels, spec)
     }
 
     fn from_held(
         plan: Held<'a, ChapterPlan>,
         segments: Held<'a, [Segment<S>]>,
-        measured_lufs: f64,
+        levels: ChapterLevels,
+        preset: LoudnessPreset,
     ) -> Self {
-        let gain_db = chapter_gain_db(measured_lufs);
+        Self::from_spec(plan, segments, levels, preset.spec())
+    }
+
+    fn from_spec(
+        plan: Held<'a, ChapterPlan>,
+        segments: Held<'a, [Segment<S>]>,
+        levels: ChapterLevels,
+        spec: MasterSpec,
+    ) -> Self {
+        let gain_db = spec.gain_db(levels);
         let sample_rate = plan.sample_rate;
         Self {
             pre: PreMasterStream::from_held(plan, segments),
-            limiter: Limiter::new(sample_rate),
+            limiter: Some(Limiter::with_ceiling(
+                sample_rate,
+                spec.ceiling_db,
+                spec.true_peak,
+            )),
             sample_rate,
             gain: db_to_linear(gain_db) as f32,
             gain_db,
-            measured_lufs,
+            measured_lufs: levels.lufs,
             ready: VecDeque::new(),
             flushed: false,
             position: 0,
             fade_len: 0,
             fade_done: 0,
         }
+    }
+
+    /// 去掉限幅器，只乘章增益（导出换输出采样率时用：重采样后在输出采样率上再限幅）。
+    #[must_use]
+    pub fn without_limiter(mut self) -> Self {
+        self.limiter = None;
+        self
+    }
+
+    /// 章采样率。
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// 已输出 + 已跳过的样本数。
@@ -133,11 +220,16 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
             match self.pre.next_block(max_samples)? {
                 Some(mut block) => {
                     block.iter_mut().for_each(|v| *v *= self.gain);
-                    self.ready.extend(self.limiter.process(&block));
+                    match self.limiter.as_mut() {
+                        Some(l) => self.ready.extend(l.process(&block)),
+                        None => self.ready.extend(block),
+                    }
                 }
                 None => {
                     self.flushed = true;
-                    self.ready.extend(self.limiter.flush());
+                    if let Some(l) = self.limiter.as_mut() {
+                        self.ready.extend(l.flush());
+                    }
                 }
             }
         }

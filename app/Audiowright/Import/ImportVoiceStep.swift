@@ -4,13 +4,21 @@
 import AppKit
 import SwiftUI
 
-/// 第 ③ 步：正文语言、旁白声音（可试听）、项目保存位置。
+/// 第 ③ 步：正文语言、旁白声音（可试听）、单人朗读 / 多人演播、项目保存位置。
 struct ImportVoiceStep: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let store: ImportStore
 
     var body: some View {
+        // 内容比向导高（声音卡片 + 朗读方式 + 保存位置）：可滚动，页头页脚不被挤出去
+        ScrollView {
+            content.padding(.trailing, 6)
+        }
+        .scrollIndicators(.automatic)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
                 LabeledField(label: "正文语言") {
@@ -33,6 +41,7 @@ struct ImportVoiceStep: View {
             if let error = model.voicePreview.errorText {
                 Text(error).font(.system(size: 11.5)).foregroundStyle(p.red)
             }
+            NarrationChoice(store: store)
             location
             if case .failed(let message) = store.phase {
                 Text("没有建成：\(message)").font(.system(size: 12)).foregroundStyle(p.red)
@@ -45,7 +54,8 @@ struct ImportVoiceStep: View {
     private var summary: some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text("\(store.narratedChapterCount) 章 · \(Format.wan(store.narratedChars))").font(.system(size: 13, weight: .semibold))
-            Text("点“开始制作”后进入制作页，当前章自动开始合成").font(.system(size: 11.5)).foregroundStyle(p.text3)
+            Text(store.narrationMode == .multi ? "点“开始制作”后先自动选角，审核应用后整书合成"
+                 : "点“开始制作”后进入制作页，当前章自动开始合成").font(.system(size: 11.5)).foregroundStyle(p.text3)
         }
     }
 

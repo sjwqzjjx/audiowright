@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+// 选角、说话人、情绪、朗读模式、云端费用确认与被拦（真 Rust 核心 + 临时项目 + 假 TTS + 假 LLM）。
+
+import AWCore
+import XCTest
+@testable import Audiowright
+
+@MainActor
+final class CastingFlowTests: XCTestCase {
+    static let book = """
+    第一章 雨夜
+    雨是从傍晚开始下的。
+    “你来了。”林舟没有抬头。
+    “你怎么知道我会来？”苏晚把伞靠在门边。
+    窗外的梧桐叶被雨打得沙沙响。
+    “这封信，你还留着。”苏晚说。
+    他把信推到她面前。
+
+    """
+
+    private var tmp: TempDir!
+    private var suiteName = ""
+    private var model: AppModel?
+    private var llm: any LlmEngine = ScriptedCastingLlm()
+    private let secrets = MemoryCredentialStore()
+
+    override func setUp() async throws {
+        tmp = try TempDir("aw-casting-flow")
+        suiteName = "aw-casting-\(UUID().uuidString)"
+    }
+
+    override func tearDown() async throws {
+        await model?.closeProject()
+        model = nil
+        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        tmp = nil
+    }
+
+    private func open(_ text: String = CastingFlowTests.book, configure: (AppSettings) -> Void = { _ in }) async throws
+        -> (AppModel, ProjectStore) {
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!, persist: false)
+        settings.memoryLimitMB = 4_000
+        settings.maxLanes = 1
+        configure(settings)
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let m = AppModel(settings: settings, recents: RecentProjectsStore(fileURL: tmp.url.appendingPathComponent("r.json")),
+                         client: nil, configBox: ServiceConfigBox(settings.serviceConfig), credentials: secrets,
+                         makeCastingEngine: { [unowned self] _ in llm }, makeEngine: { engine })
+        model = m
+        await m.open(url: try await tmp.createProject(text))
+        let store = try XCTUnwrap(m.project, m.banner ?? "项目没有打开")
+        return (m, store)
+    }
+
+    private func castAndApply(_ m: AppModel) async throws {
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        try await waitUntil("选角跑完") { casting.phase == .review }
+        await m.applyCasting()
+    }
+
+    private static var volcPlain: String {
+        voiceCatalog().first { $0.engine == .volc && !$0.supportsEmotion }!.id
+    }
+
+    // MARK: - 选角
+
+    func testCastingRunsToReviewAndApplySwitchesToMulti() async throws {
+        let (m, store) = try await open()
+        XCTAssertEqual(store.narrationMode, .single)
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        try await waitUntil("待审核") { casting.phase == .review }
+        let review = try XCTUnwrap(casting.review)
+        XCTAssertEqual(Set(review.characters.filter { $0.existingId == nil }.map(\.name)), ["林舟", "苏晚"])
+        XCTAssertEqual(m.renderer?.state == .paused, false, "选角结束后渲染器应继续")
+        casting.toggleReject("林舟")
+        await m.applyCasting()
+        XCTAssertEqual(casting.phase, .idle)
+        XCTAssertEqual(store.narrationMode, .multi)
+        XCTAssertTrue(store.characters.contains { $0.name == "苏晚" && $0.voiceId != nil })
+        XCTAssertFalse(store.characters.contains { $0.name == "林舟" })
+    }
+
+    func testRendererPausedWhileCastingRunsAndResumesOnPause() async throws {
+        llm = ScriptedCastingLlm(holdAfter: 0)
+        let (m, _) = try await open()
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        XCTAssertEqual(casting.phase, .running)
+        XCTAssertEqual(m.renderer?.state, .paused)
+        casting.pause()
+        try await waitUntil("选角暂停") { if case .paused = casting.phase { true } else { false } }
+        try await waitUntil("渲染器继续") { m.renderer?.state != .paused }
+        // 续跑换一个不卡的引擎
+        llm = ScriptedCastingLlm()
+        await m.resumeCasting()
+        try await waitUntil("续跑到待审核") { casting.phase == .review }
+    }
+
+    func testCancelPausedCastingDiscardsDraft() async throws {
+        llm = ScriptedCastingLlm(holdAfter: 0)
+        let (m, _) = try await open()
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        casting.pause()
+        try await waitUntil("选角暂停") { if case .paused = casting.phase { true } else { false } }
+        await casting.cancel()
+        XCTAssertEqual(casting.phase, .idle)
+        await casting.load()
+        XCTAssertEqual(casting.phase, .idle)
+    }
+
+    func testOpenAICastingAsksConsentPerHost() async throws {
+        let (m, store) = try await open { s in
+            s.openAIBaseURL = "https://llm.example.com/v1"
+            s.openAIModel = "m"
+        }
+        await m.beginCasting()
+        XCTAssertEqual(m.castingConsentHost, "llm.example.com")
+        XCTAssertEqual(m.casting?.phase, .idle, "确认前不发送")
+        await m.confirmCastingConsent()
+        XCTAssertEqual(store.castingConsentHost, "https://llm.example.com:443", "按完整来源记下")
+        try await waitUntil("确认后开始") { m.casting?.phase == .review }
+        await m.casting?.cancel()
+        // 换了地址要重新确认
+        m.settings.openAIBaseURL = "https://other.example.org/v1"
+        await m.beginCasting()
+        XCTAssertEqual(m.castingConsentHost, "other.example.org")
+    }
+
+    // MARK: - 说话人与情绪
+
+    func testSetSpeakerLocksAndBulkReassign() async throws {
+        let (m, store) = try await open()
+        try await castAndApply(m)
+        let lin = try XCTUnwrap(store.characters.first { $0.name == "林舟" })
+        let su = try XCTUnwrap(store.characters.first { $0.name == "苏晚" })
+        let dialogue = store.segments.filter { $0.kind == .dialogue }
+        XCTAssertGreaterThanOrEqual(dialogue.count, 3)
+        let first = dialogue[0]
+        await store.setSpeaker(first.id, to: su.id)
+        XCTAssertEqual(store.segment(first.id)?.characterId, su.id)
+        XCTAssertEqual(store.segment(first.id)?.speakerLocked, true)
+        // 本章判给苏晚的改给林舟：锁定的那句不动
+        _ = await store.reassignInChapter(from: su.id, to: lin.id)
+        XCTAssertEqual(store.segment(first.id)?.characterId, su.id)
+        XCTAssertTrue(store.segments.filter { $0.kind == .dialogue && $0.id != first.id }
+            .allSatisfy { $0.characterId == lin.id })
+    }
+
+    func testEmotionDisabledReasons() async throws {
+        let (m, store) = try await open()
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        XCTAssertEqual(store.emotionDisabledReason(line), "单人模式不带情绪")
+        try await castAndApply(m)
+        let fresh = try XCTUnwrap(store.segment(line.id))
+        XCTAssertNil(store.emotionDisabledReason(fresh))
+        await store.setVoiceOverride(line.id, Self.volcPlain)
+        let overridden = try XCTUnwrap(store.segment(line.id))
+        XCTAssertEqual(store.effectiveVoice(overridden), Self.volcPlain)
+        XCTAssertEqual(store.emotionDisabledReason(overridden), "此声音不支持情绪")
+        await store.setEmotion(line.id, .angry, intensity: 0.9)
+        XCTAssertEqual(store.segment(line.id)?.emotion, .angry)
+    }
+
+    func testNarrationModeSwitchRestartsRenderer() async throws {
+        let (m, store) = try await open()
+        try await waitUntil("台词先合成好") {
+            store.segments.filter { $0.kind == .dialogue }.allSatisfy { $0.status == .ready }
+        }
+        let launches = m.renderer?.launchCount ?? 0
+        m.renderer?.pause()
+        await m.setNarrationMode(.multi)
+        XCTAssertEqual(store.narrationMode, .multi)
+        XCTAssertEqual(m.renderer?.launchCount, launches + 1, "切模式要重启渲染器")
+        XCTAssertTrue(store.segments.filter { $0.kind == .dialogue }.allSatisfy { $0.status == .stale },
+                      "切模式后台词过时")
+        await m.setNarrationMode(.single)
+        XCTAssertEqual(store.narrationMode, .single)
+    }
+
+    // MARK: - 云端
+
+    func testGenerateBookAsksCostWhenCloudVoicesUsable() async throws {
+        try secrets.setSecret("app", name: CredentialName.volcAppID)
+        try secrets.setSecret("tok", name: CredentialName.volcToken)
+        let (m, store) = try await open { s in
+            s.volcEndpoint = "https://tts.example.com/api"
+            s.cloudSpendLimitMicro = 100_000_000
+        }
+        m.renderer?.pause()
+        await m.setNarrationMode(.multi)
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        await store.setVoiceOverride(line.id, Self.volcPlain)
+        await m.generateBook()
+        let estimate = try XCTUnwrap(m.costConfirm)
+        XCTAssertEqual(estimate.segments, 1)
+        XCTAssertGreaterThan(estimate.costMicroYuan, 0)
+        // 只用本机：云端句不会合成，不弹费用确认
+        m.costConfirm = nil
+        m.settings.localOnly = true
+        await m.generateBook()
+        XCTAssertNil(m.costConfirm)
+    }
+
+    func testCloudBlockedBannerAndReplaceWithLocal() async throws {
+        let (m, store) = try await open()
+        await m.setNarrationMode(.multi)
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        await store.setVoiceOverride(line.id, Self.volcPlain)
+        await m.renderer?.enqueueBook()
+        let renderer = try XCTUnwrap(m.renderer)
+        try await waitUntil("云端被拦") { renderer.cloudBlock != nil }
+        XCTAssertGreaterThan(renderer.cloudBlock?.segments ?? 0, 0)
+        XCTAssertEqual(renderer.state, .paused, "被拦后显示已暂停")
+        await m.replaceCloudVoices()
+        XCTAssertNil(renderer.cloudBlock)
+        XCTAssertNotEqual(renderer.state, .paused, "换成本机声音后接着合成")
+        let left = try await Task.detached { [project = store.project] in try project.cloudVoicesInUse() }.value
+        XCTAssertTrue(left.isEmpty)
+        XCTAssertEqual(store.segment(line.id)?.voiceOverride.map { $0.hasPrefix("volc:") }, false)
+    }
+
+    func testLocalSubstituteMatchesGender() {
+        let female = voiceCatalog().first { $0.engine == .volc && $0.gender == .female }!
+        let pick = RenderController.localSubstitute(for: female.id, language: "zh")
+        let info = voiceCatalog().first { $0.id == pick }
+        XCTAssertEqual(info?.engine, .local)
+        XCTAssertEqual(info?.gender, .female)
+    }
+}

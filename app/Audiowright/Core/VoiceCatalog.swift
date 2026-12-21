@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
+import AWCore
 import Foundation
 
 /// 一个可选的声音。M1 只有 Qwen3-TTS CustomVoice 的内置音色。
@@ -13,6 +14,10 @@ struct VoiceOption: Identifiable, Hashable, Sendable {
     let language: String
     /// 角色色板序号（头像圆球颜色）
     let colorIndex: Int
+    /// 云端声音（火山引擎）：要联网、按字计费。
+    var isCloud = false
+    /// 能按情绪合成。
+    var supportsEmotion = true
 }
 
 /// 内置音色表。名字与模型 config.json 的 spk_id 一致（小写）。
@@ -33,7 +38,18 @@ enum VoiceCatalog {
 
     /// 找不到时退回默认声音。
     static func option(_ id: String?) -> VoiceOption {
-        all.first { $0.id == id } ?? all[0]
+        all.first { $0.id == id } ?? cloud.first { $0.id == id } ?? all[0]
+    }
+
+    /// 云端声音（来自核心的声音目录）。
+    static let cloud: [VoiceOption] = voiceCatalog().filter { $0.engine == .volc }.enumerated().map { i, v in
+        VoiceOption(id: v.id, name: v.displayName, detail: "\(v.style) · 云端", language: v.languages.first ?? "zh",
+                    colorIndex: (i + 3) % 10, isCloud: true, supportsEmotion: v.supportsEmotion)
+    }
+
+    /// 下拉列表里的声音：本机在前；“只用本机”时不列云端。
+    static func choices(language: String, localOnly: Bool) -> [VoiceOption] {
+        ordered(for: language) + (localOnly ? [] : cloud.filter { $0.language == language })
     }
 
     /// 适合某种书的声音排在前面（中文书先列中文声音）。

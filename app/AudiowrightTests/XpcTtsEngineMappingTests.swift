@@ -18,6 +18,15 @@ final class XpcTtsEngineMappingTests: XCTestCase {
         XCTAssertNil(out.model)
     }
 
+    func testInstructIsForwarded() throws {
+        let req = TtsRequest(text: "出去！", voiceId: "qwen3:eric", language: "chinese", seed: 7,
+                             instruct: "用非常生气、怒气冲冲的语气说")
+        let out = try XpcTtsEngine.request(from: req, id: "x")
+        XCTAssertEqual(out.instruct, "用非常生气、怒气冲冲的语气说")
+        XCTAssertNil(try XpcTtsEngine.request(from: TtsRequest(text: "a", voiceId: "qwen3:eric", language: "chinese",
+                                                               seed: 1), id: "y").instruct)
+    }
+
     func testOtherPrefixIsUnavailable() {
         let req = TtsRequest(text: "hi", voiceId: "cloud:x", language: "en", seed: 1)
         XCTAssertThrowsError(try XpcTtsEngine.request(from: req, id: "r2")) { error in

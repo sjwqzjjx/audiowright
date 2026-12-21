@@ -4,27 +4,46 @@
 import AWCore
 import SwiftUI
 
-/// 右侧检查器：基本设置（书名、模型档位、旁白声音、导出格式与导出入口）、当前句、渲染概况。
+/// 检查器的页签。
+enum InspectorTab: String, CaseIterable {
+    case settings, casting
+    var title: String { self == .settings ? "设置" : "选角" }
+}
+
+/// 右侧检查器：“设置”页签（书名、朗读模式、模型档位、旁白声音、导出、当前句、渲染概况）与“选角”页签。
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let store: ProjectStore
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
-            HStack {
-                Text("设置").font(.system(size: 12.5, weight: .semibold))
-                    .frame(height: 40)
-                    .overlay(alignment: .bottom) { Rectangle().fill(p.text).frame(height: 2) }
+            HStack(spacing: 18) {
+                ForEach(InspectorTab.allCases, id: \.self) { tab in
+                    let on = model.inspectorTab == tab
+                    Button { model.inspectorTab = tab } label: {
+                        Text(tab.title).font(.system(size: 12.5, weight: on ? .semibold : .regular))
+                            .foregroundStyle(on ? p.text : p.text3)
+                            .frame(height: 40)
+                            .overlay(alignment: .bottom) { Rectangle().fill(on ? p.text : .clear).frame(height: 2) }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 Spacer()
             }
             .padding(.horizontal, 14)
             Hairline()
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    basics
-                    CollapsibleSection(title: "当前句") { InspectorCurrentSentence(store: store) }
-                    CollapsibleSection(title: "渲染", trailing: Format.percent(store.bookFraction)) { queueSummary }
+                    if model.inspectorTab == .casting, let casting = model.casting {
+                        CastingPanel(store: store, casting: casting)
+                    } else {
+                        basics
+                        CollapsibleSection(title: "当前句") { InspectorCurrentSentence(store: store) }
+                        CollapsibleSection(title: "渲染", trailing: Format.percent(store.bookFraction)) { queueSummary }
+                    }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 16)
             }
@@ -40,6 +59,16 @@ struct InspectorView: View {
         CollapsibleSection(title: "基本设置", trailing: "本机") {
             VStack(alignment: .leading, spacing: 14) {
                 InspectorField(label: "标题") { ReadOnlyField(title: store.summary.title) }
+                InspectorField(label: "朗读模式") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        SegmentPicker(options: [NarrationMode.single, .multi], selection: Binding(
+                            get: { store.narrationMode }, set: { mode in Task { await model.setNarrationMode(mode) } }),
+                                      label: { $0 == .single ? "单人" : "多人" })
+                        Text(store.narrationMode == .single ? "全书一个声音、不带情绪，不需要选角"
+                             : "按角色配音、带情绪；在“选角”页签识别说话人")
+                            .font(.system(size: 11)).foregroundStyle(p.text3)
+                    }
+                }
                 InspectorField(label: "模型") {
                     ReadOnlyField(title: "\(profile.modelName) · 本机", detail: "\(profile.lanes) 条通道并行合成 · 在设置里调整")
                         .onTapGesture { model.openSettings(.models) }
@@ -53,9 +82,12 @@ struct InspectorView: View {
                                       label: { "\($0.name) · \($0.detail)" }) { v in
                             Task { await model.setVoice(v.id) }
                         }
-                        AuditionButton(isPlaying: model.voicePreview.playingID == voice.id, size: 30, help: "试听 \(voice.name)") {
+                        let held = model.renderer?.isHeldForCasting == true
+                        AuditionButton(isPlaying: model.voicePreview.playingID == voice.id, size: 30,
+                                       help: held ? "选角进行中，暂时不能试听" : "试听 \(voice.name)") {
                             model.voicePreview.toggle(voiceID: voice.id, language: store.summary.language)
                         }
+                        .disabled(held)
                     }
                 }
                 InspectorField(label: "导出格式") {
@@ -72,12 +104,13 @@ struct InspectorView: View {
     private var queueSummary: some View {
         VStack(alignment: .leading, spacing: 9) {
             ProgressBar(value: store.bookFraction, tint: p.amber)
-            Text(RenderText.line(model.renderer, store: store)).font(.system(size: 12)).foregroundStyle(p.text2)
+            Text(RenderText.line(model.renderer, store: store, awaitingCasting: model.awaitingCastingApply)).font(.system(size: 12)).foregroundStyle(p.text2)
                 .fixedSize(horizontal: false, vertical: true)
             Button { model.showQueue.toggle() } label: {
                 Text(model.showQueue ? "收起队列面板" : "打开队列面板").frame(maxWidth: .infinity)
             }
             .buttonStyle(GhostButtonStyle(height: 28))
+            PreviewControls(store: store)
         }
     }
 }

@@ -26,8 +26,6 @@ repos_for() {
     tts-0.6b-base)   echo "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit" ;;
     tts-1.7b-base)   echo "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16" ;;
     tts-1.7b-design) echo "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16" ;;
-    llm-4b)          echo "mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
-    llm-1.7b)        echo "mlx-community/Qwen3-1.7B-4bit" ;;
     asr-0.6b)        echo "mlx-community/Qwen3-ASR-0.6B-4bit mlx-community/Qwen3-ASR-0.6B-bf16" ;;
     aligner)         echo "mlx-community/Qwen3-ForcedAligner-0.6B-4bit mlx-community/Qwen3-ForcedAligner-0.6B-bf16" ;;
     soulx-mlx)       echo "actnowai/SoulX-Podcast-1.7B-MLX-8bit" ;;
@@ -41,7 +39,7 @@ repos_for() {
   esac
 }
 
-ALL_NAMES="tts-0.6b-custom tts-1.7b-custom tts-0.6b-base tts-1.7b-base tts-1.7b-design llm-4b llm-1.7b asr-0.6b aligner soulx-mlx soulx vibevoice mosstts moss-audio-tokenizer moss-sfx-4bit acestep-gguf"
+ALL_NAMES="tts-0.6b-custom tts-1.7b-custom tts-0.6b-base tts-1.7b-base tts-1.7b-design asr-0.6b aligner soulx-mlx soulx vibevoice mosstts moss-audio-tokenizer moss-sfx-4bit acestep-gguf"
 
 # 某些仓库只下载需要的文件（hf download 的 --exclude 参数）
 exclude_args() {

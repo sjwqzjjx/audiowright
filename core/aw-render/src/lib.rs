@@ -4,11 +4,15 @@
 //! 渲染调度与缓存。
 
 mod cache;
+mod instruct;
 mod key;
+
+pub use instruct::{DEFAULT_INTENSITY, emotion_instruct};
 
 pub use cache::{AudioCache, CacheUsage, GcStats};
 pub use key::{
-    KEY_VERSION, VOICE_VERSION, engine_language, render_key, resolve_voice, segment_seed,
+    EngineKind, KEY_VERSION, KeyParts, VOICE_VERSION, VOLC_PREFIX, VoiceSources, engine_for_voice,
+    engine_language, render_key, resolve_segment_voice, segment_seed,
 };
 mod control;
 mod engine;
@@ -17,9 +21,18 @@ mod lock;
 mod outcome;
 mod progress;
 mod renderer;
+mod routing;
 mod scheduler;
+mod spend;
+mod stall;
 
 pub use engine::{Synth, SynthAudio, SynthError, SynthRequest};
 pub use events::{RenderEvent, RenderListener};
 pub use lock::LOCK_FILE;
 pub use renderer::{RenderError, Renderer, RendererConfig};
+pub use routing::{
+    CloudEstimate, CloudOptions, DEFAULT_CLOUD_CONCURRENCY, EstimateOptions, billable_chars,
+    cloud_cost_micro, estimate_cloud_cost,
+};
+pub use spend::format_yuan;
+pub use stall::{StallPolicy, stall_threshold};

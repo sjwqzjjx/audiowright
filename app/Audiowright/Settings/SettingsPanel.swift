@@ -63,6 +63,7 @@ struct SettingsPanel: View {
         case .general: GeneralSettings()
         case .appearance: AppearanceSettings()
         case .models: ModelSettings()
+        case .casting: CastingSettings()
         case .storage: StorageSettings()
         case .cloud: CloudSettings()
         case .about: AboutSettings()

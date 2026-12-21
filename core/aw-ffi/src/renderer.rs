@@ -30,6 +30,18 @@ pub struct RendererConfig {
     pub model_profile: String,
 }
 
+impl From<RendererConfig> for aw_render::RendererConfig {
+    fn from(c: RendererConfig) -> Self {
+        Self {
+            concurrency: c.concurrency,
+            voice_id_default: c.voice_id_default,
+            lookahead: c.lookahead,
+            model_profile: c.model_profile,
+            stall: aw_render::StallPolicy::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct CacheGcStats {
     pub removed_files: u32,
@@ -64,7 +76,7 @@ impl From<aw_render::RenderError> for RendererError {
 }
 
 /// 把外部引擎适配成渲染器的 `Synth`。音频字节直接移交，不复制。
-struct EngineAdapter(Arc<dyn TtsEngine>);
+pub(crate) struct EngineAdapter(pub(crate) Arc<dyn TtsEngine>);
 
 #[async_trait::async_trait]
 impl aw_render::Synth for EngineAdapter {
@@ -77,6 +89,7 @@ impl aw_render::Synth for EngineAdapter {
             voice_id: req.voice_id,
             language: req.language,
             seed: req.seed,
+            instruct: req.instruct,
         };
         match self.0.synthesize(req).await {
             Ok(a) => Ok(aw_render::SynthAudio {
@@ -93,7 +106,7 @@ impl aw_render::Synth for EngineAdapter {
     }
 }
 
-struct ListenerAdapter(Arc<dyn CoreEventListener>);
+pub(crate) struct ListenerAdapter(pub(crate) Arc<dyn CoreEventListener>);
 
 impl aw_render::RenderListener for ListenerAdapter {
     fn on_event(&self, event: aw_render::RenderEvent) {
@@ -140,6 +153,19 @@ impl aw_render::RenderListener for ListenerAdapter {
             },
             E::EngineUnavailable { message } => CoreEvent::EngineUnavailable { message },
             E::StorageUnavailable { message } => CoreEvent::StorageUnavailable { message },
+            E::CloudSpendLimitReached {
+                spent_micro,
+                limit_micro,
+                message,
+            } => CoreEvent::CloudSpendLimitReached {
+                spent_micro_yuan: spent_micro,
+                limit_micro_yuan: limit_micro,
+                message,
+            },
+            E::CloudVoiceBlocked { segments, message } => {
+                CoreEvent::CloudVoiceBlocked { segments, message }
+            }
+            E::RenderStalled { since_ms } => CoreEvent::RenderStalled { since_ms },
             E::Idle => CoreEvent::Idle,
         };
         self.0.on_event(event);
@@ -150,7 +176,7 @@ impl aw_render::RenderListener for ListenerAdapter {
 /// 下次 `start` 会接着做。
 #[derive(uniffi::Object)]
 pub struct Renderer {
-    inner: aw_render::Renderer,
+    pub(crate) inner: aw_render::Renderer,
 }
 
 #[uniffi::export]
@@ -162,6 +188,9 @@ impl Renderer {
     ///
     /// 监听器在渲染线程上被持有到线程退出：监听器若强引用 Renderer 会形成循环，
     /// 请弱引用，或显式调用 `shutdown()` 停止。
+    ///
+    /// 书的默认声音只在启动时读一次：改了书默认声音之后要重启渲染器，否则过时的句子会按旧声音重做。
+    /// （单句换声音、角色声音每句都重新解析，不用重启。）
     #[uniffi::constructor]
     pub fn start(
         project: Arc<Project>,
@@ -170,17 +199,11 @@ impl Renderer {
         config: RendererConfig,
     ) -> Result<Arc<Self>, ProjectError> {
         let path = project.path()?;
-        let config = aw_render::RendererConfig {
-            concurrency: config.concurrency,
-            voice_id_default: config.voice_id_default,
-            lookahead: config.lookahead,
-            model_profile: config.model_profile,
-        };
         let inner = aw_render::Renderer::start(
             &path,
             Arc::new(EngineAdapter(engine)),
             Arc::new(ListenerAdapter(listener)),
-            config,
+            config.into(),
         )?;
         Ok(Arc::new(Self { inner }))
     }

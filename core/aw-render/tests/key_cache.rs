@@ -6,37 +6,109 @@
 use std::collections::HashSet;
 
 use aw_render::{
-    AudioCache, KEY_VERSION, VOICE_VERSION, engine_language, render_key, resolve_voice,
-    segment_seed,
+    AudioCache, EngineKind, KEY_VERSION, KeyParts, VOICE_VERSION, VoiceSources, engine_for_voice,
+    engine_language, render_key, resolve_segment_voice, segment_seed,
 };
 
 fn pcm(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_le_bytes()).collect()
 }
 
+fn parts<'a>(text: &'a str, voice: &'a str) -> KeyParts<'a> {
+    KeyParts {
+        text_spoken: text,
+        voice_id: voice,
+        voice_version: 1,
+        language: "zh",
+        seed: 7,
+        model_profile: "p",
+        style: None,
+        engine: EngineKind::Local,
+    }
+}
+
 #[test]
 fn key_is_stable_hex_and_sensitive_to_every_field() {
-    assert_eq!((KEY_VERSION, VOICE_VERSION), (2, 1));
-    let base = render_key("你好。", "qwen3:Vivian", 1, "zh", 7, "p");
-    assert_eq!(base, render_key("你好。", "qwen3:Vivian", 1, "zh", 7, "p"));
+    assert_eq!((KEY_VERSION, VOICE_VERSION), (3, 1));
+    let base = render_key(&parts("你好。", "qwen3:Vivian"));
+    assert_eq!(base, render_key(&parts("你好。", "qwen3:Vivian")));
     assert_eq!(base.len(), 64);
     assert!(
         base.chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
+    let p = parts("你好。", "qwen3:Vivian");
     let variants = [
-        render_key("你好！", "qwen3:Vivian", 1, "zh", 7, "p"),
-        render_key("你好。", "qwen3:Ryan", 1, "zh", 7, "p"),
-        render_key("你好。", "qwen3:Vivian", 2, "zh", 7, "p"),
-        render_key("你好。", "qwen3:Vivian", 1, "en", 7, "p"),
-        render_key("你好。", "qwen3:Vivian", 1, "zh", 8, "p"),
-        render_key("你好。", "qwen3:Vivian", 1, "zh", 7, "q"),
+        render_key(&parts("你好！", "qwen3:Vivian")),
+        render_key(&parts("你好。", "qwen3:Ryan")),
+        render_key(&KeyParts {
+            voice_version: 2,
+            ..p
+        }),
+        render_key(&KeyParts {
+            language: "en",
+            ..p
+        }),
+        render_key(&KeyParts { seed: 8, ..p }),
+        render_key(&KeyParts {
+            model_profile: "q",
+            ..p
+        }),
+        render_key(&KeyParts {
+            style: Some("用生气的语气说"),
+            ..p
+        }),
+        render_key(&KeyParts {
+            style: Some(""),
+            ..p
+        }),
+        render_key(&KeyParts {
+            engine: EngineKind::Volc,
+            ..p
+        }),
     ];
     assert!(variants.iter().all(|k| *k != base));
+    let unique: HashSet<&String> = variants.iter().collect();
+    assert_eq!(unique.len(), variants.len());
     // 字段边界不歧义
-    assert_ne!(
-        render_key("ab", "c", 1, "zh", 0, "p"),
-        render_key("a", "bc", 1, "zh", 0, "p")
+    assert_ne!(render_key(&parts("ab", "c")), render_key(&parts("a", "bc")));
+}
+
+#[test]
+fn same_tier_same_key_cross_tier_new_key() {
+    use aw_project::Emotion;
+    use aw_text::Lang;
+    let key = |i: f32| {
+        let style = aw_render::emotion_instruct(Emotion::Angry, i, Lang::Zh);
+        render_key(&KeyParts {
+            style,
+            ..parts("你好。", "qwen3:vivian")
+        })
+    };
+    assert_eq!(key(0.45), key(0.65));
+    assert_ne!(key(0.65), key(0.75));
+    assert_ne!(key(0.2), key(0.5));
+    // neutral 不传指令，与没有情绪同键
+    let neutral = aw_render::emotion_instruct(Emotion::Neutral, 0.9, Lang::Zh);
+    assert_eq!(
+        render_key(&KeyParts {
+            style: neutral,
+            ..parts("你好。", "qwen3:vivian")
+        }),
+        render_key(&parts("你好。", "qwen3:vivian"))
+    );
+}
+
+#[test]
+fn engine_is_chosen_by_voice_prefix() {
+    assert_eq!(engine_for_voice("volc:BV001_streaming"), EngineKind::Volc);
+    assert_eq!(engine_for_voice("qwen3:vivian"), EngineKind::Local);
+    // 未知前缀交给本机引擎（它自己报不支持，M1 行为不变）
+    assert_eq!(engine_for_voice("other:x"), EngineKind::Local);
+    assert_eq!(engine_for_voice("volcano"), EngineKind::Local);
+    assert_eq!(
+        (EngineKind::Local.as_str(), EngineKind::Volc.as_str()),
+        ("local", "volc")
     );
 }
 
@@ -49,14 +121,56 @@ fn seed_depends_on_book_text_and_nonce() {
     assert_ne!(s, segment_seed(42, "你好。", 1));
 }
 
+fn src<'a>(
+    seg: Option<&'a str>,
+    character: Option<&'a str>,
+    is_narrator: bool,
+    book: Option<&'a str>,
+) -> VoiceSources<'a> {
+    VoiceSources {
+        segment_override: seg,
+        character,
+        is_narrator,
+        book,
+        fallback: "d",
+    }
+}
+
 #[test]
 fn voice_resolution_order() {
-    assert_eq!(resolve_voice(Some("a"), Some("b"), Some("c"), "d"), "a");
-    assert_eq!(resolve_voice(None, Some("b"), Some("c"), "d"), "b");
-    assert_eq!(resolve_voice(None, None, Some("c"), "d"), "c");
-    assert_eq!(resolve_voice(None, None, None, "d"), "d");
+    // 台词：单句覆盖 → 角色 → 书默认 → 配置默认
+    assert_eq!(
+        resolve_segment_voice(&src(Some("a"), Some("b"), false, Some("c"))),
+        "a"
+    );
+    assert_eq!(
+        resolve_segment_voice(&src(None, Some("b"), false, Some("c"))),
+        "b"
+    );
+    assert_eq!(
+        resolve_segment_voice(&src(None, None, false, Some("c"))),
+        "c"
+    );
+    assert_eq!(resolve_segment_voice(&src(None, None, false, None)), "d");
     // 空字符串视为未设置
-    assert_eq!(resolve_voice(None, Some(""), None, "d"), "d");
+    assert_eq!(
+        resolve_segment_voice(&src(Some(" "), Some(""), false, None)),
+        "d"
+    );
+    // 旁白：书默认优先于旁白角色的声音；书默认没设时才用旁白角色的
+    assert_eq!(
+        resolve_segment_voice(&src(None, Some("b"), true, Some("c"))),
+        "c"
+    );
+    assert_eq!(
+        resolve_segment_voice(&src(None, Some("b"), true, None)),
+        "b"
+    );
+    // 单句覆盖对旁白同样最优先
+    assert_eq!(
+        resolve_segment_voice(&src(Some("a"), Some("b"), true, Some("c"))),
+        "a"
+    );
 }
 
 #[test]
