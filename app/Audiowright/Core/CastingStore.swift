@@ -33,7 +33,7 @@ final class CastingStore {
 
     /// 选角开始 / 结束时通知（暂停、继续渲染器）。true = 开始跑。
     @ObservationIgnored var onActiveChanged: ((Bool) -> Void)?
-    /// 选角真正调用 LLM 之前等它做完（等渲染器在飞的句子合成完，LLM 与 TTS 不同时驻留）。
+    /// 选角真正调用 LLM 之前等它做完（等渲染器在飞的句子合成完，免得刚合成的句子随选角结果过时）。
     @ObservationIgnored var beforeRun: (@MainActor () async -> Void)?
     /// 打开书时读到“进行中”但不是本窗口启动的（另一个窗口正在选角）：只显示文字，按钮不可用。
     private(set) var runningElsewhere = false

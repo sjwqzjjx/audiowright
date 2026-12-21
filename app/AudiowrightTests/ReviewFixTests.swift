@@ -267,7 +267,7 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertNotEqual(casting.phase, .running)
     }
 
-    // MARK: - I-1 选角时 LLM 与 TTS 不同时驻留
+    // MARK: - I-1 选角期间暂停合成
 
     func testResumeIsRejectedWhileCasting() async throws {
         llm = ScriptedCastingLlm(holdAfter: 0)
@@ -369,14 +369,12 @@ final class ReviewFixTests: XCTestCase {
     func testDiagnosticsIncludeInferenceNumbers() {
         let status = ServiceStatus(configured: true, modelID: .qwen3CustomVoice0_6B, lanes: 2,
                                    degradedReason: "/private/path 不该出现", queued: 3,
-                                   workers: [WorkerStatus(pid: 1, modelID: .qwen3CustomVoice0_6B, state: .busy, peakMemoryMB: 900)],
-                                   llmModelID: .qwen3_4B, llmQueued: 1,
-                                   llmWorker: LlmWorkerStatus(pid: 2, modelID: .qwen3_4B, state: .idle, peakMemoryMB: 2_600))
+                                   workers: [WorkerStatus(pid: 1, modelID: .qwen3CustomVoice0_6B, state: .busy, peakMemoryMB: 900)])
         let text = Diagnostics.inference(status)
         XCTAssertTrue(text.contains("lanes=2"))
         XCTAssertTrue(text.contains("tts_queued=3"))
         XCTAssertTrue(text.contains("tts_worker_1=model=qwen3-tts-0.6b-customvoice-8bit state=busy peak_mb=900"))
-        XCTAssertTrue(text.contains("llm_worker=model=qwen3-4b-instruct-2507-4bit state=idle peak_mb=2600"))
+        XCTAssertFalse(text.contains("llm"), "推理服务里已经没有本机 LLM")
         XCTAssertTrue(text.contains("tts_degraded=true"))
         XCTAssertFalse(text.contains("/private"), "降级原因可能带路径，不写进诊断包")
     }
@@ -394,7 +392,6 @@ final class ReviewFixTests: XCTestCase {
 
     func testConsentAskedAgainWhenSchemeOrPortChanges() async throws {
         let (m, store) = try await open { s in
-            s.castingEngine = CastingEngineChoice.openAI.rawValue
             s.openAIBaseURL = "https://llm.example.com/v1"
             s.openAIModel = "m"
         }

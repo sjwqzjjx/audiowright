@@ -117,7 +117,6 @@ enum Diagnostics {
     }
 
     private static func settings(_ s: AppSettings, secrets: any SecretStore, engine: EngineStatusStore) -> String {
-        let r = s.castingResolution
         let profile = s.renderProfile
         return lines([
             ("memory_limit_mb", "\(s.serviceConfig.memoryLimitMB)"),
@@ -125,9 +124,7 @@ enum Diagnostics {
             ("render_model", profile.modelID.rawValue),
             ("render_lanes", "\(profile.lanes)"),
             ("engine_status", engine.shortLabel),
-            ("casting_engine", r.choice.rawValue),
-            ("casting_engine_recommended", "\(r.recommended)"),
-            ("casting_local_model", r.localModel.rawValue),
+            ("casting_engine", "openai"),
             ("openai_configured", "\(s.openAIConfigured)"),
             ("openai_key_saved", "\(secrets.getSecret(name: CredentialName.openAIKey) != nil)"),
             ("volc_configured", "\(s.volcConfigured(secrets: secrets))"),
@@ -137,7 +134,7 @@ enum Diagnostics {
         ])
     }
 
-    /// 推理服务的数字：TTS / LLM 模型、通道、排队、各工作进程的状态和峰值内存。
+    /// 推理服务的数字：TTS 模型、通道、排队、各工作进程的状态和峰值内存。
     static func inference(_ s: ServiceStatus) -> String {
         var rows: [(String, String)] = [
             ("configured", "\(s.configured)"),
@@ -146,15 +143,9 @@ enum Diagnostics {
             ("tts_queued", "\(s.queued)"),
             ("tts_degraded", "\(s.degradedReason != nil)"),
             ("tts_workers", "\(s.workers.count)"),
-            ("llm_model", s.llmModelID?.rawValue ?? "none"),
-            ("llm_degraded", "\(s.llmDegradedReason != nil)"),
-            ("llm_queued", "\(s.llmQueued)"),
         ]
         for (i, w) in s.workers.enumerated() {
             rows.append(("tts_worker_\(i + 1)", "model=\(w.modelID.rawValue) state=\(w.state.rawValue) peak_mb=\(w.peakMemoryMB.map(String.init) ?? "unknown")"))
-        }
-        if let w = s.llmWorker {
-            rows.append(("llm_worker", "model=\(w.modelID.rawValue) state=\(w.state.rawValue) peak_mb=\(w.peakMemoryMB.map(String.init) ?? "unknown")"))
         }
         return lines(rows)
     }

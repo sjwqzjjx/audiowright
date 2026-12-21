@@ -19,7 +19,7 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     @ObservationIgnored private let makeEngine: @Sendable () -> any TtsEngine
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var task: Task<Void, Never>?
-    /// 不能试听的原因（选角进行中：LLM 与 TTS 不同时驻留）；nil = 可以。
+    /// 不能试听的原因（选角进行中，合成保持暂停）；nil = 可以。
     @ObservationIgnored var blockedReason: (@MainActor () -> String?)?
 
     init(makeEngine: @escaping @Sendable () -> any TtsEngine) {

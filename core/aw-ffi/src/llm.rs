@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! LLM 引擎与钥匙串接口（设计 §5）。`LlmEngine` 两用：Swift 实现（本机推理服务的
-//! `XpcLlmEngine`）或用 `openai_compatible_engine` 拿 Rust 的 OpenAI 兼容客户端；
+//! LLM 引擎与钥匙串接口（设计 §5）。选角只用 OpenAI 兼容接口：`openai_compatible_engine`
+//! 拿 Rust 的 OpenAI 兼容客户端；`LlmEngine` 仍可由 Swift 实现（测试与界面冒烟的假引擎）；
 //! `SecretStore` 由 Swift 实现，从钥匙串按名字取 API Key。
 
 use std::sync::Arc;

@@ -5,7 +5,6 @@
 # 用真模型跑推理服务集成测试（只在本地跑）。
 # 用法：scripts/test-inference.sh [-only-testing:AudiowrightTests/…]…
 # 模型目录默认 <仓库>/models/hub，可用 AW_MODELS_DIR 指定（例如在 git 工作树里指向主仓库的 models/hub）。
-# 本机 LLM 测试还需要 scripts/localize-models.sh llm-4b llm-1.7b，缺了只跳过 LLM 测试。
 # 日志：app/.build-xc/test.log（结束时显示结尾部分）。兼容 bash 3.2。
 set -euo pipefail
 

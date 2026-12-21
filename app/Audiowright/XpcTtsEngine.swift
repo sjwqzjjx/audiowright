@@ -51,7 +51,7 @@ final class XpcTtsEngine: TtsEngine {
             return .Cancelled
         case .serviceUnavailable, .modelNotFound, .modelLoadFailed, .workerCrashed:
             return .Unavailable(message: message)
-        case .invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed, .generationFailed:
+        case .invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed:
             return .Failed(message: message)
         }
     }
@@ -68,7 +68,6 @@ final class XpcTtsEngine: TtsEngine {
         case .unsupportedVoice: "不支持这个声音"
         case .unsupportedLanguage: "不支持这种语言"
         case .synthesisFailed: "合成出错"
-        case .generationFailed: "生成出错"
         }
     }
 

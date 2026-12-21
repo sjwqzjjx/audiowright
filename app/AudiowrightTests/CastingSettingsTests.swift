@@ -2,8 +2,6 @@
 // Copyright 2026 The Audiowright Authors
 
 import AWCore
-import AWInference
-import AWInferenceProtocol
 import XCTest
 @testable import Audiowright
 
@@ -21,15 +19,8 @@ final class CastingSettingsTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    private func settings(memoryMB: Int) -> AppSettings {
-        let s = AppSettings(defaults: defaults)
-        s.memoryLimitMB = memoryMB
-        return s
-    }
-
     func testNewSettingsDefaultsAndPersist() {
         let s = AppSettings(defaults: defaults)
-        XCTAssertNil(s.castingEngine)
         XCTAssertEqual(s.volcCluster, "volcano_tts")
         XCTAssertEqual(s.volcPriceMicro, volcDefaultPriceMicroYuanPer10kChars())
         XCTAssertFalse(s.localOnly)
@@ -46,60 +37,56 @@ final class CastingSettingsTests: XCTestCase {
         XCTAssertEqual(again.cloudSpendLimitMicro, 20_000_000)
     }
 
-    func testSmallTierWithoutOpenAIFallsBackToLocalDraft() {
-        let s = settings(memoryMB: MemoryBudget.llm4BThresholdMB - 1)
-        let r = s.castingResolution
-        XCTAssertEqual(r.choice, .local)
-        XCTAssertEqual(r.localModel, .qwen3_1_7B)
-        XCTAssertTrue(r.draftQuality)
-        XCTAssertTrue(r.recommended)
-        XCTAssertNil(r.host)
+    func testEndpointUnconfiguredByDefault() {
+        let s = AppSettings(defaults: defaults)
+        let e = s.castingEndpoint
+        XCTAssertFalse(e.configured)
+        XCTAssertFalse(s.openAIConfigured)
+        XCTAssertNil(e.host)
+        XCTAssertNil(e.origin, "没配好不问发送确认")
+        s.openAIBaseURL = "https://llm.example.com/v1"
+        XCTAssertFalse(s.castingEndpoint.configured, "只填地址不填模型还不能用")
     }
 
-    func testSmallTierRecommendsOpenAIWhenConfigured() {
-        let s = settings(memoryMB: MemoryBudget.llm4BThresholdMB - 1)
+    func testEndpointTrimsAndNormalizes() {
+        let s = AppSettings(defaults: defaults)
         s.openAIBaseURL = " https://LLM.Example.com/v1 "
-        s.openAIModel = "some-model"
-        let r = s.castingResolution
-        XCTAssertEqual(r.choice, .openAI)
-        XCTAssertEqual(r.host, "llm.example.com")
-        XCTAssertFalse(r.draftQuality)
+        s.openAIModel = " some-model "
+        let e = s.castingEndpoint
+        XCTAssertTrue(e.configured)
+        XCTAssertTrue(s.openAIConfigured)
+        XCTAssertEqual(e.baseURL, "https://LLM.Example.com/v1")
+        XCTAssertEqual(e.model, "some-model")
+        XCTAssertEqual(e.host, "llm.example.com")
+        XCTAssertEqual(e.origin, "https://llm.example.com:443")
+        XCTAssertEqual(e.label, "OpenAI 兼容 · llm.example.com · some-model")
     }
 
-    func testLargeTierDefaultsToLocal4B() {
-        let s = settings(memoryMB: MemoryBudget.llm4BThresholdMB + 1000)
+    /// 旧版本存过“本机模型”的选择：读出来也不再影响选角（只有 OpenAI 兼容接口）。
+    func testLegacyLocalEngineChoiceIsIgnored() {
+        defaults.set("local", forKey: "aw.casting.engine")
+        let s = AppSettings(defaults: defaults)
         s.openAIBaseURL = "https://llm.example.com/v1"
         s.openAIModel = "m"
-        let r = s.castingResolution
-        XCTAssertEqual(r.choice, .local)
-        XCTAssertEqual(r.localModel, .qwen3_4B)
-        XCTAssertFalse(r.draftQuality)
-    }
-
-    func testExplicitChoiceWins() {
-        let s = settings(memoryMB: MemoryBudget.llm4BThresholdMB - 1)
-        s.openAIBaseURL = "https://llm.example.com/v1"
-        s.openAIModel = "m"
-        s.castingEngine = CastingEngineChoice.local.rawValue
-        XCTAssertEqual(s.castingResolution.choice, .local)
-        XCTAssertFalse(s.castingResolution.recommended)
+        XCTAssertTrue(s.castingEndpoint.configured)
+        XCTAssertEqual(s.castingEndpoint.host, "llm.example.com")
     }
 
     func testHostExtraction() {
-        XCTAssertEqual(CastingEngineResolution.host(of: "http://a.b.c:8080/v1"), "a.b.c")
-        XCTAssertNil(CastingEngineResolution.host(of: "not a url"))
-        XCTAssertNil(CastingEngineResolution.host(of: ""))
+        XCTAssertEqual(CastingEndpoint.host(of: "http://a.b.c:8080/v1"), "a.b.c")
+        XCTAssertNil(CastingEndpoint.host(of: "not a url"))
+        XCTAssertNil(CastingEndpoint.host(of: ""))
+        XCTAssertEqual(CastingEndpoint.origin(of: "http://a.b.c:8080/v1"), "http://a.b.c:8080")
     }
 
     func testFactoryRejectsUnconfiguredOpenAI() {
-        let s = settings(memoryMB: 4000)
-        s.castingEngine = CastingEngineChoice.openAI.rawValue
-        XCTAssertThrowsError(try CastingEngineFactory.make(s.castingResolution, client: nil,
-                                                            secrets: MemoryCredentialStore()))
+        let s = AppSettings(defaults: defaults)
+        XCTAssertThrowsError(try CastingEngineFactory.make(s.castingEndpoint, secrets: MemoryCredentialStore())) { error in
+            XCTAssertEqual(error as? CastingEngineFactory.Failure, .notConfigured)
+        }
         s.openAIBaseURL = "https://llm.example.com/v1"
         s.openAIModel = "m"
-        XCTAssertNoThrow(try CastingEngineFactory.make(s.castingResolution, client: nil,
-                                                        secrets: MemoryCredentialStore()))
+        XCTAssertNoThrow(try CastingEngineFactory.make(s.castingEndpoint, secrets: MemoryCredentialStore()))
     }
 
     func testCloudOptionsNeedCredentialsAndRespectLocalOnly() throws {

@@ -45,7 +45,7 @@ final class RenderController {
     var spendLimitMessage: String?
     /// 到上限时本书的上限（微元）：低于设置里的每本书上限时，说明只是还没确认费用。
     var spendLimitMicro: UInt64?
-    /// 选角运行中：LLM 与 TTS 不同时驻留，渲染保持暂停，“继续渲染”和试听都不可用。
+    /// 选角运行中：说话人还会变，渲染保持暂停，“继续渲染”和试听都不可用。
     private(set) var isHeldForCasting = false
     /// 渲染卡住：距上次进展的毫秒数；有新进展时清掉。
     var stalledSinceMs: UInt64?

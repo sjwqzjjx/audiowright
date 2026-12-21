@@ -15,16 +15,3 @@ public enum ModelID: String, Codable, Sendable, CaseIterable {
         }
     }
 }
-
-/// 本机 LLM 模型。rawValue 是对外的标识（状态、元数据里用）。
-public enum LlmModelID: String, Codable, Sendable, CaseIterable {
-    case qwen3_4B = "qwen3-4b-instruct-2507-4bit"
-    case qwen3_1_7B = "qwen3-1.7b-4bit"
-
-    public var huggingFaceRepo: String {
-        switch self {
-        case .qwen3_4B: "mlx-community/Qwen3-4B-Instruct-2507-4bit"
-        case .qwen3_1_7B: "mlx-community/Qwen3-1.7B-4bit"
-        }
-    }
-}

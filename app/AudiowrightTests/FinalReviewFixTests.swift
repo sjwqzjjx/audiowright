@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 // M2 终审修复：云端用不了时自动分配不能分到云端声音（I-1）、多人导入后放弃选角或引擎建不起来时
-// 照常合成（I-2）、角色表旁白行改的是书的默认声音（I-3）。
+// 照常合成（I-2）、角色表旁白行改的是书的默认声音（I-3）；选角只用 OpenAI 兼容接口后，
+// 接口没配好时多人导入不卡住、给提示，手动指定说话人照常可用。
 
 import AWCore
 import XCTest
@@ -49,8 +50,9 @@ final class FinalReviewFixTests: XCTestCase {
         tmp = nil
     }
 
+    /// casting 为 nil 时用正式的选角引擎工厂（按设置里的 OpenAI 兼容接口造引擎）。
     private func makeModel(engine: FakeEngine = FakeEngine(delay: .milliseconds(5)),
-                           casting: @escaping @MainActor (CastingEngineResolution) throws -> any LlmEngine)
+                           casting: (@MainActor (CastingEndpoint) throws -> any LlmEngine)?)
         -> AppModel {
         let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!, persist: false)
         settings.memoryLimitMB = 4_000
@@ -62,13 +64,14 @@ final class FinalReviewFixTests: XCTestCase {
         return m
     }
 
-    private func importMulti(_ m: AppModel, text: String = ImportNarrationTests.novel) async throws {
+    private func importMulti(_ m: AppModel, text: String = ImportNarrationTests.novel,
+                             mode: NarrationMode = .multi) async throws {
         let store = ImportStore(projectsDirectory: projects)
         await store.open(try tmp.write(text, name: "书.txt"))
         await store.prepareNarrationChoice()
-        store.chooseNarration(.multi)
+        store.chooseNarration(mode)
         let made = await store.create()
-        await m.finishImport(try XCTUnwrap(made), narration: .multi)
+        await m.finishImport(try XCTUnwrap(made), narration: mode)
     }
 
     // MARK: - I-1
@@ -124,6 +127,46 @@ final class FinalReviewFixTests: XCTestCase {
         try await importMulti(m)
         XCTAssertNotNil(m.casting?.error)
         try await assertRenderingContinues(m, engine, "引擎建不起来")
+    }
+
+    // MARK: - OpenAI 兼容接口没配好
+
+    func testMultiImportWithoutEndpointShowsHintAndRendersAsUsual() async throws {
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let m = makeModel(engine: engine, casting: nil)
+        XCTAssertFalse(m.settings.castingEndpoint.configured, "默认没配 OpenAI 兼容接口")
+        try await importMulti(m)
+        XCTAssertNil(m.castingConsentHost, "没有地址，不弹发送确认")
+        XCTAssertEqual(m.casting?.phase, .idle, "选角没开始")
+        XCTAssertEqual(m.casting?.error, AppModel.castingNeedsEndpointHint)
+        try await assertRenderingContinues(m, engine, "接口没配好")
+        let banner = try XCTUnwrap(m.banner)
+        XCTAssertTrue(banner.hasPrefix("多人演播的自动选角需要先在设置里配置 OpenAI 兼容接口"), banner)
+    }
+
+    func testManualSpeakerStillWorksWithoutEndpoint() async throws {
+        let m = makeModel(casting: nil)
+        try await importMulti(m)
+        try await waitUntil("不再等选角", timeout: 10) { !m.awaitingCastingApply }
+        let store = try XCTUnwrap(m.project)
+        XCTAssertEqual(store.narrationMode, .multi)
+        let speaker = try XCTUnwrap(store.characters.first, "书里至少有旁白这个角色")
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        await store.setSpeaker(line.id, to: speaker.id)
+        XCTAssertEqual(store.segment(line.id)?.characterId, speaker.id)
+        XCTAssertEqual(store.segment(line.id)?.speakerLocked, true)
+        let other = try XCTUnwrap(VoiceCatalog.ordered(for: "zh").first { $0.id != store.voiceID }).id
+        await store.setVoiceOverride(line.id, other)
+        XCTAssertEqual(store.segment(line.id)?.voiceOverride, other)
+    }
+
+    func testCastingPanelStartWithoutEndpointExplains() async throws {
+        let m = makeModel(casting: nil)
+        try await importMulti(m, mode: .single)
+        await m.beginCasting()
+        XCTAssertNil(m.castingConsentHost)
+        XCTAssertEqual(m.casting?.phase, .idle)
+        XCTAssertEqual(m.casting?.error, AppModel.castingNeedsEndpointHint)
     }
 
     // MARK: - I-3

@@ -152,7 +152,6 @@ final class ImportNarrationTests: XCTestCase {
 
     func testMultiImportWithOpenAIAsksConsentFirst() async throws {
         let m = makeModel(engine: FakeEngine(delay: .milliseconds(5))) { s in
-            s.castingEngine = CastingEngineChoice.openAI.rawValue
             s.openAIBaseURL = "https://llm.example.com/v1"
             s.openAIModel = "m"
         }

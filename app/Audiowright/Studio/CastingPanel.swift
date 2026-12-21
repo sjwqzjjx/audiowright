@@ -43,18 +43,12 @@ private struct JobCard: View {
     let casting: CastingStore
 
     var body: some View {
-        let r = model.settings.castingResolution
+        let endpoint = model.settings.castingEndpoint
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 AWIcon("cloud-engine", size: 13).foregroundStyle(p.text3)
-                Text(casting.isRunning || casting.phase != .idle ? casting.engineLabel : r.label)
+                Text(casting.isRunning || casting.phase != .idle ? casting.engineLabel : endpoint.label)
                     .font(.system(size: 12, weight: .medium)).lineLimit(1)
-                if r.draftQuality {
-                    Text("初稿质量").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.amber)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(p.amber.opacity(0.14)))
-                        .help("本机内存只够 1.7B 模型，识别会有较多错误；可在设置 › 选角里配置 OpenAI 兼容接口")
-                }
                 Spacer()
             }
             switch casting.phase {
@@ -63,8 +57,15 @@ private struct JobCard: View {
                      ? "现在是单人模式：全书一个声音、不带情绪。选角识别每句台词是谁说的，应用后本书切到多人模式。"
                      : "选角会读整本书，识别每句台词的说话人与情绪。运行期间暂停合成。")
                     .font(.system(size: 12)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
-                Button { Task { await model.beginCasting() } } label: { Text("开始选角").frame(maxWidth: .infinity) }
-                    .buttonStyle(PrimaryButtonStyle(height: 30))
+                if endpoint.configured {
+                    Button { Task { await model.beginCasting() } } label: { Text("开始选角").frame(maxWidth: .infinity) }
+                        .buttonStyle(PrimaryButtonStyle(height: 30))
+                } else {
+                    Text(AppModel.castingNeedsEndpointHint + "；手动指定说话人不受影响。")
+                        .font(.system(size: 11.5)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
+                    Button { model.openSettings(.casting) } label: { Text("去设置").frame(maxWidth: .infinity) }
+                        .buttonStyle(GhostButtonStyle(height: 30))
+                }
             case .running:
                 progress
                 if let notice = casting.notice {

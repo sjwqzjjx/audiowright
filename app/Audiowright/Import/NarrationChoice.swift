@@ -25,23 +25,20 @@ struct NarrationChoice: View {
                 }
                 if store.narrationMode == .multi {
                     Text(engineNote).font(.system(size: 11.5))
-                        .foregroundStyle(model.settings.castingResolution.draftQuality ? p.amber : p.text3)
+                        .foregroundStyle(model.settings.castingEndpoint.configured ? p.text3 : p.amber)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
-    /// 多人演播时用哪个选角引擎。
+    /// 多人演播时选角用的接口；没配好时说明建书后先按单人朗读合成。
     private var engineNote: String {
-        let r = model.settings.castingResolution
-        if r.choice == .openAI {
-            return "选角用 \(r.label)：开始前会先请你确认把正文发往 \(r.host ?? "该地址")。"
+        let endpoint = model.settings.castingEndpoint
+        guard endpoint.configured else {
+            return AppModel.castingNeedsEndpointHint + "；也可以先建书，按单人朗读照常合成，之后手动指定说话人或配好再选角。"
         }
-        if r.draftQuality {
-            return "选角用本机 Qwen3 1.7B，是初稿质量，识别会有较多错误；可在设置 › 选角里配置 OpenAI 兼容接口。"
-        }
-        return "选角用 \(r.label)，全部在本机完成。选角期间暂停合成。"
+        return "选角用 \(endpoint.label)：开始前会先请你确认把正文发往 \(endpoint.host ?? "该地址")。选角期间暂停合成。"
     }
 
     private func card(_ mode: NarrationMode, title: String, detail: String) -> some View {

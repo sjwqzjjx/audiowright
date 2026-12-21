@@ -20,7 +20,7 @@ extension Scheduler {
     /// 已在等取消确认：忽略。
     func cancelRequest(_ id: String) {
         guard var item = pending[id] else {
-            if llmPending[id] != nil { cancelLlm(id) } else { rememberEarlyCancel(id) }
+            rememberEarlyCancel(id)
             return
         }
         guard let workerID = item.workerID else {

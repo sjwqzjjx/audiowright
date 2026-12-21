@@ -8,9 +8,7 @@ public struct InferenceError: Error, Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case invalidRequest, unsupportedVoice, unsupportedLanguage,
              modelNotFound, modelLoadFailed, synthesisFailed, workerCrashed,
-             cancelled, serviceUnavailable,
-             /// LLM 生成失败（含输出达到 maxTokens 仍未结束）。
-             generationFailed
+             cancelled, serviceUnavailable
     }
 
     public var kind: Kind

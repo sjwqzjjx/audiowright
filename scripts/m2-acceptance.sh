@@ -3,17 +3,18 @@
 # Copyright 2026 The Audiowright Authors
 #
 # M2 验收（设计 §8 验收、§10.4 验收追加）。只在 AW_ACCEPTANCE=1 时跑：
-#   1. 评测集：OpenAI 兼容端点（AW_TEST_LLM_BASE_URL / AW_TEST_LLM_MODEL / AW_TEST_LLM_API_KEY）跑 3 遍
-#      `aw-casting` 的 eval（思考档 low），合计严格口径 ≥ 90%；本机 4B、1.7B 经推理服务各跑 1 遍，只记录。
+#   选角只用 OpenAI 兼容接口（App 里已没有本机 LLM 选角），端点由 AW_TEST_LLM_BASE_URL / AW_TEST_LLM_MODEL /
+#   AW_TEST_LLM_API_KEY 给出；语音合成仍在本机（Qwen3-TTS）。
+#   1. 评测集：OpenAI 兼容端点跑 3 遍 `aw-casting` 的 eval（--engine openai，思考档 low），合计严格口径 ≥ 90%。
 #   2. 中文《西游记》前 2 回、英文《Pride and Prejudice》前 3 章：导入 → 多人演播 → 自动选角（OpenAI 兼容）
 #      → 审核全部接受 → 自动分配声音 → 全部渲染（本机 Qwen3-TTS）→ 导出 M4B；再导出 48 kHz 立体声播客预设，
 #      用 ffprobe / ffmpeg ebur128 核对采样率、声道、响度（-16 LUFS ±0.5 LU，真峰值 ≤ -1 dBTP）。
-#   3. 8 GB 档位：推理内存上限 4096 MB，本机 1.7B 选角 + 0.6B 渲染跑英文第 1 章；测试里每 50 ms 采样
-#      服务与工作进程，合计峰值 ≤ 6 GB，LLM 与 TTS 工作进程从未同时存在。
+#   3. 8 GB 档位：推理内存上限 4096 MB，OpenAI 兼容接口选角 + 本机 0.6B 渲染跑英文第 1 章；测试里每 50 ms 采样
+#      推理服务与 TTS 工作进程，合计峰值 ≤ 6 GB。
 #   4. 导入格式：自制 Markdown / MOBI / AZW3 / PDF（中英文各一）的前置 / 后置页、扫描版 PDF 与 DRM MOBI 的中文提示。
 #
 # 用法：AW_ACCEPTANCE=1 AW_TEST_LLM_BASE_URL=… AW_TEST_LLM_MODEL=… AW_TEST_LLM_API_KEY=… \
-#         scripts/m2-acceptance.sh [--skip-core] [--only eval|import|local-eval|zh|en|8gb]…
+#         scripts/m2-acceptance.sh [--skip-core] [--only eval|import|zh|en|8gb]…
 #       scripts/m2-acceptance.sh --check-log <日志>   只按规则判定一份已有的 xcodebuild 测试日志
 # 端点地址、模型名、key 只经环境变量传入，不写进任何文件。
 # 模型目录：默认 models/hub，可用 AW_MODELS_DIR 指到别处（HF hub 布局）。
@@ -66,12 +67,12 @@ done
 wants() { [ -z "$ONLY" ] || case " $ONLY " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
 if [ -z "${AW_TEST_LLM_BASE_URL:-}" ] || [ -z "${AW_TEST_LLM_MODEL:-}" ]; then
-  if wants eval || wants zh || wants en; then
-    echo "FAIL: 没有 AW_TEST_LLM_BASE_URL / AW_TEST_LLM_MODEL（评测与中英文整本流程要用 OpenAI 兼容端点）" >&2
+  if wants eval || wants zh || wants en || wants 8gb; then
+    echo "FAIL: 没有 AW_TEST_LLM_BASE_URL / AW_TEST_LLM_MODEL（评测、中英文整本与 8 GB 档位都要用 OpenAI 兼容端点选角）" >&2
     exit 1
   fi
 fi
-for repo in Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit Qwen3-4B-Instruct-2507-4bit Qwen3-1.7B-4bit; do
+for repo in Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit; do
   if ! ls "$MODELS/models--mlx-community--$repo"/snapshots/*/config.json >/dev/null 2>&1; then
     echo "FAIL: $MODELS 里没有 $repo，先运行 scripts/localize-models.sh 或设置 AW_MODELS_DIR" >&2
     exit 1
@@ -82,7 +83,7 @@ mkdir -p "$LOGS" "$OUT/export"
 started=$(date +%s)
 declare -a RESULTS=()
 status=0
-record() { RESULTS+=("$1：$2"); [ "$2" = "通过" ] || [ "$2" = "已记录" ] || status=1; }
+record() { RESULTS+=("$1：$2"); [ "$2" = "通过" ] || status=1; }
 
 if [ "$SKIP_CORE" -eq 0 ]; then
   echo "==> 编译 Rust 核心与 Swift 绑定"
@@ -150,7 +151,7 @@ run_test() {
   xcodebuild test-without-building -project "$ROOT/app/Audiowright.xcodeproj" -scheme Audiowright \
     -configuration Release -destination 'platform=macOS' -derivedDataPath "$DERIVED" \
     -only-testing:"AudiowrightTests/$only" >"$log" 2>&1 || true
-  grep -E "M2-(METRIC|INFO|CAST|EMOTION|INSTRUCT|EXPORT|EVAL|IMPORT)" "$log" | sed 's/^/  /' || true
+  grep -E "M2-(METRIC|INFO|CAST|EMOTION|INSTRUCT|EXPORT|IMPORT)" "$log" | sed 's/^/  /' || true
   grep -E ": error: |failed \(" "$log" | grep -Ev "^Test Suite|DVTPlugIn|\[Connection\]" | head -20 | sed 's/^/  ! /' || true
   if check_log "$log"; then record "$name" "通过"; else record "$name" "失败（$log）"; fi
 }
@@ -179,9 +180,6 @@ print("%s %s %s" % (i.group(1) if i else "nan", p.group(1) if p else "nan", lra.
 }
 
 if wants import; then run_test "导入格式（App）" import-app "M2ImportAcceptanceTests"; fi
-if wants local-eval; then
-  run_test "评测集（本机 4B、1.7B，只记录）" local-eval "M2AcceptanceTests/testLocalModelsCastingEval"
-fi
 if wants zh; then
   run_test "中文整本（西游记前 2 回）" book-zh "M2AcceptanceTests/testChineseBookMultiVoice"
   check_podcast zh
