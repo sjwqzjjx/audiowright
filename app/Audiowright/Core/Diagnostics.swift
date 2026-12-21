@@ -2,6 +2,7 @@
 // Copyright 2026 The Audiowright Authors
 
 import AWCore
+import AWInferenceProtocol
 import Foundation
 
 /// 渲染事件的简要记录（只记事件种类、句子 id 和耗时类数字，不记文字和错误原文），诊断包用。
@@ -47,6 +48,12 @@ enum Diagnostics {
         var files: [String: String] = [:]
         files["environment.txt"] = environment()
         files["settings.txt"] = settings(model.settings, secrets: model.credentials, engine: model.engine)
+        if let client = model.client {
+            // 降级原因是中文说明，可能带模型目录路径：不写进诊断包，只记有没有
+            let status: ServiceStatus?
+            do { status = try await client.status() } catch { status = nil }
+            files["inference.txt"] = status.map(inference) ?? "status=unreachable\n"
+        }
         if let store = model.project { files["book.txt"] = await book(store) }
         if let renderer = model.renderer {
             files["renderer.txt"] = rendererState(renderer)
@@ -124,6 +131,28 @@ enum Diagnostics {
         ])
     }
 
+    /// 推理服务的数字：TTS / LLM 模型、通道、排队、各工作进程的状态和峰值内存。
+    static func inference(_ s: ServiceStatus) -> String {
+        var rows: [(String, String)] = [
+            ("configured", "\(s.configured)"),
+            ("tts_model", s.modelID?.rawValue ?? "none"),
+            ("lanes", "\(s.lanes)"),
+            ("tts_queued", "\(s.queued)"),
+            ("tts_degraded", "\(s.degradedReason != nil)"),
+            ("tts_workers", "\(s.workers.count)"),
+            ("llm_model", s.llmModelID?.rawValue ?? "none"),
+            ("llm_degraded", "\(s.llmDegradedReason != nil)"),
+            ("llm_queued", "\(s.llmQueued)"),
+        ]
+        for (i, w) in s.workers.enumerated() {
+            rows.append(("tts_worker_\(i + 1)", "model=\(w.modelID.rawValue) state=\(w.state.rawValue) peak_mb=\(w.peakMemoryMB.map(String.init) ?? "unknown")"))
+        }
+        if let w = s.llmWorker {
+            rows.append(("llm_worker", "model=\(w.modelID.rawValue) state=\(w.state.rawValue) peak_mb=\(w.peakMemoryMB.map(String.init) ?? "unknown")"))
+        }
+        return lines(rows)
+    }
+
     private static func book(_ store: ProjectStore) async -> String {
         let cloudVoices = await store.write { try $0.cloudVoicesInUse().count } ?? 0
         var rows: [(String, String)] = [
@@ -166,6 +195,7 @@ enum Diagnostics {
             ("spend_limit_reached", "\(r.spendLimitMessage != nil)"),
             ("cloud_enabled", "\(r.cloud?.volc != nil)"),
             ("paused_for_casting", "\(r.pausedForCasting)"),
+            ("held_for_casting", "\(r.isHeldForCasting)"),
         ])
     }
 
