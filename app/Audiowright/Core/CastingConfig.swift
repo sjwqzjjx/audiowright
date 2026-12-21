@@ -17,8 +17,9 @@ struct CastingEndpoint: Equatable, Sendable {
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 地址能解析出主机、模型 id 不为空（Key 可以没有，例如本机 Ollama）。
-    var configured: Bool { host != nil && !model.isEmpty }
+    /// 地址是 http/https 且能解析出主机、模型 id 不为空（Key 可以没有，例如本机 Ollama）。
+    /// 不写协议的地址不算配好：否则 origin 为 nil，会跳过“发送前先确认”。
+    var configured: Bool { Self.origin(of: baseURL) != nil && !model.isEmpty }
 
     /// 只显示主机名（首次发送确认、界面说明）；没配好为 nil。
     var host: String? { Self.host(of: baseURL) }
@@ -28,11 +29,12 @@ struct CastingEndpoint: Equatable, Sendable {
 
     var label: String { "OpenAI 兼容 · \(host ?? "未配置") · \(model.isEmpty ? "未填模型" : model)" }
 
+    /// 只认 http/https。
     static func origin(of url: String) -> String? {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = URL(string: trimmed), let host = parsed.host, !host.isEmpty,
-              let scheme = parsed.scheme?.lowercased() else { return nil }
-        let port = parsed.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : 0)
+              let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        let port = parsed.port ?? (scheme == "https" ? 443 : 80)
         return "\(scheme)://\(host.lowercased()):\(port)"
     }
 

@@ -79,6 +79,17 @@ final class CastingSettingsTests: XCTestCase {
         XCTAssertEqual(CastingEndpoint.origin(of: "http://a.b.c:8080/v1"), "http://a.b.c:8080")
     }
 
+    /// 没写协议或不是 http/https 的地址不算配好：否则 origin 为 nil，会跳过“发送前先确认”。
+    func testEndpointRequiresHttpScheme() {
+        for url in ["//llm.example.com/v1", "ftp://llm.example.com/v1", "llm.example.com/v1"] {
+            let e = CastingEndpoint(baseURL: url, model: "m")
+            XCTAssertFalse(e.configured, url)
+            XCTAssertNil(e.origin, url)
+        }
+        XCTAssertTrue(CastingEndpoint(baseURL: "http://127.0.0.1:11434/v1", model: "m").configured)
+        XCTAssertNil(CastingEndpoint.origin(of: "ftp://llm.example.com/v1"))
+    }
+
     func testFactoryRejectsUnconfiguredOpenAI() {
         let s = AppSettings(defaults: defaults)
         XCTAssertThrowsError(try CastingEngineFactory.make(s.castingEndpoint, secrets: MemoryCredentialStore())) { error in
