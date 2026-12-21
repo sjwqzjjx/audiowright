@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::casting_store::{aliases_from_json, aliases_to_json};
 use crate::{AgeGroup, Gender, Project, ProjectError};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CharacterInfo {
     pub id: i64,
     pub name: String,
@@ -21,6 +21,8 @@ pub struct CharacterInfo {
     pub voice_id: Option<String>,
     /// 台词句数（审核应用时重算）。
     pub line_count: u32,
+    /// AI 判给它的台词的平均置信度（0–1）；没有台词为 None。
+    pub avg_confidence: Option<f32>,
 }
 
 pub(crate) fn opt_gender(s: Option<String>) -> Gender {
@@ -37,8 +39,11 @@ impl Project {
     /// 本书的角色，旁白在前，其余按台词数降序、同数按 id。
     pub fn characters(&self) -> Result<Vec<CharacterInfo>, ProjectError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, aliases_json, gender, age, description, is_narrator, voice_id, line_count \
-             FROM character WHERE book_id = ?1 ORDER BY is_narrator DESC, line_count DESC, id",
+            "SELECT k.id, k.name, k.aliases_json, k.gender, k.age, k.description, k.is_narrator, k.voice_id, \
+                    k.line_count, \
+                    (SELECT AVG(s.confidence) FROM segment s \
+                      WHERE s.character_id = k.id AND s.kind = 'Dialogue') \
+             FROM character k WHERE k.book_id = ?1 ORDER BY k.is_narrator DESC, k.line_count DESC, k.id",
         )?;
         let rows = stmt.query_map([self.book_id], |r| {
             Ok(CharacterInfo {
@@ -51,6 +56,7 @@ impl Project {
                 is_narrator: r.get(6)?,
                 voice_id: r.get(7)?,
                 line_count: r.get(8)?,
+                avg_confidence: r.get::<_, Option<f64>>(9)?.map(|v| v as f32),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

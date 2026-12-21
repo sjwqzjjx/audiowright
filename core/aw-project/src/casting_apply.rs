@@ -91,11 +91,26 @@ impl Project {
             }
         }
         refresh_line_counts(&tx, self.book_id)?;
-        // 应用选角结果即多人演播（台词句上面已置过时，不必再标）
-        tx.execute(
-            "UPDATE book SET narration_mode = 'multi' WHERE id = ?1",
+        // 应用选角结果即多人演播。原来是单人时，已就绪的台词是按书的默认声音合成的：
+        // 全部置过时（含说话人没变的句子和锁定句），没变的会直接命中缓存
+        let was_single: bool = tx.query_row(
+            "SELECT narration_mode = 'single' FROM book WHERE id = ?1",
             [self.book_id],
+            |r| r.get(0),
         )?;
+        if was_single {
+            tx.execute(
+                "UPDATE book SET narration_mode = 'multi' WHERE id = ?1",
+                [self.book_id],
+            )?;
+            tx.execute(
+                &format!(
+                    "UPDATE segment SET {STALE_SET} WHERE status = 'Ready' AND kind = 'Dialogue' \
+                     AND chapter_id IN (SELECT id FROM chapter WHERE book_id = ?1)"
+                ),
+                [self.book_id],
+            )?;
+        }
         tx.execute("DELETE FROM casting_job WHERE book_id = ?1", [self.book_id])?;
         tx.execute("DELETE FROM casting_draft", [])?;
         tx.execute("DELETE FROM casting_draft_character", [])?;

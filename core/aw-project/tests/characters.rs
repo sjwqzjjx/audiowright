@@ -254,6 +254,9 @@ fn apply_skips_locked() {
         .unwrap();
     let d = dialogue(&p, 0);
     p.set_segment_speaker(d[0].id, su).unwrap();
+    // 已是多人模式：只看锁定句本身不被改（单人切多人时台词另行全部置过时）
+    p.set_narration_mode(aw_project::NarrationMode::Multi)
+        .unwrap();
     mark_ready(&p);
     let plan = ApplyPlan {
         characters: vec![character("林舟", None, Gender::Male)],

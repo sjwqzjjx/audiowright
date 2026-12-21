@@ -72,7 +72,7 @@ pub fn emotion_label_zh(emotion: Emotion) -> String {
     aw_project::Emotion::from(emotion).label_zh().to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CharacterInfo {
     pub id: i64,
     pub name: String,
@@ -83,6 +83,8 @@ pub struct CharacterInfo {
     pub is_narrator: bool,
     pub voice_id: Option<String>,
     pub line_count: u32,
+    /// AI 判给它的台词的平均置信度（0–1）；没有台词为 nil。
+    pub avg_confidence: Option<f32>,
 }
 
 impl From<aw_project::CharacterInfo> for CharacterInfo {
@@ -97,6 +99,7 @@ impl From<aw_project::CharacterInfo> for CharacterInfo {
             is_narrator: c.is_narrator,
             voice_id: c.voice_id,
             line_count: c.line_count,
+            avg_confidence: c.avg_confidence,
         }
     }
 }

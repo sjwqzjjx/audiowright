@@ -219,3 +219,68 @@ fn applying_casting_switches_to_multi() {
         .unwrap();
     assert_eq!(p.narration_mode().unwrap(), NarrationMode::Multi);
 }
+
+/// 单人模式下合成好的台词用的是书的默认声音：应用选角切到多人时要全部置过时（审查 I-2），
+/// 包括说话人没变的句子和锁定句。
+#[test]
+fn applying_casting_from_single_marks_ready_dialogue_stale() {
+    let (_dir, path) = open_sample();
+    let p = Project::open(&path).unwrap();
+    let segs = first_chapter(&p);
+    for s in &segs {
+        if s.kind != SegmentKind::Pause {
+            ready(&p, s.id);
+        }
+    }
+    let no_voices = |_: &[aw_project::VoiceCandidate]| Vec::new();
+    p.apply_casting(&aw_project::ApplyPlan::default(), &no_voices)
+        .unwrap();
+    for s in first_chapter(&p) {
+        match s.kind {
+            SegmentKind::Dialogue => assert_eq!(s.status, SegmentStatus::Stale, "{}", s.text_raw),
+            SegmentKind::Pause => {}
+            _ => assert_eq!(s.status, SegmentStatus::Ready, "{}", s.text_raw),
+        }
+    }
+    // 已经是多人时再应用一次：说话人和情绪都没变的句子不置过时
+    for s in first_chapter(&p) {
+        if s.kind != SegmentKind::Pause {
+            ready(&p, s.id);
+        }
+    }
+    p.apply_casting(&aw_project::ApplyPlan::default(), &no_voices)
+        .unwrap();
+    assert!(
+        first_chapter(&p)
+            .iter()
+            .filter(|s| s.kind != SegmentKind::Pause)
+            .all(|s| s.status == SegmentStatus::Ready)
+    );
+}
+
+/// 角色表的置信度：该角色台词置信度的平均值；没有台词为 None（设计 §7）。
+#[test]
+fn characters_report_average_confidence() {
+    let (_dir, path) = open_sample();
+    let p = Project::open(&path).unwrap();
+    let id = p
+        .add_character("甲", Gender::Male, AgeGroup::Adult)
+        .unwrap();
+    let dialogue: Vec<i64> = first_chapter(&p)
+        .iter()
+        .filter(|s| s.kind == SegmentKind::Dialogue)
+        .map(|s| s.id)
+        .collect();
+    assert!(!dialogue.is_empty());
+    let info = |p: &Project| {
+        p.characters()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+    };
+    assert_eq!(info(&p).avg_confidence, None);
+    p.set_speaker_for_segments(&dialogue, id).unwrap();
+    let avg = info(&p).avg_confidence.expect("有台词时有置信度");
+    assert!((0.0..=1.0).contains(&avg));
+}
