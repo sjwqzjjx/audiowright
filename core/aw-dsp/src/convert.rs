@@ -2,7 +2,8 @@
 // Copyright 2026 The Audiowright Authors
 
 //! 换输出采样率的章流：只乘增益的母带流（章采样率）→ 带限 sinc 重采样 → 截到精确长度 →
-//! 在输出采样率上按预设限幅。峰值要求因此在输出采样率上成立。
+//! 在输出采样率上按预设的上限做真峰值限幅（不论预设本身按采样峰值还是真峰值）。峰值要求因此在
+//! 输出采样率上成立；标准预设在 24 kHz 不重采样时仍按采样峰值限（与 M1 逐位相同），不经过这里。
 
 use std::collections::VecDeque;
 
@@ -31,7 +32,7 @@ pub struct ConvertedStream<'a, S> {
 
 impl<'a, S: SegmentSource> ConvertedStream<'a, S> {
     /// `gain_only` 应是去掉了限幅器的母带流（[`MasteredStream::without_limiter`]）；
-    /// 输出正好 `target` 个 `out_rate` 样本，限幅按 `spec` 的上限与峰值口径。
+    /// 输出正好 `target` 个 `out_rate` 样本，按 `spec` 的上限做真峰值限幅。
     pub fn new(
         gain_only: MasteredStream<'a, S>,
         out_rate: u32,
@@ -42,7 +43,7 @@ impl<'a, S: SegmentSource> ConvertedStream<'a, S> {
         Ok(Self {
             src: gain_only,
             resampler,
-            limiter: Limiter::with_ceiling(out_rate, spec.ceiling_db, spec.true_peak),
+            limiter: Limiter::with_ceiling(out_rate, spec.ceiling_db, true),
             target,
             fed: 0,
             src_done: false,

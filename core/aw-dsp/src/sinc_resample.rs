@@ -36,7 +36,7 @@ pub struct SincResampler {
 }
 
 fn resample_error(e: impl std::fmt::Display) -> DspError {
-    DspError::Loudness(format!("重采样失败：{e}"))
+    DspError::Resample(e.to_string())
 }
 
 impl SincResampler {
@@ -108,5 +108,18 @@ impl SincResampler {
         self.to_trim -= skip;
         out.extend_from_slice(&self.out_buf[skip..produced]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 复审 M5：重采样器本身出错归为 `DspError::Resample`（不是响度测量失败）。
+    #[test]
+    fn resampler_errors_are_resample_errors() {
+        let err = resample_error("比例无效");
+        assert!(matches!(err, DspError::Resample(_)), "{err:?}");
+        assert_eq!(err.to_string(), "重采样失败：比例无效");
     }
 }

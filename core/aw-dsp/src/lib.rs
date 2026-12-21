@@ -65,6 +65,8 @@ pub enum DspError {
     InvalidSampleRate(u32),
     #[error("响度测量失败：{0}")]
     Loudness(String),
+    #[error("重采样失败：{0}")]
+    Resample(String),
     #[error("第 {segment_id} 句的音频在两遍之间变了")]
     SourceChanged { segment_id: i64 },
     #[error("已取消")]
