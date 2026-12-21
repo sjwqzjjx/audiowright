@@ -68,7 +68,8 @@ enum AppBootstrap {
         settings.projectsDirectory = dir.appendingPathComponent("projects")
         let recents = RecentProjectsStore(fileURL: dir.appendingPathComponent("recent-projects.json"))
         return AppModel(settings: settings, recents: recents, client: nil,
-                        configBox: ServiceConfigBox(settings.serviceConfig), makeEngine: { SmokeEngine() })
+                        configBox: ServiceConfigBox(settings.serviceConfig), credentials: MemoryCredentialStore(),
+                        makeCastingEngine: { _ in SmokeFixture.castingEngine() }, makeEngine: { SmokeEngine() })
     }
 
     private static let spaceKey = SpaceKeyMonitor()

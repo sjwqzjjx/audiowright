@@ -45,8 +45,14 @@ extension AppModel {
         store.scrollRequest = segment.segmentId
     }
 
-    /// 把导出范围排进渲染队列：全选时整本，部分卷时逐卷。
+    /// 把导出范围排进渲染队列：要花云端费用时先确认。
     func renderExportRange() async {
+        guard exporter != nil else { return }
+        await withCostConfirm(.exportRange)
+    }
+
+    /// 全选时整本，部分卷时逐卷。
+    func enqueueExportRange() async {
         guard let renderer, let exporter else { return }
         if !exporter.hasVolumes || exporter.allVolumesSelected {
             await renderer.enqueueBook()

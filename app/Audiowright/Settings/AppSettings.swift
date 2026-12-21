@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
+import AWCore
 import AWInferenceProtocol
 import Foundation
 import Observation
@@ -17,6 +18,14 @@ final class AppSettings {
     static let autoScrollKey = "aw.autoScroll"
     static let launchShelfKey = "aw.launchToShelf"
     static let exportKey = "aw.exportDirectory"
+    static let castingEngineKey = "aw.casting.engine"
+    static let openAIBaseURLKey = "aw.casting.openai.baseURL"
+    static let openAIModelKey = "aw.casting.openai.model"
+    static let volcEndpointKey = "aw.volc.endpoint"
+    static let volcClusterKey = "aw.volc.cluster"
+    static let volcPriceKey = "aw.volc.priceMicroPer10k"
+    static let localOnlyKey = "aw.cloud.localOnly"
+    static let spendLimitKey = "aw.cloud.spendLimitMicro"
 
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private let persist: Bool
@@ -34,6 +43,22 @@ final class AppSettings {
     var launchToShelf: Bool { didSet { save(launchToShelf, Self.launchShelfKey) } }
     /// 导出面板上次选的输出目录。
     var exportDirectory: URL { didSet { save(exportDirectory.path, Self.exportKey) } }
+    /// 选角引擎（CastingEngineChoice 原始值）；nil 表示按档位推荐。
+    var castingEngine: String? { didSet { save(castingEngine, Self.castingEngineKey) } }
+    /// OpenAI 兼容接口地址（不含 /chat/completions）与模型 id；API Key 在钥匙串。
+    var openAIBaseURL: String { didSet { save(openAIBaseURL, Self.openAIBaseURLKey) } }
+    var openAIModel: String { didSet { save(openAIModel, Self.openAIModelKey) } }
+    /// 火山引擎接口地址与集群；appid、access token 在钥匙串。
+    var volcEndpoint: String { didSet { save(volcEndpoint, Self.volcEndpointKey) } }
+    var volcCluster: String { didSet { save(volcCluster, Self.volcClusterKey) } }
+    /// 单价：微元 / 万字符。
+    var volcPriceMicro: UInt64 { didSet { save(Int(clamping: volcPriceMicro), Self.volcPriceKey) } }
+    /// 只用本机：云端声音一律不合成，下拉列表也不列。
+    var localOnly: Bool { didSet { save(localOnly, Self.localOnlyKey) } }
+    /// 每本书的云端消费上限（微元）；nil 不限。打开书时写进项目，渲染器按它停。
+    var cloudSpendLimitMicro: UInt64? {
+        didSet { save(cloudSpendLimitMicro.map { Int(clamping: $0) }, Self.spendLimitKey) }
+    }
 
     /// persist 为 false 时只改内存（界面冒烟用，不写用户偏好）。
     init(defaults: UserDefaults = .standard, persist: Bool = true) {
@@ -51,6 +76,15 @@ final class AppSettings {
         launchToShelf = defaults.object(forKey: Self.launchShelfKey) as? Bool ?? false
         exportDirectory = defaults.string(forKey: Self.exportKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? Self.defaultExportDirectory
+        castingEngine = defaults.string(forKey: Self.castingEngineKey)
+        openAIBaseURL = defaults.string(forKey: Self.openAIBaseURLKey) ?? ""
+        openAIModel = defaults.string(forKey: Self.openAIModelKey) ?? ""
+        volcEndpoint = defaults.string(forKey: Self.volcEndpointKey) ?? ""
+        volcCluster = defaults.string(forKey: Self.volcClusterKey) ?? "volcano_tts"
+        volcPriceMicro = (defaults.object(forKey: Self.volcPriceKey) as? Int).map { UInt64(max($0, 0)) }
+            ?? volcDefaultPriceMicroYuanPer10kChars()
+        localOnly = defaults.object(forKey: Self.localOnlyKey) as? Bool ?? false
+        cloudSpendLimitMicro = (defaults.object(forKey: Self.spendLimitKey) as? Int).map { UInt64(max($0, 0)) }
     }
 
     static var defaultProjectsDirectory: URL {

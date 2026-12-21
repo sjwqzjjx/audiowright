@@ -3,6 +3,7 @@
 
 //! `.awproj` 项目包：SQLite 表结构、建项目、打开、按章分页读句子、改文字和词典。
 
+mod book_mode;
 mod book_voice;
 mod casting_apply;
 mod casting_store;
@@ -12,6 +13,7 @@ mod create;
 mod error;
 mod lexicon;
 mod model;
+mod preview;
 mod project;
 mod read;
 mod render_query;
@@ -20,6 +22,7 @@ mod schema;
 mod segments;
 mod write;
 
+pub use book_mode::NarrationMode;
 pub use casting_apply::{
     ApplyPlan, ApplyStats, AssignVoices, PlanCharacter, PlanLine, VoiceCandidate,
 };
@@ -33,6 +36,7 @@ pub use model::{
     AgeGroup, CastingState, ChapterKind, CreateOptions, Emotion, Gender, JobState, Progress,
     ProjectSummary, SegmentKind, SegmentStatus, Structure, intensity_tier,
 };
+pub use preview::PreviewChapter;
 pub use project::Project;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
 pub use render_query::{

@@ -54,6 +54,14 @@ impl Scheduler {
                 let r = self.regenerate(seg).map_err(RenderError::from);
                 let _ = reply.send(r);
             }
+            Command::Preview(ids) => {
+                for id in ids {
+                    if !self.preview.contains(&id) {
+                        self.preview.push_back(id);
+                    }
+                }
+                self.idle_sent = false;
+            }
             Command::Gc(reply) => {
                 let _ = reply.send(self.gc());
             }
@@ -115,6 +123,7 @@ impl Scheduler {
         self.focus = None;
         self.hint = None;
         self.regen.clear();
+        self.preview.clear();
         self.abort_where(|_, _| true)
     }
 

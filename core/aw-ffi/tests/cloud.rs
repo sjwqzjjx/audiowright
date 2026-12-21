@@ -107,6 +107,9 @@ fn dialogue_project(dir: &std::path::Path) -> (Arc<Project>, i64, i64, i64) {
         .find(|s| s.kind == SegmentKind::Dialogue)
         .unwrap()
         .id;
+    project
+        .set_narration_mode(aw_ffi::NarrationMode::Multi)
+        .unwrap();
     let he = project
         .add_character("张三".into(), Gender::Male, AgeGroup::Adult)
         .unwrap();
@@ -340,4 +343,20 @@ fn volc_preview_engine_synthesizes() {
         }))
         .unwrap_err();
     assert!(matches!(e, EngineError::Failed { .. }), "{e:?}");
+}
+
+/// 设计 §11-8：声音目录带情绪支持标记，界面据此置灰情绪控件。
+#[test]
+fn voice_catalog_reports_emotion_support() {
+    let all = aw_ffi::voice_catalog();
+    assert!(all.iter().any(|v| v.supports_emotion));
+    assert!(all.iter().any(|v| !v.supports_emotion));
+    assert!(aw_ffi::voice_supports_emotion("qwen3:vivian".into()));
+    assert!(aw_ffi::voice_supports_emotion(
+        "volc:BV700_streaming".into()
+    ));
+    assert!(!aw_ffi::voice_supports_emotion(
+        "volc:BV001_streaming".into()
+    ));
+    assert!(!aw_ffi::voice_supports_emotion("other:x".into()));
 }

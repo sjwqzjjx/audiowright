@@ -30,6 +30,7 @@ fn downgrade_to_v4(path: &std::path::Path) {
          ALTER TABLE character DROP COLUMN is_narrator;
          ALTER TABLE segment DROP COLUMN voice_override;
          ALTER TABLE book DROP COLUMN cloud_spent_micro; ALTER TABLE book DROP COLUMN cloud_limit_micro;
+         ALTER TABLE book DROP COLUMN narration_mode; ALTER TABLE book DROP COLUMN casting_consent_host;
          UPDATE schema_version SET version = 4;",
     )
     .unwrap();

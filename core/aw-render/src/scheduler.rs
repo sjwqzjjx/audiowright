@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aw_project::{
-    CLOUD_PROFILE_VOLC, CloudSpend, Emotion, Project, ProjectError, ReadyInfo, RenderCandidate,
-    SegmentKind, SegmentStatus,
+    CLOUD_PROFILE_VOLC, CloudSpend, Emotion, NarrationMode, Project, ProjectError, ReadyInfo,
+    RenderCandidate, SegmentKind, SegmentStatus,
 };
 use futures::future::{AbortHandle, Abortable, Aborted, BoxFuture};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -28,6 +28,7 @@ use crate::lock::RenderLock;
 use crate::progress::ProgressTracker;
 use crate::renderer::{Command, RendererConfig};
 use crate::routing::{Engines, billable_chars, cloud_cost_micro};
+use crate::stall::StallWatch;
 
 /// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃；
 /// `rev` 是提交时句子的内容版本，写回时不同（期间被改过）就丢弃结果。
@@ -65,6 +66,8 @@ pub(crate) struct InFlight {
     pub abort: AbortHandle,
     pub engine: EngineKind,
     pub cost: u64,
+    /// 提交给引擎的时刻（卡住检测记耗时用）。
+    pub started: Instant,
 }
 
 pub(crate) struct Scheduler {
@@ -79,12 +82,16 @@ pub(crate) struct Scheduler {
     pub model_profile: String,
     pub book_seed: u64,
     pub book_voice: Option<String>,
+    /// 书的朗读模式（启动时读一次）：单人模式不用角色声音、不带情绪。
+    pub single: bool,
     pub futures: FuturesUnordered<BoxFuture<'static, (Job, Outcome)>>,
     pub in_flight: HashMap<i64, InFlight>,
     pub next_ticket: u64,
     pub attempts: HashMap<i64, u32>,
     /// 换一版的句子 (segment_id, chapter_id)，最高优先级。
     pub regen: VecDeque<(i64, i64)>,
+    /// 试听计划的句子，次于换一版。
+    pub preview: VecDeque<i64>,
     /// 播放提示。
     pub hint: Option<Hint>,
     pub focus: Option<i64>,
@@ -106,6 +113,8 @@ pub(crate) struct Scheduler {
     pub cloud_block_halted: bool,
     /// 上一轮取句因引擎满落空：引擎腾出空位（有句子做完）或来了命令之前不再扫描。
     pub starved: bool,
+    /// 卡住检测。
+    pub stall: StallWatch,
 }
 
 impl Scheduler {
@@ -124,6 +133,7 @@ impl Scheduler {
             cache: AudioCache::new(project.path()),
             book_seed: project.book_seed()?,
             book_voice: project.default_voice_id()?,
+            single: project.narration_mode()? == NarrationMode::Single,
             spend: project.cloud_spend()?,
             project,
             engines,
@@ -136,6 +146,7 @@ impl Scheduler {
             next_ticket: 0,
             attempts: HashMap::new(),
             regen: VecDeque::new(),
+            preview: VecDeque::new(),
             hint: None,
             focus: None,
             paused: false,
@@ -148,6 +159,7 @@ impl Scheduler {
             unbilled_micro: 0,
             cloud_block_halted: false,
             starved: false,
+            stall: StallWatch::new(config.stall),
         })
     }
 
@@ -166,6 +178,10 @@ impl Scheduler {
             };
             self.check_idle();
             let deadline = self.progress_deadline().map(tokio::time::Instant::from_std);
+            let stall_at = self
+                .stall
+                .deadline(!self.in_flight.is_empty())
+                .map(tokio::time::Instant::from_std);
             // biased：先看命令和结果；取句还没做完（more）时不等待，处理完已到的消息就继续取
             tokio::select! {
                 biased;
@@ -181,6 +197,8 @@ impl Scheduler {
                 }
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
                     if deadline.is_some() => self.flush_progress(),
+                () = tokio::time::sleep_until(stall_at.unwrap_or_else(tokio::time::Instant::now)),
+                    if stall_at.is_some() => self.check_stall(),
                 () = std::future::ready(()), if more => {}
             }
         }
@@ -230,12 +248,16 @@ impl Scheduler {
             || (self.engines.cloud_usable() && !self.has_room(EngineKind::Volc))
     }
 
-    /// 这一句用的声音与引擎。
+    /// 这一句用的声音与引擎。单人模式按旁白解析（单句换声音 → 书默认 → 渲染器默认）。
     fn route(&self, c: &RenderCandidate) -> (String, EngineKind) {
         let voice = resolve_segment_voice(&VoiceSources {
             segment_override: c.voice_override.as_deref(),
-            character: c.character_voice.as_deref(),
-            is_narrator: c.is_narrator,
+            character: if self.single {
+                None
+            } else {
+                c.character_voice.as_deref()
+            },
+            is_narrator: self.single || c.is_narrator,
             book: self.book_voice.as_deref(),
             fallback: &self.voice_default,
         });
@@ -284,7 +306,7 @@ impl Scheduler {
         list.into_iter().find(|c| self.renderable(c))
     }
 
-    /// 选下一句：换一版 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
+    /// 选下一句：换一版 → 试听计划 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
     fn pick(&mut self) -> Result<Option<RenderCandidate>, ProjectError> {
         // 换一版：能做的取出；已删除、已不待合成的丢掉；只是引擎满了的留在队列里
         let mut i = 0;
@@ -297,6 +319,19 @@ impl Scheduler {
                 Some(c) if self.unready(&c) => i += 1,
                 _ => {
                     self.regen.remove(i);
+                }
+            }
+        }
+        let mut i = 0;
+        while let Some(&id) = self.preview.get(i) {
+            match self.project.find_candidate(id)? {
+                Some(c) if self.renderable(&c) => {
+                    self.preview.remove(i);
+                    return Ok(Some(c));
+                }
+                Some(c) if self.unready(&c) => i += 1,
+                _ => {
+                    self.preview.remove(i);
                 }
             }
         }
@@ -370,7 +405,8 @@ impl Scheduler {
             _ => return self.cloud_voice_blocked().map(|()| false),
         };
         let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
-        let req = self.request(&c, voice, language, seed);
+        let emotional = engine.supports_emotion(&voice);
+        let req = self.request(&c, voice, language, seed, emotional);
         let style = engine.style_key(&req);
         let profile = match kind {
             EngineKind::Local => self.model_profile.clone(),
@@ -433,15 +469,17 @@ impl Scheduler {
         Ok(true)
     }
 
-    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令。
+    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令；单人模式、
+    /// 声音不支持情绪时一律不带情绪。
     fn request(
         &self,
         c: &RenderCandidate,
         voice: String,
         language: &str,
         seed: u64,
+        emotional: bool,
     ) -> SynthRequest {
-        let speaks = !c.is_narrator && c.kind != SegmentKind::Heading;
+        let speaks = emotional && !self.single && !c.is_narrator && c.kind != SegmentKind::Heading;
         let emotion = c.emotion.filter(|e| speaks && *e != Emotion::Neutral);
         let intensity = c.intensity.unwrap_or(DEFAULT_INTENSITY);
         let instruct = emotion
@@ -461,6 +499,10 @@ impl Scheduler {
     fn submit(&mut self, job: Job, req: SynthRequest, engine: Arc<dyn Synth>) {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
+        let now = Instant::now();
+        if self.in_flight.is_empty() {
+            self.stall.started(now);
+        }
         let (abort, registration) = AbortHandle::new_pair();
         let (id, chapter_id, rev) = (job.id, job.chapter_id, job.rev);
         let (kind, cost) = (job.engine, job.cost);
@@ -478,8 +520,16 @@ impl Scheduler {
                 abort,
                 engine: kind,
                 cost,
+                started: now,
             },
         );
+    }
+
+    /// 卡住检测到点：在飞请求还在、这段时间没有句子完成，就通知一次。
+    fn check_stall(&mut self) {
+        if let Some(since_ms) = self.stall.fire(!self.in_flight.is_empty(), Instant::now()) {
+            self.emit(RenderEvent::RenderStalled { since_ms });
+        }
     }
 
     /// 没事可做且没有在飞请求时发一次 Idle（进度事件先发完）。

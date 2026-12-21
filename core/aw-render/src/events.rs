@@ -54,6 +54,11 @@ pub enum RenderEvent {
         segments: u32,
         message: String,
     },
+    /// 有在飞请求，但超过阈值（max(6 × 最近耗时中位数, 2 分钟)，首句前 10 分钟）没有新完成的句子。
+    /// 同一次卡住只发一次；之后有句子完成就算恢复。`since_ms` 是距上次进展的毫秒数。
+    RenderStalled {
+        since_ms: u64,
+    },
     /// 没有可做的事了。
     Idle,
 }

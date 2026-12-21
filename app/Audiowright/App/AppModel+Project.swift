@@ -27,15 +27,18 @@ extension AppModel {
             currentRecentID = recents.items.first { $0.path == url.standardizedFileURL.path }?.id
             go(.studio)
             banner = nil
+            await applySpendLimit(to: store)
             await startRenderer(for: store)
             makePlayer(for: store)
+            await attachCasting(to: store)
         } catch {
             banner = CoreErrorText.message(error)
         }
     }
 
     private func startRenderer(for store: ProjectStore) async {
-        let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile)
+        let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile,
+                                          cloud: settings.cloudRenderOptions(secrets: credentials), secrets: credentials)
         renderer = controller
         controller.queueVisible = showQueue
         // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
@@ -48,6 +51,11 @@ extension AppModel {
             recents.update(id: id, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
         closeExport()
+        preview.stop()
+        await casting?.shutdown()
+        casting = nil
+        castingConsentHost = nil
+        costConfirm = nil
         player?.shutdown()
         player = nil
         nowPlaying.detach()

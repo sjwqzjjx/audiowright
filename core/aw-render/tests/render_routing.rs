@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use aw_project::{AgeGroup, Emotion, Gender, Project, SegmentKind, SegmentStatus};
+use aw_project::{AgeGroup, Emotion, Gender, NarrationMode, Project, SegmentKind, SegmentStatus};
 use aw_render::{CloudOptions, RenderEvent, Renderer, Synth, emotion_instruct};
 use aw_text::Lang;
 use common::{FakeEngine, Recorder};
@@ -136,6 +136,7 @@ fn instruct_only_for_character_dialogue() {
         .filter(|s| s.kind == SegmentKind::Dialogue)
         .collect();
     assert_eq!(dialogue.len(), 2);
+    p.set_narration_mode(NarrationMode::Multi).unwrap();
     let he = p
         .add_character("张三", Gender::Male, AgeGroup::Adult)
         .unwrap();
@@ -186,6 +187,7 @@ fn local_instruct_reaches_engine_and_tier_change_rerenders() {
         .into_iter()
         .find(|s| s.kind == SegmentKind::Dialogue)
         .unwrap();
+    p.set_narration_mode(NarrationMode::Multi).unwrap();
     let he = p
         .add_character("张三", Gender::Male, AgeGroup::Adult)
         .unwrap();

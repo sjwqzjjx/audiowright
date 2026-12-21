@@ -13,6 +13,10 @@ enum SmokePage: String, CaseIterable {
     case skip, pending, cache, cacheDone = "cache-done", storageError = "storage-error"
     case export, exportProgress = "export-progress", exportDone = "export-done", exportFailed = "export-failed"
     case exportLimit = "export-limit"
+    /// M2 段 D：选角页签、说话人、情绪置灰、费用确认、发送确认、卡住与云端被拦横幅。
+    case castingEmpty = "casting-empty", castingRunning = "casting-running", castingReview = "casting-review"
+    case speakers, emotionDisabled = "emotion-disabled", costConfirm = "cost-confirm", consent
+    case stalled, cloudBlocked = "cloud-blocked", spendConfirm = "spend-confirm", castingRoles = "casting-roles"
 }
 
 /// 启动参数：--ui-smoke=<页面>、--settings-tab=<分类>、--theme=<配色>、--light。

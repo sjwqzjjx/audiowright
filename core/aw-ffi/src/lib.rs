@@ -6,6 +6,7 @@
 
 mod assemble;
 mod audio_errors;
+mod book_mode;
 mod cache;
 mod casting;
 mod casting_types;
@@ -17,6 +18,7 @@ mod events;
 mod export;
 mod import;
 mod llm;
+mod preview;
 mod project;
 mod project_voice;
 mod render;
@@ -28,6 +30,7 @@ mod stream_source;
 
 pub use assemble::{ChapterTimeline, SkippedSegment, StreamOptions, TimelineEntry};
 pub use audio_errors::AudioError;
+pub use book_mode::NarrationMode;
 pub use cache::CacheUsage;
 pub use casting::{
     ApplyCastingResult, CastingDecision, CastingError, CastingEvent, CastingJobInfo,
@@ -36,7 +39,7 @@ pub use casting::{
 };
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
-    voice_catalog, voice_catalog_for,
+    voice_catalog, voice_catalog_for, voice_supports_emotion,
 };
 pub use cloud::{
     CloudCostEstimate, CloudRenderOptions, CloudSpendInfo, VOLC_DEFAULT_PRICE_MICRO_PER_10K,
@@ -57,6 +60,7 @@ pub use import::{
 pub use llm::{
     LlmEngine, LlmError, LlmJsonRequest, OpenAiCompatConfig, SecretStore, openai_compatible_engine,
 };
+pub use preview::PreviewChapter;
 pub use project::{
     ChapterInfo, LexiconEntry, Project, ProjectCreateOptions, ProjectStructure, ProjectSummary,
     SegmentInfo, SegmentKind, SegmentStatus, VolumeInfo,

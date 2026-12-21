@@ -24,6 +24,7 @@ mod renderer;
 mod routing;
 mod scheduler;
 mod spend;
+mod stall;
 
 pub use engine::{Synth, SynthAudio, SynthError, SynthRequest};
 pub use events::{RenderEvent, RenderListener};
@@ -34,3 +35,4 @@ pub use routing::{
     cloud_cost_micro, estimate_cloud_cost,
 };
 pub use spend::format_yuan;
+pub use stall::{StallPolicy, stall_threshold};

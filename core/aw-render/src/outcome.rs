@@ -28,7 +28,10 @@ impl Scheduler {
             return Ok(());
         }
         self.starved = false;
-        self.in_flight.remove(&job.id);
+        if let Some(f) = self.in_flight.remove(&job.id) {
+            let now = Instant::now();
+            self.stall.completed(now.duration_since(f.started), now);
+        }
         self.release(job.cost);
         let charged = matches!(outcome, Ok(Ok(_))).then_some(job.cost);
         let result = self.apply(job, outcome);

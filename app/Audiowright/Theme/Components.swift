@@ -101,6 +101,7 @@ struct PrimaryButtonStyle: ButtonStyle {
 /// 次按钮：深灰底 + 细描边。
 struct GhostButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
+    @Environment(\.isEnabled) private var enabled
     var capsule = false
     var height: CGFloat = 30
     var hPadding: CGFloat = 12
@@ -113,6 +114,7 @@ struct GhostButtonStyle: ButtonStyle {
             .padding(.horizontal, capsule ? 11 : hPadding).frame(height: height)
             .background(shape.fill(configuration.isPressed ? p.hover : p.field))
             .overlay(shape.strokeBorder(p.line, lineWidth: 1))
+            .opacity(enabled ? 1 : 0.45)
     }
 }
 

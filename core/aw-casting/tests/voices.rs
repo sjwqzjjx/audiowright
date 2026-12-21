@@ -130,6 +130,7 @@ fn local_only_filters_volc() {
             age: AgeGroup::Young,
             languages: &["zh"],
             style: "x",
+            supports_emotion: false,
         },
         VoiceInfo {
             id: "qwen3:b",
@@ -139,6 +140,7 @@ fn local_only_filters_volc() {
             age: AgeGroup::Adult,
             languages: &["zh"],
             style: "y",
+            supports_emotion: true,
         },
     ];
     let chars = [c(1, Gender::Male, AgeGroup::Young, 10)];
@@ -233,6 +235,7 @@ fn v(id: &'static str, engine: VoiceEngineKind, gender: Gender) -> VoiceInfo {
         age: AgeGroup::Adult,
         languages: &["zh"],
         style: "平和",
+        supports_emotion: true,
     }
 }
 
@@ -276,4 +279,16 @@ fn minor_prefers_same_gender_assigned_over_other_pool() {
     ];
     let out = assign_voices(&chars, &ctx);
     assert_eq!(voice_of(&out, 2), Some("local:m"), "{out:?}");
+}
+
+/// 设计 §11-8：本机 CustomVoice 都支持情绪；火山只有多情感音色支持。
+#[test]
+fn catalog_marks_emotion_support() {
+    use aw_casting::{builtin_voices, volc_supports_emotion, volc_voices};
+    assert!(builtin_voices().iter().all(|v| v.supports_emotion));
+    for v in volc_voices() {
+        assert_eq!(v.supports_emotion, volc_supports_emotion(v.id), "{}", v.id);
+    }
+    assert!(volc_voices().iter().any(|v| v.supports_emotion));
+    assert!(volc_voices().iter().any(|v| !v.supports_emotion));
 }

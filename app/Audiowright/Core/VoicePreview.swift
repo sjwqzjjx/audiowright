@@ -19,27 +19,35 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     @ObservationIgnored private let makeEngine: @Sendable () -> any TtsEngine
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// 不能试听的原因（选角进行中：LLM 与 TTS 不同时驻留）；nil = 可以。
+    @ObservationIgnored var blockedReason: (@MainActor () -> String?)?
 
     init(makeEngine: @escaping @Sendable () -> any TtsEngine) {
         self.makeEngine = makeEngine
     }
 
-    func toggle(voiceID: String, language: String) {
-        if playingID == voiceID || loadingID == voiceID {
+    /// 试听：text 为 nil 时用示例句；key 区分同一声音的不同按钮（例如角色试听），默认用声音 id。
+    func toggle(voiceID: String, language: String, text: String? = nil, key: String? = nil) {
+        let id = key ?? voiceID
+        if playingID == id || loadingID == id {
             stop()
             return
         }
         stop()
-        loadingID = voiceID
+        if let reason = blockedReason?() {
+            errorText = reason
+            return
+        }
+        loadingID = id
         errorText = nil
         let engine = makeEngine()
-        let request = TtsRequest(text: VoiceCatalog.sampleText(language: language), voiceId: voiceID,
+        let request = TtsRequest(text: text ?? VoiceCatalog.sampleText(language: language), voiceId: voiceID,
                                  language: language, seed: 1)
         task = Task {
             do {
                 let audio = try await engine.synthesize(req: request)
                 try Task.checkCancellation()
-                play(audio, voiceID: voiceID)
+                play(audio, voiceID: id)
             } catch is CancellationError {
             } catch {
                 loadingID = nil
@@ -71,7 +79,9 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
         Task { @MainActor in
+            guard let current = self.player, ObjectIdentifier(current) == id else { return }
             self.player = nil
             self.playingID = nil
         }

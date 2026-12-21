@@ -29,6 +29,8 @@ pub struct RendererConfig {
     /// 首选模型档位（App 按推理设置算出的模型 id，如 "qwen3-tts-1.7b-customvoice-8bit"），进缓存键。
     /// 换档位时先 `Project::mark_stale_unless_profile`，再用新档位启动渲染器。
     pub model_profile: String,
+    /// 卡住检测的参数（设计 §11-1），默认 6 倍中位数、下限 2 分钟、首句前 10 分钟。
+    pub stall: crate::StallPolicy,
 }
 
 impl Default for RendererConfig {
@@ -38,6 +40,7 @@ impl Default for RendererConfig {
             voice_id_default: String::new(),
             lookahead: 8,
             model_profile: String::new(),
+            stall: crate::StallPolicy::default(),
         }
     }
 }
@@ -73,6 +76,7 @@ pub(crate) enum Command {
     Pause,
     Resume,
     Regenerate(i64, Reply<()>),
+    Preview(Vec<i64>),
     Gc(Reply<GcStats>),
     Shutdown(Option<futures::channel::oneshot::Sender<()>>),
 }
@@ -197,6 +201,12 @@ impl Renderer {
     /// 从暂停或“引擎不可用”中恢复。
     pub fn resume(&self) {
         self.send(Command::Resume);
+    }
+
+    /// 试听计划：这些句子在“换一版”之后、播放提示之前优先合成（不排章、不改 nonce），
+    /// 已就绪的直接跳过；结果进正常缓存。
+    pub fn enqueue_preview(&self, segment_ids: Vec<i64>) {
+        self.send(Command::Preview(segment_ids));
     }
 
     /// 换一版：nonce + 1，最高优先级重做。

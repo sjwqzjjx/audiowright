@@ -176,14 +176,19 @@ fn for_each_cloud_unready(
     mut f: impl FnMut(&str),
 ) -> Result<(), aw_project::ProjectError> {
     use crate::key::{VoiceSources, engine_for_voice, resolve_segment_voice};
+    let single = project.narration_mode()? == aw_project::NarrationMode::Single;
     project.for_each_unready_voice_row(&mut |row| {
         if row.text_spoken.trim().is_empty() {
             return;
         }
         let voice = resolve_segment_voice(&VoiceSources {
             segment_override: row.voice_override.as_deref(),
-            character: row.character_voice.as_deref(),
-            is_narrator: row.is_narrator,
+            character: if single {
+                None
+            } else {
+                row.character_voice.as_deref()
+            },
+            is_narrator: single || row.is_narrator,
             book,
             fallback,
         });

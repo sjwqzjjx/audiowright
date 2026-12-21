@@ -140,9 +140,11 @@ private struct RenderActions: View {
                     .buttonStyle(GhostButtonStyle(height: 32)).help("推理服务或模型就绪后重新连接本机引擎")
             } else {
                 Button(paused ? "继续渲染" : "暂停渲染") { paused ? renderer?.resume() : renderer?.pause() }
-                    .buttonStyle(GhostButtonStyle(height: 32)).disabled(renderer == nil)
+                    .buttonStyle(GhostButtonStyle(height: 32))
+                    .disabled(renderer == nil || (paused && renderer?.resumeBlockedReason != nil))
+                    .help(paused ? renderer?.resumeBlockedReason ?? "接着合成" : "暂停合成；已合成的句子保留")
             }
-            Button("生成有声书") { Task { await renderer?.enqueueBook() } }
+            Button("生成有声书") { Task { await model.generateBook() } }
                 .buttonStyle(PrimaryButtonStyle(height: 32)).disabled(renderer == nil)
                 .help("把全书排进队列合成（⌘G）")
             Button("导出…") { model.showExport() }.buttonStyle(GhostButtonStyle(height: 32))

@@ -53,6 +53,10 @@ pub enum CoreEvent {
     /// 句子留在待合成；`segments` 是本书待合成的云端句数，`message` 是可以直接显示的中文。
     /// 换成本机声音后 `resume()`；改“只用本机”或火山配置要用新配置重启渲染器。
     CloudVoiceBlocked { segments: u32, message: String },
+    /// 渲染器：有在飞请求，但超过阈值（max(6 × 最近耗时中位数, 2 分钟)，首句前 10 分钟）
+    /// 没有新完成的句子。同一次卡住只发一次；`since_ms` 是距上次进展的毫秒数。
+    /// 界面提示并提供“导出诊断包”；之后收到 SegmentReady / SegmentRenderFailed 即恢复。
+    RenderStalled { since_ms: u64 },
     /// 渲染器：没有可做的事了。
     Idle,
 }

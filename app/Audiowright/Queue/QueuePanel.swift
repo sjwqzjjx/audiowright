@@ -64,10 +64,13 @@ struct QueuePanel: View {
                 Button(renderer.retryTitle) { Task { await renderer.retryConnection() } }
                     .buttonStyle(PrimaryButtonStyle()).help("推理服务或模型就绪后重新连接本机引擎")
             } else {
-                Button(renderer?.state == .paused ? "继续" : "暂停") {
-                    renderer?.state == .paused ? renderer?.resume() : renderer?.pause()
+                let paused = renderer?.state == .paused
+                Button(paused ? "继续" : "暂停") {
+                    paused ? renderer?.resume() : renderer?.pause()
                 }
-                .buttonStyle(PrimaryButtonStyle()).disabled(renderer == nil)
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(renderer == nil || (paused && renderer?.resumeBlockedReason != nil))
+                .help(paused ? renderer?.resumeBlockedReason ?? "接着合成" : "暂停合成")
             }
             Button("全部取消") { renderer?.cancelAll() }
                 .buttonStyle(GhostButtonStyle()).disabled(renderer == nil || renderer?.queue.isEmpty == true)
