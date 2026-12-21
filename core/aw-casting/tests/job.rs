@@ -422,3 +422,30 @@ fn corrupt_scope_is_not_widened_to_book() {
     );
     assert!(llm.requests().is_empty(), "不能静默扩大成整本书去跑");
 }
+
+/// 终审 M-1：整书范围只取朗读章（与导入时的台词统计同口径），“默认不朗读”的章不发给 LLM。
+#[test]
+fn book_scope_skips_chapters_not_narrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 2, 6); // 每章 2 批
+    {
+        let p = Project::open(&path).unwrap();
+        let second = p.chapters().unwrap()[1].id;
+        p.set_chapter_narrate(second, false).unwrap();
+    }
+    let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["林舟", "苏晴"])));
+    let (listener, rx) = events();
+    let _runner = CastingRunner::start(
+        &path,
+        CastingScope::Book,
+        llm.clone(),
+        "fake",
+        listener,
+        SMALL,
+    )
+    .unwrap();
+    let evs = wait_terminal(&rx);
+    assert!(matches!(evs.last(), Some(CastingEvent::ReadyForReview { .. })), "{evs:?}");
+    // 只跑第一章的 2 批（每批两步）
+    assert_eq!(llm.requests().len(), 4);
+}

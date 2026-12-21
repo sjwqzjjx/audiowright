@@ -362,3 +362,23 @@ async fn server_error_honors_retry_after() {
         "5xx 的 Retry-After 生效"
     );
 }
+
+/// 终审 M-2：其他 4xx 的正文片段先去掉 key 再截短，和火山同样处理。
+#[tokio::test]
+async fn client_error_snippet_hides_key() {
+    let body = format!(r#"{{"error":{{"message":"header Authorization: Bearer {KEY} is malformed"}}}}"#);
+    let server = FakeServer::start(vec![Reply::json(400, &body)]).await;
+    let err = engine(&server).complete_json(request()).await.unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("400"), "{text}");
+    assert!(!text.contains(KEY), "{text}");
+    assert!(!text.contains("sk-test"), "截短也不能漏出 key 的前缀：{text}");
+}
+
+#[tokio::test]
+async fn not_found_snippet_hides_key() {
+    let body = format!(r#"{{"error":"model not found for key {KEY}"}}"#);
+    let server = FakeServer::start(vec![Reply::json(404, &body)]).await;
+    let err = engine(&server).complete_json(request()).await.unwrap_err();
+    assert!(!err.to_string().contains(KEY), "{err}");
+}
