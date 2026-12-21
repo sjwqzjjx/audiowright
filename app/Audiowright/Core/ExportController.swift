@@ -39,8 +39,8 @@ extension LoudnessPreset {
     var note: String {
         switch self {
         case .standard: "整章 -18 LUFS，峰值不超过 -3 dBFS。适合自己听或大多数有声书平台。"
-        case .acx: "ACX 要求：RMS -23～-18 dB（目标 -20），峰值不超过 -3 dBFS，底噪不超过 -60 dB。底噪只检测、不降噪，超标时在结果里提示。"
-        case .podcast: "播客常用：-16 LUFS，真峰值不超过 -1 dBTP。"
+        case .acx: "ACX 要求：RMS -23～-18 dB（目标 -20），峰值不超过 -3 dBFS，底噪不超过 -60 dB。底噪只检测、不降噪，超标时在结果里提示。只影响导出，试听仍按标准响度播放。"
+        case .podcast: "播客常用：-16 LUFS，真峰值不超过 -1 dBTP。只影响导出，试听仍按标准响度播放。"
         }
     }
 }
@@ -115,8 +115,14 @@ final class ExportController {
     var bitrate: UInt32 = 64
     var srt = false
     var directory: URL
-    /// 按书保存的导出设置（响度预设、元数据、封面来源）；开始导出时保存。
-    var settings: ExportSettings
+    /// 按书保存的导出设置（响度预设、元数据、封面来源）；开始导出和关闭面板时保存。
+    var settings: ExportSettings {
+        didSet { if oldValue.cover != settings.cover { refreshCovers() } }
+    }
+    /// 可选的封面来源（导入时没有封面就不给“导入时的封面”，没选过图片就不给“自选图片”）。缓存，避免每次渲染都查库。
+    private(set) var coverChoices: [ExportCoverChoice] = [.noCover]
+    /// 当前封面来源的图片路径（预览用）；不嵌入或没有图片时为 nil。
+    private(set) var coverPreviewPath: String?
     private(set) var phase: Phase = .form
     /// 导出中最近一次进度（完成后仍保留，界面和测试用）。
     private(set) var lastProgress: Progress?
@@ -130,25 +136,38 @@ final class ExportController {
         self.store = store
         self.directory = directory
         selectedVolumes = Set(store.volumes.map(\.id))
-        settings = (try? store.project.exportSettings()) ?? ExportSettings(
-            loudness: .standard,
-            metadata: ExportMetadata(title: store.summary.title, author: store.summary.author ?? "",
-                                     narrator: "", year: "", genre: "", description: ""),
-            cover: .noCover)
+        do {
+            settings = try store.project.exportSettings()
+        } catch {
+            settings = ExportSettings(
+                loudness: .standard,
+                metadata: ExportMetadata(title: store.summary.title, author: store.summary.author ?? "",
+                                         narrator: "", year: "", genre: "", description: ""),
+                cover: .noCover)
+            notice = "保存过的导出设置没读出来（\(CoreErrorText.message(error))），先用默认值"
+        }
         split = !store.volumes.isEmpty && store.structure == .volumes ? .perVolume : .wholeBook
+        refreshCovers()
     }
 
     // MARK: - 选项派生
 
     var hasVolumes: Bool { !store.volumes.isEmpty }
 
-    /// 当前封面来源的图片路径（预览用）；不嵌入或没有图片时为 nil。
-    var coverPreviewPath: String? { (try? store.project.exportCoverPath(choice: settings.cover)) ?? nil }
+    /// 重新查一次封面文件（初始化、选图、换封面来源时）。查不到当作没有这个来源。
+    private func refreshCovers() {
+        let path = { (choice: ExportCoverChoice) in (try? self.store.project.exportCoverPath(choice: choice)) ?? nil }
+        coverChoices = [ExportCoverChoice.imported, .custom, .noCover].filter { $0 == .noCover || path($0) != nil }
+        coverPreviewPath = path(settings.cover)
+    }
 
-    /// 可选的封面来源（导入时没有封面就不给“导入时的封面”，没选过图片就不给“自选图片”）。
-    var coverChoices: [ExportCoverChoice] {
-        [ExportCoverChoice.imported, .custom, .noCover].filter { choice in
-            choice == .noCover || ((try? store.project.exportCoverPath(choice: choice)) ?? nil) != nil
+    /// 关闭面板时保存还没导出的改动。不合法的改动（如书名清空）不保存，保留上次的设置；导出中不保存。
+    func saveDraft() {
+        guard !isRunning else { return }
+        do {
+            settings = try store.project.saveExportSettings(settings: settings)
+        } catch {
+            notice = "导出设置没有保存：\(CoreErrorText.message(error))"
         }
     }
 
@@ -156,6 +175,7 @@ final class ExportController {
     func chooseCover(url: URL) {
         do {
             settings.cover = try store.project.setExportCoverImage(path: url.path).cover
+            refreshCovers()
             notice = nil
         } catch {
             notice = "没法使用这张图片：\(CoreErrorText.message(error))"

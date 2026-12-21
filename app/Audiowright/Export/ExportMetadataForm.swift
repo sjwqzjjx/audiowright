@@ -37,7 +37,8 @@ struct MetadataFields: View {
                 }
                 HStack(spacing: 10) {
                     field("朗读者", text: $exporter.settings.metadata.narrator)
-                    field("年份", text: $exporter.settings.metadata.year).frame(width: 90)
+                    field("年份", text: $exporter.settings.metadata.year, help: "年份：如 2026、2026-05 或 2026-05-01")
+                        .frame(width: 90)
                     field("类型", text: $exporter.settings.metadata.genre).frame(width: 130)
                 }
                 TextField("简介（可不填）", text: $exporter.settings.metadata.description, axis: .vertical)
@@ -47,11 +48,11 @@ struct MetadataFields: View {
         }
     }
 
-    private func field(_ placeholder: String, text: Binding<String>) -> some View {
+    private func field(_ placeholder: String, text: Binding<String>, help: String? = nil) -> some View {
         TextField(placeholder, text: text)
             .textFieldStyle(.plain).font(.system(size: 12.5))
             .fieldBox()
-            .help(placeholder)
+            .help(help ?? placeholder)
     }
 }
 

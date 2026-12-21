@@ -5,7 +5,7 @@ import AWCore
 import SwiftUI
 
 /// E. 导出面板：左侧封面与书名，右侧选项表单；导出中 / 完成 / 失败时盖一层状态页。
-/// 关闭面板（× 或 Esc）会取消正在进行的导出。
+/// 关闭面板（× 或 Esc）会取消正在进行的导出；没导出就关掉时，合法的设置改动照样保存。
 struct ExportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -24,6 +24,7 @@ struct ExportSheet: View {
             }
             .padding(22)
             .overlay { status }
+            .onDisappear { exporter.saveDraft() }
         } footer: {
             footer
         }

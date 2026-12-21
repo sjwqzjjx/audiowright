@@ -133,4 +133,39 @@ final class ExportSettingsTests: XCTestCase {
         XCTAssertEqual(again.settings.metadata.narrator, "朗读者乙")
         XCTAssertEqual(again.settings.cover, .custom)
     }
+
+    /// 审查 M9：没点导出就关面板，合法的改动也要保存；不合法的（如书名清空）不保存，也不覆盖上次的设置。
+    func testDraftIsSavedWhenSheetCloses() async throws {
+        let store = try await open()
+        let e = ExportController(store: store, directory: outDir)
+        e.settings.loudness = .acx
+        e.settings.metadata.narrator = "朗读者丙"
+        e.saveDraft()
+        let again = ExportController(store: store, directory: outDir)
+        XCTAssertEqual(again.settings.loudness, .acx)
+        XCTAssertEqual(again.settings.metadata.narrator, "朗读者丙")
+
+        again.settings.metadata.title = ""
+        again.settings.loudness = .podcast
+        again.saveDraft()
+        XCTAssertEqual(ExportController(store: store, directory: outDir).settings.loudness, .acx)
+    }
+
+    /// 审查 M9：封面来源和预览路径缓存下来，选图后立刻更新。
+    func testCoverChoicesRefreshAfterChoosingImage() async throws {
+        let store = try await open()
+        let e = ExportController(store: store, directory: outDir)
+        XCTAssertEqual(e.coverChoices, [.noCover])
+        e.chooseCover(url: try writePNG())
+        XCTAssertEqual(e.coverChoices, [.custom, .noCover])
+        XCTAssertNotNil(e.coverPreviewPath)
+        e.settings.cover = .noCover
+        XCTAssertNil(e.coverPreviewPath)
+    }
+
+    /// 审查 M8：非标准预设说明里讲清楚试听按标准响度播放。
+    func testPresetNotesMentionPreviewLoudness() {
+        XCTAssertTrue(LoudnessPreset.acx.note.contains("试听"))
+        XCTAssertTrue(LoudnessPreset.podcast.note.contains("试听"))
+    }
 }
