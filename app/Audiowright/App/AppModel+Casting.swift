@@ -41,6 +41,9 @@ extension AppModel {
 
     static let castingDiscardedHint = "已放弃选角：先用书的声音照常合成，之后可以在“选角”页重新选角"
     static let castingFailedHint = "选角没能开始：先用书的声音照常合成，修好设置后可以在“选角”页重新选角"
+    /// 没配 OpenAI 兼容接口时开始选角（选角只走云端接口）。
+    static let castingNeedsEndpointHint = "多人演播的自动选角需要先在设置里配置 OpenAI 兼容接口"
+    static let castingNeedsEndpointBanner = castingNeedsEndpointHint + "；现在先用书的声音照常合成，配好后可以在“选角”页开始选角"
 
     /// 多人导入后不等选角了（放弃、或没启动起来）：和单人导入一样照常合成，并说一声。
     func abandonAwaitingCasting(_ hint: String) {
@@ -49,32 +52,28 @@ extension AppModel {
         banner = hint
     }
 
-    /// 发送确认里点“取消”：多人导入时不再等选角。“改用本机模型”：换成本机后直接开始。
-    func declineCastingConsent(useLocal: Bool) async {
+    /// 发送确认里点“取消”：不发送，多人导入时不再等选角。
+    func declineCastingConsent() {
         castingConsentHost = nil
-        if useLocal {
-            settings.castingEngine = CastingEngineChoice.local.rawValue
-            if awaitingCastingApply { await beginCasting() }
-        } else {
-            stopAwaitingCasting()
-        }
+        stopAwaitingCasting()
     }
 
     /// 点“开始选角”：OpenAI 兼容接口首次发往某来源（协议、主机、端口任一变了）时先弹确认。
+    /// 接口没配好时没有来源，不问确认，直接走造引擎失败的路径给提示。
     func beginCasting() async {
         guard let store = project, let casting, !casting.isRunning else { return }
-        let resolution = settings.castingResolution
-        if let origin = resolution.origin, store.castingConsentHost != origin {
-            castingConsentHost = resolution.host ?? origin
+        let endpoint = settings.castingEndpoint
+        if let origin = endpoint.origin, store.castingConsentHost != origin {
+            castingConsentHost = endpoint.host ?? origin
             return
         }
-        await runCasting(resolution)
+        await runCasting(endpoint)
     }
 
     /// 确认发送：记下完整来源（scheme://host:port）再开始。
     func confirmCastingConsent() async {
         guard castingConsentHost != nil, let store = project,
-              let origin = settings.castingResolution.origin else { return }
+              let origin = settings.castingEndpoint.origin else { return }
         castingConsentHost = nil
         await store.writeConsentHost(origin)
         await beginCasting()
@@ -82,32 +81,38 @@ extension AppModel {
 
     func resumeCasting() async {
         guard let store = project, let casting else { return }
-        let resolution = settings.castingResolution
-        if let origin = resolution.origin, store.castingConsentHost != origin {
-            castingConsentHost = resolution.host ?? origin
+        let endpoint = settings.castingEndpoint
+        if let origin = endpoint.origin, store.castingConsentHost != origin {
+            castingConsentHost = endpoint.host ?? origin
             return
         }
         do {
-            let engine = try makeCastingEngine(resolution)
-            await casting.resume(engine: engine, label: resolution.label, secondsPerBatch: resolution.secondsPerBatch)
+            let engine = try makeCastingEngine(endpoint)
+            await casting.resume(engine: engine, label: endpoint.label, secondsPerBatch: CastingEndpoint.secondsPerBatch)
         } catch {
-            casting.error = CoreErrorText.message(error)
+            casting.error = Self.castingStartMessage(error)
         }
     }
 
-    private func runCasting(_ resolution: CastingEngineResolution) async {
+    private func runCasting(_ endpoint: CastingEndpoint) async {
         guard let casting else { return }
         if case .paused = casting.phase {
             await resumeCasting()
             return
         }
         do {
-            let engine = try makeCastingEngine(resolution)
-            await casting.start(engine: engine, label: resolution.label, secondsPerBatch: resolution.secondsPerBatch)
+            let engine = try makeCastingEngine(endpoint)
+            await casting.start(engine: engine, label: endpoint.label, secondsPerBatch: CastingEndpoint.secondsPerBatch)
         } catch {
-            casting.error = CoreErrorText.message(error)
-            abandonAwaitingCasting(Self.castingFailedHint)
+            casting.error = Self.castingStartMessage(error)
+            let notConfigured = (error as? CastingEngineFactory.Failure) == .notConfigured
+            abandonAwaitingCasting(notConfigured ? Self.castingNeedsEndpointBanner : Self.castingFailedHint)
         }
+    }
+
+    /// 引擎建不起来时给用户看的话：接口没配好用固定提示，其余照错误原文。
+    private static func castingStartMessage(_ error: Error) -> String {
+        (error as? CastingEngineFactory.Failure) == .notConfigured ? castingNeedsEndpointHint : CoreErrorText.message(error)
     }
 
     /// 应用审核结果：书切到多人模式，渲染器重启（只在启动时读模式和角色声音）。

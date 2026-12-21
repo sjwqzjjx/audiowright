@@ -16,7 +16,6 @@ extension SmokeFixture {
     static func openCasting(_ page: SmokePage, _ model: AppModel) async {
         if page == .castingRunning { castingHoldAfter = 2 }
         if page == .consent {
-            model.settings.castingEngine = CastingEngineChoice.openAI.rawValue
             model.settings.openAIBaseURL = "https://llm.example.com/v1"
             model.settings.openAIModel = "example-model"
         }

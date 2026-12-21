@@ -114,7 +114,6 @@ final class CastingFlowTests: XCTestCase {
 
     func testOpenAICastingAsksConsentPerHost() async throws {
         let (m, store) = try await open { s in
-            s.castingEngine = CastingEngineChoice.openAI.rawValue
             s.openAIBaseURL = "https://llm.example.com/v1"
             s.openAIModel = "m"
         }

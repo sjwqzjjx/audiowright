@@ -69,16 +69,16 @@ final class AppModel {
     @ObservationIgnored let makeEngine: @Sendable () -> any TtsEngine
     /// 凭据（钥匙串；冒烟和测试用内存版）。
     @ObservationIgnored let credentials: any CredentialStore
-    /// 按选角设置造 LLM 引擎；测试和冒烟注入假引擎。
-    @ObservationIgnored let makeCastingEngine: @MainActor (CastingEngineResolution) throws -> any LlmEngine
+    /// 按设置里的 OpenAI 兼容接口造选角引擎；测试和冒烟注入假引擎。
+    @ObservationIgnored let makeCastingEngine: @MainActor (CastingEndpoint) throws -> any LlmEngine
 
     init(settings: AppSettings, recents: RecentProjectsStore, client: InferenceClient?, configBox: ServiceConfigBox,
          credentials: any CredentialStore = MemoryCredentialStore(),
-         makeCastingEngine: (@MainActor (CastingEngineResolution) throws -> any LlmEngine)? = nil,
+         makeCastingEngine: (@MainActor (CastingEndpoint) throws -> any LlmEngine)? = nil,
          makeEngine: @escaping @Sendable () -> any TtsEngine) {
         self.credentials = credentials
-        self.makeCastingEngine = makeCastingEngine ?? { r in
-            try CastingEngineFactory.make(r, client: client, secrets: credentials)
+        self.makeCastingEngine = makeCastingEngine ?? { endpoint in
+            try CastingEngineFactory.make(endpoint, secrets: credentials)
         }
         self.settings = settings
         self.configBox = configBox
@@ -89,7 +89,7 @@ final class AppModel {
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
         nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
         voicePreview.blockedReason = { [weak self] in
-            self?.renderer?.isHeldForCasting == true ? "选角进行中，暂时不能试听（本机模型和语音模型不同时占内存）" : nil
+            self?.renderer?.isHeldForCasting == true ? "选角进行中，合成已暂停，暂时不能试听" : nil
         }
     }
 

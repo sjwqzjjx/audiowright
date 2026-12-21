@@ -18,7 +18,6 @@ final class AppSettings {
     static let autoScrollKey = "aw.autoScroll"
     static let launchShelfKey = "aw.launchToShelf"
     static let exportKey = "aw.exportDirectory"
-    static let castingEngineKey = "aw.casting.engine"
     static let openAIBaseURLKey = "aw.casting.openai.baseURL"
     static let openAIModelKey = "aw.casting.openai.model"
     static let volcEndpointKey = "aw.volc.endpoint"
@@ -43,9 +42,7 @@ final class AppSettings {
     var launchToShelf: Bool { didSet { save(launchToShelf, Self.launchShelfKey) } }
     /// 导出面板上次选的输出目录。
     var exportDirectory: URL { didSet { save(exportDirectory.path, Self.exportKey) } }
-    /// 选角引擎（CastingEngineChoice 原始值）；nil 表示按档位推荐。
-    var castingEngine: String? { didSet { save(castingEngine, Self.castingEngineKey) } }
-    /// OpenAI 兼容接口地址（不含 /chat/completions）与模型 id；API Key 在钥匙串。
+    /// 选角用的 OpenAI 兼容接口地址（不含 /chat/completions）与模型 id；API Key 在钥匙串。
     var openAIBaseURL: String { didSet { save(openAIBaseURL, Self.openAIBaseURLKey) } }
     var openAIModel: String { didSet { save(openAIModel, Self.openAIModelKey) } }
     /// 火山引擎接口地址与集群；appid、access token 在钥匙串。
@@ -76,7 +73,6 @@ final class AppSettings {
         launchToShelf = defaults.object(forKey: Self.launchShelfKey) as? Bool ?? false
         exportDirectory = defaults.string(forKey: Self.exportKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? Self.defaultExportDirectory
-        castingEngine = defaults.string(forKey: Self.castingEngineKey)
         openAIBaseURL = defaults.string(forKey: Self.openAIBaseURLKey) ?? ""
         openAIModel = defaults.string(forKey: Self.openAIModelKey) ?? ""
         volcEndpoint = defaults.string(forKey: Self.volcEndpointKey) ?? ""

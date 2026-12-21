@@ -8,24 +8,9 @@ import AWWorkerProtocol
 // MARK: - 派发
 
 extension Scheduler {
-    /// 先派先到的那一类（见 Scheduler+Llm.swift 的轮次规则），再派另一类。
-    func dispatch() {
-        if llmHasTurn {
-            dispatchLlm()
-            dispatchTts()
-        } else {
-            dispatchTts()
-            dispatchLlm()
-        }
-    }
-
-    /// 从队首开始派给空闲的工作进程；最后按需启动新进程。轮到 LLM 且预算放不下时不派新句子。
+    /// 从队首开始派给空闲的工作进程；最后按需启动新进程。
     /// 启动失败让排队请求失败后，队首可能变成别的模型，所以再走一遍；每轮至少移走一个请求，不会无限循环。
-    private func dispatchTts() {
-        if llmNeedsRoom {
-            makeRoomForLlm()
-            return
-        }
+    func dispatch() {
         repeat {
             assignQueued()
         } while launchWorkersIfNeeded()
@@ -56,7 +41,6 @@ extension Scheduler {
         guard let current else { return false }
         let model = current.info
         let waiting = queue.prefix { pending[$0]?.model.id == model.id }.count
-        if waiting > 0, evictLlmForTts(model.id) { return false }
         while activeWorkerCount < effectiveLanes && loadingWorkerCount(for: model.id) < waiting
                 && fitsMemoryBudget(model.id) {
             switch launchWorker(model) {
@@ -69,10 +53,11 @@ extension Scheduler {
 
     /// 再启动一个 id 模型的进程后，所有尚未退出的进程（含 stopping）的估算峰值之和不超过内存上限。
     /// stopping 的进程不占通道，但占内存：切换模型时新进程要等旧进程退出（.exited 后会重新派发）。
-    /// LLM 进程也计入。没有任何进程（含 LLM）时总允许启动一个，避免显式指定超出预算的模型时永远挂起。
+    /// 没有任何进程时总允许启动一个，避免显式指定超出预算的模型时永远挂起。
     private func fitsMemoryBudget(_ id: ModelID) -> Bool {
-        guard !workers.isEmpty || llmWorker != nil else { return true }
-        return ttsAliveMB + llmAliveMB + MemoryBudget.estimatedPeakMB(id) <= memoryLimitMB
+        guard !workers.isEmpty else { return true }
+        let alive = workers.values.reduce(0) { $0 + MemoryBudget.estimatedPeakMB($1.model.id) }
+        return alive + MemoryBudget.estimatedPeakMB(id) <= memoryLimitMB
     }
 
     /// configure 的内存上限（取下限 4096 后）。
@@ -234,8 +219,6 @@ extension Scheduler {
                    peakMemoryMB: metadata.workerPeakMemoryMB)
         case .failed(let id, let error):
             finish(id, on: workerID, with: .failure(error), peakMemoryMB: nil)
-        case .completed(let id, _):
-            schedulerLog.fault("TTS 工作进程发来 LLM 结果，忽略 id=\(id, privacy: .public)")
         }
     }
 

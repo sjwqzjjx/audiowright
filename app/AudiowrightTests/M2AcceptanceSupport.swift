@@ -6,6 +6,7 @@
 import AVFoundation
 import AWCore
 import AWInferenceProtocol
+import Darwin
 import XCTest
 @testable import Audiowright
 
@@ -47,8 +48,6 @@ struct M2BookRun {
     let castingResumes: Int
     let retried: Int
     let applied: ApplyCastingResult?
-    /// 选角跑不通、放弃后照常合成时的原因（只在 abandonOnCastingFailure 时出现）。
-    let castingFailure: String?
 }
 
 /// 导出的一份 M4B 的实测。
@@ -91,7 +90,7 @@ enum M2Flow {
 
     // MARK: - 选角
 
-    /// 等选角进入待审核；中途暂停（网络、LLM 不合格）像用户点“续跑”一样续跑，最多 3 次。
+    /// 等选角进入待审核；中途暂停（网络、接口返回不合格）像用户点“续跑”一样续跑，最多 3 次。
     static func waitCastingReview(_ model: AppModel, label: String) async throws -> Int {
         let casting = try XCTUnwrap(model.casting)
         let deadline = Date().addingTimeInterval(castingTimeout)
@@ -161,7 +160,7 @@ enum M2Flow {
 
     /// 导入 → 多人演播 → 自动选角 → 审核全部接受 → 自动分配声音 → 全部渲染。导出另做。
     static func castAndRender(model: AppModel, recorder: RecordingTtsEngine, sample: URL, out: URL,
-                              label: String, abandonOnCastingFailure: Bool = false) async throws -> M2BookRun {
+                              label: String) async throws -> M2BookRun {
         // 1. 导入向导：最后一步选“多人演播”
         let importer = ImportStore(projectsDirectory: out.appendingPathComponent("projects", isDirectory: true))
         await importer.open(sample)
@@ -179,39 +178,21 @@ enum M2Flow {
             print("M2-INFO \(label) 首次发送确认弹出（主机名已隐去，长度 \(host.count)），确认发送")
             await model.confirmCastingConsent()
         }
-        var resumes = 0
-        var castingFailure: String?
-        do {
-            resumes = try await waitCastingReview(model, label: label)
-        } catch let failure as M2AcceptanceFailure where abandonOnCastingFailure {
-            // 选角跑不通：像用户点“放弃选角”一样放弃，照常合成，继续量内存（选角失败另记为不通过）
-            castingFailure = failure.message
-            resumes = 3
-        }
+        let resumes = try await waitCastingReview(model, label: label)
         let castingSeconds = Date().timeIntervalSince(castStart)
         let casting = try XCTUnwrap(model.casting)
-        let renderStart: Date
-        var applied: ApplyCastingResult?
-        if let castingFailure {
-            print("M2-INFO \(label) 选角失败，放弃选角后照常合成：\(castingFailure)")
-            await casting.cancel()
-            model.stopAwaitingCasting()
-            renderStart = Date()
-            await model.generateBook()
-        } else {
-            let review = try XCTUnwrap(casting.review)
-            print("M2-INFO \(label) 待审核：新角色 \(review.characters.count) 个，合并建议 \(review.mergeSuggestions.count) 条，选角 \(String(format: "%.1f", castingSeconds)) s")
-            // 3. 审核全部接受 → 应用（自动分配声音）→ 整书合成
-            casting.acceptAll()
-            renderStart = Date()
-            await model.applyCasting()
-            applied = casting.lastApplied
-            if let error = casting.error { throw M2AcceptanceFailure("\(label) 应用选角失败：\(error)") }
-        }
+        let review = try XCTUnwrap(casting.review)
+        print("M2-INFO \(label) 待审核：新角色 \(review.characters.count) 个，合并建议 \(review.mergeSuggestions.count) 条，选角 \(String(format: "%.1f", castingSeconds)) s")
+        // 3. 审核全部接受 → 应用（自动分配声音）→ 整书合成
+        casting.acceptAll()
+        let renderStart = Date()
+        await model.applyCasting()
+        let applied = casting.lastApplied
+        if let error = casting.error { throw M2AcceptanceFailure("\(label) 应用选角失败：\(error)") }
         if model.costConfirm != nil { throw M2AcceptanceFailure("\(label) 只有本机声音却弹了费用确认") }
         let store = try XCTUnwrap(model.project)
         let renderer = try XCTUnwrap(model.renderer)
-        if castingFailure == nil { XCTAssertEqual(store.narrationMode, .multi, "\(label) 应用后是多人模式") }
+        XCTAssertEqual(store.narrationMode, .multi, "\(label) 应用后是多人模式")
 
         // 4. 等全部渲染完；失败句像用户点“重试”一样重做一轮
         var failed = try await waitRendered(store, renderer, label: label)
@@ -236,7 +217,7 @@ enum M2Flow {
                          dialogue: segments.filter { $0.kind == .dialogue }, calls: recorder.calls,
                          narrated: narrated, timelines: timelines.map { Double($0.durationMs) / 1000 }, book: book,
                          castingSeconds: castingSeconds, renderSeconds: renderSeconds, castingResumes: resumes,
-                         retried: retried, applied: applied, castingFailure: castingFailure)
+                         retried: retried, applied: applied)
     }
 
     // MARK: - 断言与报告
@@ -329,5 +310,67 @@ enum M2Flow {
                      run.label, variant, duration, total, duration - total, groups.count, asbd.mSampleRate,
                      asbd.mChannelsPerFrame, exporter.bitrate, seconds, check.sizeMB, file.path))
         return check
+    }
+}
+
+// MARK: - 内存采样
+
+extension LiveService {
+    /// 进程当前的物理内存占用（MB，phys_footprint）；进程已不在返回 nil。
+    static func footprintMB(_ pid: pid_t) -> Int? {
+        var info = rusage_info_v4()
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        guard result == 0 else { return nil }
+        return Int(info.ri_phys_footprint / (1024 * 1024))
+    }
+}
+
+/// 后台每 50 ms 采样一次推理服务与 TTS 工作进程的内存，记合计峰值（选角走云端，没有本机 LLM 进程）。
+final class ProcessSampler: @unchecked Sendable {
+    struct Report {
+        var samples = 0
+        var sawTts = false
+        var maxTtsWorkers = 0
+        var peakTotalMB = 0
+        var peakServiceMB = 0
+        var peakTtsMB = 0
+    }
+
+    private let lock = NSLock()
+    private var report = Report()
+    private var task: Task<Void, Never>?
+
+    func start() {
+        task = Task.detached { [self] in
+            while !Task.isCancelled {
+                sampleOnce()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    func stop() -> Report {
+        task?.cancel()
+        sampleOnce()
+        return lock.withLock { report }
+    }
+
+    private func sampleOnce() {
+        func total(_ path: String) -> (count: Int, mb: Int) {
+            let mbs = LiveService.pids(executable: path).compactMap(LiveService.footprintMB)
+            return (mbs.count, mbs.reduce(0, +))
+        }
+        let service = total(LiveService.servicePath)
+        let tts = total(LiveService.workerPath)
+        lock.withLock {
+            report.samples += 1
+            report.sawTts = report.sawTts || tts.count > 0
+            report.maxTtsWorkers = max(report.maxTtsWorkers, tts.count)
+            report.peakTotalMB = max(report.peakTotalMB, service.mb + tts.mb)
+            report.peakServiceMB = max(report.peakServiceMB, service.mb)
+            report.peakTtsMB = max(report.peakTtsMB, tts.mb)
+        }
     }
 }
