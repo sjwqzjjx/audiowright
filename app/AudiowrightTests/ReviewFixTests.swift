@@ -4,6 +4,7 @@
 // 启动时的事件竞态（I-3）、试听遇到暂停（I-5）、发送确认按完整来源（M-6）。
 
 import AWCore
+import AWInferenceProtocol
 import XCTest
 @testable import Audiowright
 
@@ -226,6 +227,21 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(probe.inFlightAtFirstCall, 0, "LLM 开始前 TTS 在飞请求要清零")
     }
 
+    /// M-4：选角已显示“运行中”、任务还没建好（在等渲染器清空）时点暂停，不能丢。
+    func testPauseWhileCastingIsStartingIsKept() async throws {
+        let tts = CountingEngine(delay: .milliseconds(800))
+        llm = ScriptedCastingLlm(delay: .milliseconds(200))
+        let (m, _) = try await open(engine: tts)
+        try await waitUntil("有句子在合成") { tts.inFlight > 0 }
+        let casting = try XCTUnwrap(m.casting)
+        let starting = Task { await m.beginCasting() }
+        try await waitUntil("显示运行中") { casting.phase == .running }
+        casting.pause()
+        await starting.value
+        try await waitUntil("补上暂停", timeout: 15) { casting.phase != .running }
+        if case .paused = casting.phase {} else { XCTFail("应当停在已暂停，实际是 \(casting.phase)") }
+    }
+
     // MARK: - I-3 启动时的事件竞态
 
     func testBlockedEventDuringLaunchKeepsPausedState() async throws {
@@ -260,6 +276,23 @@ final class ReviewFixTests: XCTestCase {
         renderer.pause()
         try await waitUntil("试听随之停下", timeout: 5) { !m.preview.isActive }
         XCTAssertNotNil(m.preview.error)
+    }
+
+    // MARK: - M-2 诊断包的推理服务数字
+
+    func testDiagnosticsIncludeInferenceNumbers() {
+        let status = ServiceStatus(configured: true, modelID: .qwen3CustomVoice0_6B, lanes: 2,
+                                   degradedReason: "/private/path 不该出现", queued: 3,
+                                   workers: [WorkerStatus(pid: 1, modelID: .qwen3CustomVoice0_6B, state: .busy, peakMemoryMB: 900)],
+                                   llmModelID: .qwen3_4B, llmQueued: 1,
+                                   llmWorker: LlmWorkerStatus(pid: 2, modelID: .qwen3_4B, state: .idle, peakMemoryMB: 2_600))
+        let text = Diagnostics.inference(status)
+        XCTAssertTrue(text.contains("lanes=2"))
+        XCTAssertTrue(text.contains("tts_queued=3"))
+        XCTAssertTrue(text.contains("tts_worker_1=model=qwen3-tts-0.6b-customvoice-8bit state=busy peak_mb=900"))
+        XCTAssertTrue(text.contains("llm_worker=model=qwen3-4b-instruct-2507-4bit state=idle peak_mb=2600"))
+        XCTAssertTrue(text.contains("tts_degraded=true"))
+        XCTAssertFalse(text.contains("/private"), "降级原因可能带路径，不写进诊断包")
     }
 
     // MARK: - M-6 发送确认按完整来源

@@ -38,6 +38,8 @@ final class CastingStore {
     /// 打开书时读到“进行中”但不是本窗口启动的（另一个窗口正在选角）：只显示文字，按钮不可用。
     private(set) var runningElsewhere = false
     @ObservationIgnored private var runner: CastingRunner?
+    /// 显示“运行中”但任务还没建好时点了暂停：任务建好后补发。
+    @ObservationIgnored private var pendingPause = false
     @ObservationIgnored private var startedAt: ContinuousClock.Instant?
     @ObservationIgnored private var batchesAtStart: UInt32 = 0
     @ObservationIgnored private var secondsPerBatch: Double = 10
@@ -113,6 +115,7 @@ final class CastingStore {
         review = nil
         phase = .running
         runningElsewhere = false
+        pendingPause = false
         onActiveChanged?(true)
         await beforeRun?()
         guard phase == .running else { return }
@@ -120,6 +123,8 @@ final class CastingStore {
             let made = try await Task.detached { try make(project, bridge) }.value
             if phase == .running {
                 runner = made
+                if pendingPause { made.pause() }
+                pendingPause = false
             } else {
                 Task.detached { await made.shutdown() }
             }
@@ -130,7 +135,13 @@ final class CastingStore {
         }
     }
 
-    func pause() { runner?.pause() }
+    func pause() {
+        if let runner {
+            runner.pause()
+        } else if phase == .running {
+            pendingPause = true
+        }
+    }
 
     /// 运行中：取消（清空草稿）；暂停 / 待审核：放弃任务。
     func cancel() async {
