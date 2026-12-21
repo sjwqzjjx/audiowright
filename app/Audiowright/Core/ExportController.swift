@@ -92,31 +92,56 @@ final class ExportController {
     static let sampleRates: [ExportSampleRate] = [.hz24000, .hz44100, .hz48000]
     static let channelChoices: [ExportChannels] = [.mono, .stereo]
     private static var bitrateCache: [String: [UInt32]] = [:]
+    /// 查编码器在某个采样率、声道数下支持的码率（kbps）；测试里可以换掉。
+    static var bitrateQuery: (Double, Int) -> [UInt32] = AacEncoder.availableBitratesKbps
+    /// 查不到编码器支持的码率时用的码率（所有格式都支持）。
+    static let fallbackBitrate: UInt32 = 64
 
-    /// ACX / 播客在 44.1 / 48 kHz 下的最低码率：更低时编码噪声让编码后的峰值超出预设要求
-    /// （ExportCodecPeakTests 实测，压低限幅上限也压不住）。24 kHz 不受这个限制。
-    static let minPresetBitrateAboveNative: UInt32 = 128
+    /// ACX / 播客的最低码率（与 Rust 导出接口的警告一致）：
+    /// 44.1 / 48 kHz 下 128 kbps——更低时编码噪声让编码后的峰值超出预设要求（ExportCodecPeakTests 实测，压低限幅上限也压不住）；
+    /// 24 kHz 立体声 64 kbps——48 kbps（每声道 24 kbps）编码后响度掉约 1.5 LU；24 kHz 单声道不限。
+    static func minPresetBitrate(sampleRate: ExportSampleRate, channels: ExportChannels) -> UInt32 {
+        if sampleRate != .hz24000 { return 128 }
+        return channels == .stereo ? 64 : 0
+    }
 
-    /// 某个采样率和声道下可选的码率：候选码率里编码器支持的（例如 24 kHz 单声道只有 48、64）；
+    /// 编码器在某个采样率和声道下可选的码率：候选码率里编码器支持的（例如 24 kHz 单声道只有 48、64）；
     /// 一个都不在候选里时直接用编码器给的全部码率。按格式缓存，只查一次 AudioToolbox。
-    /// 选了 ACX / 播客且采样率高于 24 kHz 时，再去掉低于 128 kbps 的码率。
+    /// 查询失败（结果为空）时返回 nil，且不缓存，下次再查。
+    static func encoderBitrates(sampleRate: ExportSampleRate, channels: ExportChannels) -> [UInt32]? {
+        let key = "\(sampleRate.hz)-\(channels.count)"
+        if let cached = bitrateCache[key] { return cached }
+        let available = bitrateQuery(Double(sampleRate.hz), Int(channels.count))
+        guard !available.isEmpty else { return nil }
+        let candidates = candidateBitrates.filter(available.contains)
+        let list = candidates.isEmpty ? available : candidates
+        bitrateCache[key] = list
+        return list
+    }
+
+    /// 清掉码率缓存（测试用）。
+    static func resetBitrateCache() { bitrateCache = [:] }
+
+    /// 界面上某个采样率和声道下可选的码率。查不到编码器支持的码率时只给 64 kbps。
+    /// 选了 ACX / 播客时，再去掉低于 ``minPresetBitrate(sampleRate:channels:)`` 的码率。
     static func bitrates(sampleRate: ExportSampleRate, channels: ExportChannels,
                          loudness: LoudnessPreset = .standard) -> [UInt32] {
-        let key = "\(sampleRate.hz)-\(channels.count)"
-        let list: [UInt32]
-        if let cached = bitrateCache[key] {
-            list = cached
-        } else {
-            let available = AacEncoder.availableBitratesKbps(sampleRate: Double(sampleRate.hz),
-                                                             channels: Int(channels.count))
-            let candidates = candidateBitrates.filter(available.contains)
-            list = candidates.isEmpty ? available : candidates
-            bitrateCache[key] = list
-        }
-        guard loudness != .standard, sampleRate != .hz24000 else { return list }
-        let strict = list.filter { $0 >= minPresetBitrateAboveNative }
+        let list = encoderBitrates(sampleRate: sampleRate, channels: channels) ?? [fallbackBitrate]
+        guard loudness != .standard else { return list }
+        let min = minPresetBitrate(sampleRate: sampleRate, channels: channels)
+        let strict = list.filter { $0 >= min }
         return strict.isEmpty ? list : strict
     }
+
+    /// 声道说明：立体声是左右相同的双单声道；播客按整个立体声文件测响度。单声道时为空。
+    static func channelNote(channels: ExportChannels, loudness: LoudnessPreset) -> String {
+        guard channels == .stereo else { return "" }
+        let loudnessNote = loudness == .podcast
+            ? "播客按整个立体声文件测到 -16 LUFS（平台的通行口径），每个声道比单声道低约 3 dB。"
+            : "每个声道与单声道一样响。"
+        return "立体声为左右相同的双单声道，文件更大；" + loudnessNote
+    }
+
     /// M4B 章节标记上限。
     static let chapterLimit = 255
 
@@ -229,14 +254,21 @@ final class ExportController {
     }
 
     /// 当前码率在所选采样率和声道下编码器不支持时，换成最接近的可用码率并提示（一样近时取低的）。
+    /// 查不到编码器支持的码率时改用 64 kbps 并提示。
     private func fitBitrate() {
+        let format = "\(settings.sampleRate.title)\(settings.channels.title)"
+        guard Self.encoderBitrates(sampleRate: settings.sampleRate, channels: settings.channels) != nil else {
+            settings.bitrateKbps = Self.fallbackBitrate
+            notice = "查不到编码器在\(format)下支持的码率，先用 \(Self.fallbackBitrate) kbps"
+            return
+        }
         let list = bitrates
         let old = settings.bitrateKbps
         guard !list.contains(old),
               let nearest = list.min(by: { abs(Int($0) - Int(old)) < abs(Int($1) - Int(old)) }) else { return }
         settings.bitrateKbps = nearest
         let why = Self.bitrates(sampleRate: settings.sampleRate, channels: settings.channels).contains(old)
-            ? "选\(settings.loudness.title)响度时，\(settings.sampleRate.title)下码率太低编码后峰值会超标"
+            ? "选\(settings.loudness.title)响度时，\(format)下码率太低，编码后峰值或响度达不到要求"
             : "在\(settings.sampleRate.title)\(settings.channels.title)下编码器不支持"
         notice = "\(old) kbps \(why)，已改用 \(nearest) kbps"
     }

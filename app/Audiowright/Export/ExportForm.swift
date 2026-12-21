@@ -67,12 +67,13 @@ struct ExportForm: View {
         }
     }
 
-    /// 采样率与声道的说明：24 kHz 是合成音频的原始采样率；立体声是左右相同的双单声道。
+    /// 采样率与声道的说明：24 kHz 是合成音频的原始采样率；立体声是左右相同的双单声道，播客按整个文件测响度。
     private var formatNote: String {
         let rate = exporter.settings.sampleRate == .hz24000
             ? "24 kHz 是合成音频的原始采样率，不重采样。"
             : "从 24 kHz 高质量重采样到 \(exporter.settings.sampleRate.title)，响度与峰值在输出采样率上核对。"
-        let channels = exporter.settings.channels == .stereo ? "立体声为左右相同的双单声道，文件更大。" : ""
+        let channels = ExportController.channelNote(channels: exporter.settings.channels,
+                                                    loudness: exporter.settings.loudness)
         let top = exporter.bitrates.max().map { "，此格式最高 \($0) kbps" } ?? ""
         return rate + channels + "音质选项按编码器实际支持的码率列出\(top)。"
     }

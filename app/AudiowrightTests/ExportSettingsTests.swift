@@ -188,12 +188,16 @@ final class ExportSettingsTests: XCTestCase {
         }
         XCTAssertEqual(ExportController.bitrates(sampleRate: .hz24000, channels: .mono), [48, 64])
         XCTAssertTrue(ExportController.bitrates(sampleRate: .hz48000, channels: .stereo).contains(128))
-        // ACX / 播客在 44.1 / 48 kHz 下低码率编码后峰值压不住（实测），只给 ≥ 128 kbps；24 kHz 不受限
+        // ACX / 播客在 44.1 / 48 kHz 下低码率编码后峰值压不住（实测），只给 ≥ 128 kbps；24 kHz 单声道不受限
         XCTAssertEqual(ExportController.bitrates(sampleRate: .hz48000, channels: .stereo, loudness: .acx),
                        [128, 160, 192, 256])
         XCTAssertEqual(ExportController.bitrates(sampleRate: .hz44100, channels: .mono, loudness: .podcast),
                        [128, 160, 192, 256])
         XCTAssertEqual(ExportController.bitrates(sampleRate: .hz24000, channels: .mono, loudness: .acx), [48, 64])
+        // 24 kHz 立体声 48 kbps 编码后响度掉约 1.5 LU（实测），ACX / 播客从 64 kbps 起
+        XCTAssertEqual(ExportController.bitrates(sampleRate: .hz24000, channels: .stereo, loudness: .podcast),
+                       [64, 96, 128])
+        XCTAssertEqual(ExportController.bitrates(sampleRate: .hz24000, channels: .stereo), [48, 64, 96, 128])
     }
 
     /// 码率按书保存；书上存的码率编码器不支持时回落到最接近的可用值，并给中文提示。
@@ -238,6 +242,39 @@ final class ExportSettingsTests: XCTestCase {
         XCTAssertEqual(e.bitrate, 128)
         XCTAssertEqual(ExportSampleRate.hz44100.title, "44.1 kHz")
         XCTAssertEqual(ExportChannels.stereo.title, "立体声")
+    }
+
+    /// 复审 M3：查不到编码器支持的码率时不缓存空结果；菜单只给 64 kbps 并提示；查询恢复后列表恢复。
+    func testBitrateQueryFailureFallsBackTo64AndIsNotCached() async throws {
+        let store = try await open()
+        var saved = try store.project.exportSettings()
+        saved.sampleRate = .hz48000
+        saved.channels = .stereo
+        saved.bitrateKbps = 192
+        _ = try store.project.saveExportSettings(settings: saved)
+        let real = ExportController.bitrateQuery
+        defer {
+            ExportController.bitrateQuery = real
+            ExportController.resetBitrateCache()
+        }
+        ExportController.resetBitrateCache()
+        ExportController.bitrateQuery = { _, _ in [] }
+        let e = ExportController(store: store, directory: outDir)
+        XCTAssertEqual(e.bitrates, [64])
+        XCTAssertEqual(e.bitrate, 64)
+        let notice = try XCTUnwrap(e.notice)
+        XCTAssertTrue(notice.contains("查不到") && notice.contains("64 kbps"), notice)
+        ExportController.bitrateQuery = real
+        XCTAssertTrue(e.bitrates.contains(192), "空结果不该被缓存：\(e.bitrates)")
+    }
+
+    /// 复审 I1：声道说明写明播客立体声按整个文件测 -16 LUFS，标准、ACX 每声道与单声道一样响。
+    func testStereoNoteExplainsPodcastLoudness() {
+        let podcast = ExportController.channelNote(channels: .stereo, loudness: .podcast)
+        XCTAssertTrue(podcast.contains("-16 LUFS") && podcast.contains("3 dB"), podcast)
+        let standard = ExportController.channelNote(channels: .stereo, loudness: .standard)
+        XCTAssertTrue(standard.contains("与单声道一样响"), standard)
+        XCTAssertEqual(ExportController.channelNote(channels: .mono, loudness: .podcast), "")
     }
 
     /// 48 kHz 立体声导出：用 AVFoundation 读回，时长、声道数、采样率、章节都对。

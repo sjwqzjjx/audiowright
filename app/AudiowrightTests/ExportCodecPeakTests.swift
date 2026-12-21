@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
-// 编码后的峰值（M2 段 F 审查 I2）：用真 AudioToolbox AAC 编码导出（24 kHz 单声道、48 kHz 立体声，
-// 码率取编码器在该格式下支持的全部候选），再用 AVFoundation 解码回 PCM，
+// 编码后的峰值（M2 段 F 审查 I2、复审 I2）：用真 AudioToolbox AAC 编码导出（24 / 44.1 / 48 kHz × 单声道 / 立体声，
+// 码率取界面在该格式下给 ACX / 播客开放的全部码率），再用 AVFoundation 解码回 PCM，
 // 测编码前后的采样峰值和真峰值（BS.1770 的 4 倍过采样口径）。播客编码后须 ≤ -1 dBTP，ACX 编码后须 ≤ -3 dBFS。
 // 解码结果比喂给编码器的 PCM 短 2112 个样本：那是导出时补在开头的零（AAC priming），解码时按 gapless 信息裁掉。
 
@@ -222,13 +222,18 @@ final class ExportCodecPeakTests: XCTestCase {
         return store
     }
 
+    /// 复审 I2：六种格式组合 × ACX / 播客开放的每个码率，编码后都达标；
+    /// 顺带测标准预设在每种组合最低码率下的编码后峰值（复审 M2，标准没有编码余量，只要求不削波）。
     func testEncodedPeaksStayWithinPresetLimits() async throws {
         let store = try await renderedStore()
         let project = store.project
         var failures: [String] = []
-        let formats: [(ExportSampleRate, ExportChannels)] = [(.hz24000, .mono), (.hz44100, .mono), (.hz48000, .stereo)]
-        for (preset, limit) in [(LoudnessPreset.podcast, -1.0), (.acx, -3.0)] {
-            for (rate, channels) in formats {
+        let formats: [(ExportSampleRate, ExportChannels)] = [
+            (.hz24000, .mono), (.hz24000, .stereo), (.hz44100, .mono),
+            (.hz44100, .stereo), (.hz48000, .mono), (.hz48000, .stereo),
+        ]
+        for (rate, channels) in formats {
+            for (preset, limit) in [(LoudnessPreset.podcast, -1.0), (.acx, -3.0)] {
                 for kbps in ExportController.bitrates(sampleRate: rate, channels: channels, loudness: preset) {
                     let result = try await exportAndMeasure(project, preset: preset, rate: rate, channels: channels, kbps: kbps)
                     let measured = preset == .podcast ? result.postTP : result.postSP
@@ -237,9 +242,17 @@ final class ExportCodecPeakTests: XCTestCase {
                     }
                 }
             }
+            let lowest = try XCTUnwrap(ExportController.bitrates(sampleRate: rate, channels: channels).first)
+            let standard = try await exportAndMeasure(project, preset: .standard, rate: rate, channels: channels, kbps: lowest)
+            if standard.postTP > Self.standardTruePeakLimit {
+                failures.append("standard \(rate.title)\(channels.title) \(lowest) kbps 编码后真峰值 \(standard.postTP)")
+            }
         }
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "；"))
     }
+
+    /// 标准预设编码后的真峰值上限：不削波且留 0.5 dB（标准限的是编码前 -3 dBFS，不给编码留余量，保持与 M1 逐位相同）。
+    static let standardTruePeakLimit = -0.5
 
     private struct Measured { var postSP: Double; var postTP: Double }
 
