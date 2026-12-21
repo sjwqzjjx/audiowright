@@ -23,7 +23,7 @@ use crate::epub::assemble::flatten;
 use crate::epub::collect::{Collector, emit};
 use crate::epub::kind_of;
 use crate::epub::path::Location;
-use crate::epub::toc::TocEntry;
+use crate::epub::toc::{MAX_TOC_DEPTH, TocEntry};
 use crate::epub::xhtml::{self, Block};
 use crate::headings::Level;
 use crate::txt::{Item, build_chunks, build_tree};
@@ -223,13 +223,15 @@ fn read_ncx(
         }
     };
     let utf8 = s.header.is_utf8();
-    index
+    // 先按原始序号读，再丢掉没有标题或位置无效的；父项（tag 21）是原始序号，要换算成过滤后的下标。
+    let raw: Vec<Option<NcxEntry>> = index
         .entries
         .iter()
-        .enumerate()
-        .filter_map(|(n, e)| {
+        .map(|e| {
             let pos = match (e.pair(6), frags) {
-                (Some((fid, off)), Some(frags)) => frags.get(fid as usize)?.insert + off as usize,
+                (Some((fid, off)), Some(frags)) => {
+                    frags.get(fid as usize)?.insert.checked_add(off as usize)?
+                }
                 _ => e.first(1)? as usize,
             };
             let title = e
@@ -237,59 +239,87 @@ fn read_ncx(
                 .and_then(|k| index.cncx.get(&k))
                 .map(|b| decode(b, utf8).trim().to_string())
                 .filter(|t| !t.is_empty())?;
-            let parent = e.first(21).map(|p| p as usize).filter(|&p| p < n);
             Some(NcxEntry {
                 title,
                 depth: e.first(4).unwrap_or(0),
-                parent,
+                parent: e.first(21).map(|p| p as usize),
                 pos,
             })
         })
-        .collect()
+        .collect();
+    remap_parents(raw)
 }
 
-/// 父子关系：有 tag 21 用它，没有就按深度推。父项一定在前面（防止成环）。
+/// 过滤掉空项，并把父项从原始序号换算成新下标。换算不出（父项被丢掉、越界、不在前面）的记为无父项。
+fn remap_parents(raw: Vec<Option<NcxEntry>>) -> Vec<NcxEntry> {
+    let mut new_index: Vec<Option<usize>> = vec![None; raw.len()];
+    let mut out: Vec<NcxEntry> = Vec::new();
+    for (n, entry) in raw.into_iter().enumerate() {
+        let Some(mut e) = entry else { continue };
+        e.parent = e
+            .parent
+            .filter(|&p| p < n)
+            .and_then(|p| new_index[p])
+            .filter(|&p| p < out.len());
+        new_index[n] = Some(out.len());
+        out.push(e);
+    }
+    out
+}
+
+/// 父子关系：有 tag 21 且有效时用它，否则按深度推。父项一定在前面（不会成环），
+/// 层数不超过 `MAX_TOC_DEPTH`，更深的挂到最深允许层的祖先下。建树不递归。
 fn toc_tree(entries: &[NcxEntry]) -> Vec<TocEntry> {
-    let has_parent_tags = entries.iter().any(|e| e.parent.is_some());
+    // stack[k] = 当前路径上第 k 层的条目下标。
     let mut stack: Vec<usize> = Vec::new();
-    let parents: Vec<Option<usize>> = entries
+    let mut parents: Vec<Option<usize>> = Vec::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        if let Some(p) = e.parent {
+            // 换到父项所在的路径上（祖先链最多 MAX_TOC_DEPTH 层）。
+            stack.clear();
+            let mut at = Some(p);
+            while let Some(a) = at {
+                stack.push(a);
+                at = parents[a];
+            }
+            stack.reverse();
+        }
+        let level = (e.depth as usize)
+            .min(stack.len())
+            .max(if e.parent.is_some() { stack.len() } else { 0 })
+            .min(MAX_TOC_DEPTH - 1);
+        stack.truncate(level);
+        parents.push(stack.last().copied());
+        stack.push(i);
+    }
+    // 自底向上组装：子项下标总比父项大，倒序处理即可把每个节点挂到父项上。
+    let mut nodes: Vec<Option<TocEntry>> = entries
         .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let p = if has_parent_tags {
-                e.parent
-            } else {
-                while stack.len() > e.depth as usize {
-                    stack.pop();
-                }
-                stack.last().copied()
-            };
-            stack.push(i);
-            p
+        .map(|e| {
+            Some(TocEntry {
+                title: e.title.clone(),
+                href: Some(format!("#{}", anchor_id(e.pos))),
+                children: Vec::new(),
+            })
         })
         .collect();
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
     let mut roots = Vec::new();
-    for (i, p) in parents.iter().enumerate() {
-        match p {
-            Some(p) => children[*p].push(i),
-            None => roots.push(i),
+    for i in (0..entries.len()).rev() {
+        let Some(mut node) = nodes[i].take() else {
+            continue;
+        };
+        node.children.reverse();
+        match parents[i] {
+            Some(p) => {
+                if let Some(parent) = nodes[p].as_mut() {
+                    parent.children.push(node);
+                }
+            }
+            None => roots.push(node),
         }
     }
-    fn build(i: usize, entries: &[NcxEntry], children: &[Vec<usize>]) -> TocEntry {
-        TocEntry {
-            title: entries[i].title.clone(),
-            href: Some(format!("#{}", anchor_id(entries[i].pos))),
-            children: children[i]
-                .iter()
-                .map(|&c| build(c, entries, children))
-                .collect(),
-        }
-    }
+    roots.reverse();
     roots
-        .into_iter()
-        .map(|i| build(i, entries, &children))
-        .collect()
 }
 
 fn anchor_id(pos: usize) -> String {
@@ -448,13 +478,14 @@ fn image(pdb: &Pdb<'_>, h0: &Header, src: &str) -> Option<Vec<u8>> {
         None => src.trim().parse::<usize>().ok()?,
     };
     let first = h0.first_image? as usize;
-    pdb.record(first + n.checked_sub(1)?).map(<[u8]>::to_vec)
+    pdb.record(first.checked_add(n.checked_sub(1)?)?)
+        .map(<[u8]>::to_vec)
 }
 
 fn cover(pdb: &Pdb<'_>, h0: &Header) -> Option<Vec<u8>> {
     let first = h0.first_image? as usize;
     let off = h0.exth.cover_offset? as usize;
-    pdb.record(first + off).map(<[u8]>::to_vec)
+    pdb.record(first.checked_add(off)?).map(<[u8]>::to_vec)
 }
 
 fn format_of(path: &Path) -> SourceFormat {

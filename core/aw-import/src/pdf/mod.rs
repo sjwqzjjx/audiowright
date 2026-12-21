@@ -20,7 +20,7 @@ use regex::Regex;
 use crate::build::{BookBuilder, BookMeta};
 use crate::epub::assemble::flatten;
 use crate::epub::collect::{Collector, emit};
-use crate::epub::toc::TocEntry;
+use crate::epub::toc::{MAX_TOC_DEPTH, TocEntry};
 use crate::epub::xhtml::Block;
 use crate::headings::heading;
 use crate::txt::{Item, build_chunks, build_tree};
@@ -50,27 +50,50 @@ pub struct PdfOutlineEntry {
 const NO_TEXT_LAYER: &str = "这个 PDF 没有文字层（可能是扫描件），暂不支持";
 /// 平均每页至少这么多个非空白字符才算有文字层。
 const MIN_CHARS_PER_PAGE: usize = 2;
+/// 一页至少这么多个非空白字符才算“有文字的页”（扫描页通常 0 字，最多带个页码）。
+const MIN_TEXT_PAGE_CHARS: usize = 4;
+/// 有文字的页少于这个比例（百分比）时，当作扫描件。
+const MIN_TEXT_PAGE_PERCENT: usize = 20;
+/// 完全没有文字的页超过这个比例（百分比）且至少这么多页时给警告。
+const BLANK_PAGE_WARN_PERCENT: usize = 20;
+const MIN_BLANK_PAGES_TO_WARN: usize = 3;
 /// 书签标题最多跨这么多行。
 const MAX_TITLE_LINES: usize = 3;
 /// 整本书当作一个文档时的名字（锚点 href 的基准）。
 const DOC: &str = "book.pdf";
 const DETECT_SAMPLE_CHARS: usize = 4000;
 
-/// 组装 PDFKit 的抽取结果。
+/// 组装 PDFKit 的抽取结果。意外 panic 转成中文错误；一章正文都没有时报错。
 pub fn import_pdf_extracted(
     source_path: &Path,
     extract: &PdfExtract,
 ) -> Result<ImportedBook, ImportError> {
-    let chars: usize = extract
+    crate::guarded(|| crate::require_chapters(assemble(source_path, extract)?))
+}
+
+fn assemble(source_path: &Path, extract: &PdfExtract) -> Result<ImportedBook, ImportError> {
+    let page_count = extract.pages.len();
+    let counts: Vec<usize> = extract
         .pages
         .iter()
         .map(|p| p.chars().filter(|c| !c.is_whitespace()).count())
-        .sum();
-    if extract.pages.is_empty() || chars < extract.pages.len() * MIN_CHARS_PER_PAGE {
+        .collect();
+    let chars: usize = counts.iter().sum();
+    let text_pages = counts.iter().filter(|&&n| n >= MIN_TEXT_PAGE_CHARS).count();
+    // 平均字数太少，或者有文字的页太少（只有版权页带文字的扫描件）：当作没有文字层。
+    if page_count == 0
+        || chars < page_count * MIN_CHARS_PER_PAGE
+        || text_pages * 100 < page_count * MIN_TEXT_PAGE_PERCENT
+    {
         return Err(ImportError::Unsupported(NO_TEXT_LAYER.into()));
     }
     let mut builder = BookBuilder::default();
-    let page_count = extract.pages.len();
+    let blank = counts.iter().filter(|&&n| n == 0).count();
+    if blank >= MIN_BLANK_PAGES_TO_WARN && blank * 100 > page_count * BLANK_PAGE_WARN_PERCENT {
+        builder.warn(format!(
+            "有 {blank} 页没有文字（可能是扫描页或整页插图），这些页的内容没有导入"
+        ));
+    }
     let outline: Vec<&PdfOutlineEntry> = extract
         .outline
         .iter()
@@ -180,7 +203,7 @@ fn toc_tree(outline: &[&PdfOutlineEntry]) -> Vec<TocEntry> {
             children: Vec::new(),
         };
         let mut level = &mut roots;
-        for _ in 0..o.depth {
+        for _ in 0..(o.depth as usize).min(MAX_TOC_DEPTH) {
             if level.is_empty() {
                 break;
             }

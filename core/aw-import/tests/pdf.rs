@@ -278,3 +278,50 @@ fn outline_page_out_of_range_is_ignored_with_warning() {
             .any(|w| w.message.contains("坏书签"))
     );
 }
+
+fn pages_only(pages: Vec<String>) -> PdfExtract {
+    PdfExtract {
+        pages,
+        outline: Vec::new(),
+        title: None,
+        author: None,
+    }
+}
+
+#[test]
+fn scan_with_only_a_text_copyright_page_is_rejected() {
+    let mut pages = vec![String::new(); 40];
+    // 旧规则只看平均每页字数（≥ 2）；这一页的字数足以让平均值过线。
+    pages[1] =
+        "山海旧事\nISBN 978-7-0000-0000-0\n版权所有 侵权必究\n出版：某某出版社 2026 年第 1 版\n"
+            .repeat(4);
+    let err =
+        import_pdf_extracted(Path::new("扫描件.pdf"), &pages_only(pages)).expect_err("应失败");
+    assert_eq!(
+        err,
+        ImportError::Unsupported("这个 PDF 没有文字层（可能是扫描件），暂不支持".into())
+    );
+}
+
+#[test]
+fn many_pages_without_text_give_a_warning() {
+    let body = "第一章 风起\n风从山那边吹过来，小镇醒了。阿青站在码头上，看着船慢慢靠岸。";
+    let pages: Vec<String> = (0..10)
+        .map(|i| {
+            if i % 3 == 0 {
+                String::new()
+            } else {
+                body.to_string()
+            }
+        })
+        .collect();
+    let book = import_pdf_extracted(Path::new("半扫描.pdf"), &pages_only(pages)).expect("组装");
+    assert!(
+        book.preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("页没有文字")),
+        "{:?}",
+        book.preview.warnings
+    );
+}

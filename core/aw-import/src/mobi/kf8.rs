@@ -71,13 +71,15 @@ pub(crate) fn assemble(
     let mut out = Vec::with_capacity(text.len());
     let mut next = 0usize;
     for s in skels {
-        let mut part = text.get(s.pos..s.pos + s.len).ok_or_else(bad)?.to_vec();
-        let mut base = s.pos + s.len;
+        let end = s.pos.checked_add(s.len).ok_or_else(bad)?;
+        let mut part = text.get(s.pos..end).ok_or_else(bad)?.to_vec();
+        let mut base = end;
         for _ in 0..s.fragments {
             let f = frags.get(next).ok_or_else(bad)?;
             next += 1;
-            let content = text.get(base..base + f.len).ok_or_else(bad)?;
-            base += f.len;
+            let end = base.checked_add(f.len).ok_or_else(bad)?;
+            let content = text.get(base..end).ok_or_else(bad)?;
+            base = end;
             let at = f.insert.checked_sub(s.pos).ok_or_else(bad)?.min(part.len());
             part.splice(at..at, content.iter().copied());
         }

@@ -60,12 +60,23 @@ pub(crate) fn read(pdb: &Pdb<'_>, first: usize) -> Result<Index, ImportError> {
     let (control_bytes, defs) = tagx(head.get(header_len..).ok_or_else(bad)?).ok_or_else(bad)?;
     let mut index = Index::default();
     for i in 1..=count {
-        let rec = pdb.record(first + i).ok_or_else(bad)?;
+        let rec = first
+            .checked_add(i)
+            .and_then(|r| pdb.record(r))
+            .ok_or_else(bad)?;
         read_entries(rec, control_bytes, &defs, &mut index.entries).ok_or_else(bad)?;
     }
     for j in 0..cncx_count {
-        let rec = pdb.record(first + count + 1 + j).ok_or_else(bad)?;
-        read_cncx(rec, j as u32 * CNCX_RECORD_SPAN, &mut index.cncx);
+        let rec = first
+            .checked_add(count)
+            .and_then(|r| r.checked_add(1 + j))
+            .and_then(|r| pdb.record(r))
+            .ok_or_else(bad)?;
+        let base = u32::try_from(j)
+            .ok()
+            .and_then(|j| j.checked_mul(CNCX_RECORD_SPAN))
+            .ok_or_else(bad)?;
+        read_cncx(rec, base, &mut index.cncx);
     }
     Ok(index)
 }
@@ -194,7 +205,10 @@ fn read_cncx(rec: &[u8], base: u32, out: &mut HashMap<u32, Vec<u8>>) {
         let Some(bytes) = rec.get(start..start + len as usize) else {
             break;
         };
-        out.insert(base + pos as u32, bytes.to_vec());
+        let Some(key) = u32::try_from(pos).ok().and_then(|p| base.checked_add(p)) else {
+            break;
+        };
+        out.insert(key, bytes.to_vec());
         pos = start + len as usize;
     }
 }
