@@ -352,11 +352,21 @@ fn guide_positions(html: &[u8]) -> Vec<(usize, ChapterKind)> {
 }
 
 /// 在每个位置插入 `<a id="aw-pos-N"></a>`。位置落在标签里时移到 `<` 前；不切断 UTF-8 字符。
+/// 位置已排好序，单遍扫描记住最近的 `<` / `>`，不对每个位置往回找。
 fn insert_anchors(html: &[u8], positions: &BTreeSet<usize>) -> Vec<u8> {
-    let mut points: Vec<(usize, usize)> = positions
-        .iter()
-        .map(|&p| (safe_point(html, p), p))
-        .collect();
+    let mut points: Vec<(usize, usize)> = Vec::with_capacity(positions.len());
+    let mut scanned = 0usize;
+    let mut boundary: Option<usize> = None;
+    for &p in positions {
+        let pos = p.min(html.len());
+        while scanned < pos {
+            if matches!(html[scanned], b'<' | b'>') {
+                boundary = Some(scanned);
+            }
+            scanned += 1;
+        }
+        points.push((safe_point(html, pos, boundary), p));
+    }
     points.sort();
     let mut out = Vec::with_capacity(html.len() + points.len() * 24);
     let mut last = 0;
@@ -369,9 +379,10 @@ fn insert_anchors(html: &[u8], positions: &BTreeSet<usize>) -> Vec<u8> {
     out
 }
 
-fn safe_point(html: &[u8], pos: usize) -> usize {
-    let pos = pos.min(html.len());
-    match html[..pos].iter().rposition(|&b| b == b'<' || b == b'>') {
+/// `boundary` 是 `pos` 之前最近的 `<` 或 `>`：是 `<` 说明位置在标签里，移到它前面；
+/// 否则往后挪到下一个字符开头。
+fn safe_point(html: &[u8], pos: usize, boundary: Option<usize>) -> usize {
+    match boundary {
         Some(i) if html[i] == b'<' => i,
         _ => {
             let mut p = pos;
@@ -508,6 +519,21 @@ fn file_stem(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_anchors_in_text_without_tags_are_fast() {
+        // 没有标签的大段文字配上大量目录位置：每个位置都往回找标签边界会是 O(n·m)。
+        let html = "文".repeat(200_000).into_bytes();
+        let positions: BTreeSet<usize> = (0..20_000).map(|i| i * 30 + 1).collect();
+        let started = std::time::Instant::now();
+        let out = insert_anchors(&html, &positions);
+        assert!(
+            started.elapsed().as_millis() < 1500,
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(String::from_utf8(out).is_ok());
+    }
 
     #[test]
     fn anchors_move_out_of_tags_and_utf8() {

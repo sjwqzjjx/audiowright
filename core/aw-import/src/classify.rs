@@ -94,6 +94,18 @@ pub(crate) fn keyword_kind(title: &str) -> Option<ChapterKind> {
     }
 }
 
+/// 正文开始之后的关键词判断：后置关键词照旧按开头匹配（“后记：写在最后”“Appendix A”）；
+/// 前置关键词只有整个标题就是它（可带冒号）时才算——正文中段的“Cover Story”“简介之外”是正文。
+pub(crate) fn keyword_kind_in_body(title: &str) -> Option<ChapterKind> {
+    match keyword_kind(title) {
+        Some(ChapterKind::Front) => {
+            let exact = exact_keyword(title).is_some_and(|k| FRONT.contains(&k));
+            exact.then_some(ChapterKind::Front)
+        }
+        other => other,
+    }
+}
+
 /// 只看标题判断前置 / 后置（预览编辑时用；导入时由 `matter` 结合位置和内容再判一次）。
 pub fn classify_title(title: &str) -> ChapterKind {
     keyword_kind(title).unwrap_or(ChapterKind::Body)

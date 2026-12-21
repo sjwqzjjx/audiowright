@@ -88,6 +88,8 @@ struct State<'t> {
     in_heading: bool,
     /// 已经出现过“正文”语义（chapter、bodymatter 等）。之后章内的引文（epigraph）不再报告。
     body_semantic: bool,
+    /// 最近一个还没结束的标题标记在 `out.blocks` 里的位置。
+    heading_at: Option<usize>,
 }
 
 impl State<'_> {
@@ -132,6 +134,7 @@ impl State<'_> {
             self.out.blocks.push(Block::Semantic(kind));
         }
         if let Some(level) = heading_level(&name) {
+            self.heading_at = Some(self.out.blocks.len());
             self.out.blocks.push(Block::Heading(level));
         }
         if matches!(name.as_str(), "h1" | "h2" | "h3") {
@@ -159,8 +162,21 @@ impl State<'_> {
         if BLOCK.contains(&name) {
             self.flush();
         }
+        if heading_level(name).is_some() {
+            self.drop_empty_heading();
+        }
         if matches!(name, "h1" | "h2" | "h3") {
             self.in_heading = false;
+        }
+    }
+
+    /// 标题元素里没有文字（例如只放了一张图）：撤掉它的标题标记，免得下一段正文被当成标题。
+    fn drop_empty_heading(&mut self) {
+        let blocks = &mut self.out.blocks;
+        if let Some(at) = self.heading_at.take()
+            && !blocks[at..].iter().any(|b| matches!(b, Block::Para(_)))
+        {
+            blocks.remove(at);
         }
     }
 
@@ -184,6 +200,7 @@ pub fn parse(src: &str, targets: &HashSet<String>) -> Parsed {
         skip_root: String::new(),
         in_heading: false,
         body_semantic: false,
+        heading_at: None,
     };
     let mut offset = 0;
     let mut errors = 0;

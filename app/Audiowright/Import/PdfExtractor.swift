@@ -25,7 +25,8 @@ enum PdfExtractor {
         if doc.isLocked && !doc.unlock(withPassword: "") {
             throw ImportError.Protected(message: "这个 PDF 有密码保护，无法导入")
         }
-        let pages = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
+        // 每页的临时对象及时释放，上千页的 PDF 峰值内存不随页数累积。
+        let pages = (0..<doc.pageCount).map { i in autoreleasepool { doc.page(at: i)?.string ?? "" } }
         var outline: [PdfOutlineEntry] = []
         if let root = doc.outlineRoot { collect(root, depth: 0, doc: doc, into: &outline) }
         let attrs = doc.documentAttributes ?? [:]

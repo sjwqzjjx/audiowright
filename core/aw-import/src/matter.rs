@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::ChapterKind;
-use crate::classify::{char_count, keyword_kind};
+use crate::classify::{char_count, keyword_kind, keyword_kind_in_body};
 use crate::headings::is_body_heading;
 
 /// 短页：不含空白的字数不超过这么多。
@@ -192,7 +192,7 @@ fn after_body(f: &ChapterFacts<'_>) -> Verdict {
     match f.semantic {
         Some(ChapterKind::Front | ChapterKind::Back) => back,
         Some(ChapterKind::Body) => Verdict::body(),
-        None if keyword_kind(f.title).is_some() => back,
+        None if keyword_kind_in_body(f.title).is_some() => back,
         None => Verdict::body(),
     }
 }
@@ -520,6 +520,29 @@ mod tests {
         ] {
             assert!(!is_toc_line(line), "{line}");
         }
+    }
+
+    #[test]
+    fn front_keywords_inside_the_body_need_an_exact_title() {
+        let v = run(&[
+            ch("第一章 风起", long_body()),
+            ch("Cover Story", long_body()),
+            ch("简介之外", long_body()),
+            ch("Contents Under Pressure", long_body()),
+            ch("版权信息", paras("ISBN 978-7-0000-0000-0")),
+            ch("后记：写在最后", paras("这本书写了三年。")),
+        ]);
+        assert_eq!(
+            kinds(&v),
+            [
+                ChapterKind::Body,
+                ChapterKind::Body,
+                ChapterKind::Body,
+                ChapterKind::Body,
+                ChapterKind::Back,
+                ChapterKind::Back
+            ]
+        );
     }
 
     #[test]

@@ -316,3 +316,35 @@ fn local_sample_mobi() {
             .all(|c| c.char_count > 0)
     );
 }
+
+#[test]
+fn image_only_heading_does_not_swallow_the_next_paragraph() {
+    let b = MobiBook::new("书", "某", "zh")
+        .body(r#"<h2>第一章 风起</h2><p>风来了。</p>"#)
+        .body(r#"<h2><img recindex="00001"/></h2><p>插图后的第一段正文。</p><p>第二段。</p>"#)
+        .body(r#"<h2>第二章 云涌</h2><p>云来了。</p>"#);
+    let book = open("img.mobi", &b.mobi6());
+    let all = book.paragraphs.join("\n");
+    assert!(all.contains("插图后的第一段正文。"), "{:?}", kinds(&book));
+}
+
+#[test]
+fn sloppy_html_late_in_a_long_book_is_not_cut_off() {
+    // 早期 Mobipocket 的 HTML 常有不配对的结束标签、不带引号的属性、裸 &；整本书是一个文档，
+    // 这些写法不能让后半本丢失（回归用例）。
+    let mut b = MobiBook::new("书", "某", "zh");
+    let mut toc = Vec::new();
+    for i in 1..=120 {
+        b = b.body(&format!(
+            r#"<h2 id="c{i}">第{i}章</h2><p><font size=3>第{i}章的正文</font></b>，A&B <i>强调</p>。</p>"#
+        ));
+        toc.push(mtoc(&format!("第{i}章"), 0, &format!("c{i}")));
+    }
+    let book = open("sloppy.mobi", &b.toc(toc).mobi6());
+    let all = book.paragraphs.join("\n");
+    assert!(
+        all.contains("第120章的正文"),
+        "后半本丢了：{} 段",
+        book.paragraphs.len()
+    );
+}

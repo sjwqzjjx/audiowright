@@ -57,6 +57,8 @@ const MIN_TEXT_PAGE_PERCENT: usize = 20;
 /// 完全没有文字的页超过这个比例（百分比）且至少这么多页时给警告。
 const BLANK_PAGE_WARN_PERCENT: usize = 20;
 const MIN_BLANK_PAGES_TO_WARN: usize = 3;
+/// 书签标题前缀匹配只在页首这么多行里做（之外要求这一行像标题）。
+const PREFIX_MATCH_TOP_LINES: usize = 3;
 /// 书签标题最多跨这么多行。
 const MAX_TITLE_LINES: usize = 3;
 /// 整本书当作一个文档时的名字（锚点 href 的基准）。
@@ -168,12 +170,16 @@ fn locate(pages: &[Vec<String>], outline: &[&PdfOutlineEntry]) -> Vec<Cut> {
 }
 
 /// 第 `i` 行起的 1–3 行拼起来正好是标题 → (i, 行数)；第 `i` 行以标题开头 → (i, 0)。
+/// 前缀匹配只在页首几行、或这一行本身像标题时才算（书签标题很短时，正文里到处都能前缀匹配上）。
 fn title_at(lines: &[String], i: usize, target: &str) -> Option<(usize, usize)> {
     let first = squash(&lines[i]);
     if first.is_empty() || target.is_empty() {
         return None;
     }
-    if first.starts_with(target) && first != target {
+    if first.starts_with(target)
+        && first != target
+        && (i < PREFIX_MATCH_TOP_LINES || heading(&lines[i]).is_some())
+    {
         return Some((i, 0));
     }
     let mut joined = String::new();
@@ -334,6 +340,21 @@ mod tests {
         assert_eq!(title_at(&l, 2, &squash("Chapter 1: The Bank")), None);
         let l = lines(&["第一章 风起 云涌"]);
         assert_eq!(title_at(&l, 0, &squash("第一章")), Some((0, 0)));
+    }
+
+    #[test]
+    fn short_outline_title_does_not_prefix_match_body_lines() {
+        let l = lines(&[
+            "风从山那边吹过来。",
+            "小镇醒了。",
+            "阿青站在码头上。",
+            "船慢慢靠岸。",
+            "1984年的夏天很热。",
+        ]);
+        assert_eq!(title_at(&l, 4, &squash("1")), None);
+        // 页首或像标题的行仍然可以前缀匹配
+        let l = lines(&["正文。", "正文。", "正文。", "第二章 云涌 起风了"]);
+        assert_eq!(title_at(&l, 3, &squash("第二章")), Some((3, 0)));
     }
 
     #[test]
