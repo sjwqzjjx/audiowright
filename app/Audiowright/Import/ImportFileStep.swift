@@ -11,7 +11,7 @@ struct ImportFileStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             DropZone(icon: "import-book", title: "把书稿拖到这里",
-                     detail: "EPUB、TXT、Markdown 都可以；一次导入一本",
+                     detail: "EPUB、MOBI、AZW3、PDF、TXT、Markdown 都可以；一次导入一本",
                      allowed: ImportableTypes.all) { urls in
                 if let url = urls.first { Task { await store.open(url) } }
             }

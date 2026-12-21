@@ -13,7 +13,7 @@ struct ImportWizard: View {
 
     var body: some View {
         SheetChrome(icon: "import-book", title: "导入书籍",
-                    subtitle: "支持 EPUB / TXT / Markdown。先确认分章，再选语言和旁白声音。",
+                    subtitle: "支持 \(ImportableTypes.summary)。先确认分章，再选语言和旁白声音。",
                     steps: Self.steps, step: min(store.step, 2)) {
             Group {
                 switch store.step {

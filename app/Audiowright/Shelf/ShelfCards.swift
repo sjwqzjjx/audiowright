@@ -72,9 +72,14 @@ struct BookCard: View {
     }
 }
 
-/// 可导入的文件类型：EPUB / TXT / Markdown。
+/// 可导入的文件类型：EPUB / MOBI / AZW3 / PDF / TXT / Markdown。
 enum ImportableTypes {
-    static let all: [UTType] = [.epub, .plainText, UTType(filenameExtension: "md") ?? .plainText]
+    /// 系统没有内建类型的格式按扩展名找；找不到（没有任何应用声明过）就跳过。
+    static let extensions = ["md", "markdown", "mobi", "azw3", "azw", "prc"]
+    static let all: [UTType] = [.epub, .pdf, .plainText]
+        + extensions.compactMap { UTType(filenameExtension: $0) }
+    /// 界面上列格式时统一用这一句。
+    static let summary = "EPUB / MOBI / AZW3 / PDF / TXT / Markdown"
 }
 
 /// 网格最后一格：拖入文件或点按钮选文件，打开导入向导。
@@ -84,7 +89,7 @@ struct NewBookDropCard: View {
 
     var body: some View {
         DropZone(icon: "import-book", title: "拖入文件到这里",
-                 detail: "EPUB / TXT / Markdown\n松开后打开导入向导",
+                 detail: "\(ImportableTypes.summary)\n松开后打开导入向导",
                  allowed: ImportableTypes.all) { urls in
             model.beginImport(files: urls)
         }

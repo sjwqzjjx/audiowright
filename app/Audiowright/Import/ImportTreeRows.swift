@@ -102,6 +102,11 @@ struct ImportChapterRow: View {
                     Text("\(node.chapterKind == .front ? "前置内容" : "后置内容") · 默认不朗读")
                         .font(.system(size: 10.5, weight: .medium)).foregroundStyle(p.amber)
                         .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(p.amber.opacity(0.12)))
+                } else if node.maybeFront {
+                    Text("可能是前置页")
+                        .font(.system(size: 10.5, weight: .medium)).foregroundStyle(p.text2)
+                        .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(p.text3.opacity(0.12)))
+                        .help("看起来像版权页、目录或书名页，但不确定；需要跳过就取消勾选")
                 }
             }
             .padding(.leading, indent)

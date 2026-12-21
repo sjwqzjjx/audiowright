@@ -18,6 +18,9 @@ pub enum SourceFormat {
     Epub,
     Txt,
     Markdown,
+    Mobi,
+    Azw3,
+    Pdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -47,6 +50,25 @@ pub struct PreviewNode {
     pub source_ref: Option<String>,
     pub paragraph_count: u32,
     pub has_cover: bool,
+    /// 拿不准：留作正文（默认朗读），但可能是前置页，预览里提示“可能是前置页”。
+    pub maybe_front: bool,
+}
+
+/// PDF 书签（PDFKit 的 outline，先序排列）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PdfOutlineEntry {
+    pub title: String,
+    /// 指向的页，从 0 起。
+    pub page_index: u32,
+    /// 深度，从 0 起。
+    pub depth: u32,
+}
+
+/// PDF 元数据（PDFKit 的 documentAttributes）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PdfMeta {
+    pub title: Option<String>,
+    pub author: Option<String>,
 }
 
 /// 导入向导显示的预览：卷章树、汇总和警告。
@@ -110,6 +132,34 @@ impl ImportSession {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, ImportError> {
         let book = aw_import::open_source(&PathBuf::from(path))?;
+        Ok(Arc::new(Self {
+            book: Mutex::new(book),
+        }))
+    }
+
+    /// PDF：App 用 PDFKit 抽出每页文字（行之间 `\n`）、书签和元数据，这里组装成预览。
+    /// 没有文字层时返回 `UnsupportedFormat`（中文说明）。
+    #[uniffi::constructor]
+    pub fn import_pdf_extracted(
+        source_path: String,
+        pages: Vec<String>,
+        outline: Vec<PdfOutlineEntry>,
+        meta: PdfMeta,
+    ) -> Result<Arc<Self>, ImportError> {
+        let extract = aw_import::PdfExtract {
+            pages,
+            outline: outline
+                .into_iter()
+                .map(|o| aw_import::PdfOutlineEntry {
+                    title: o.title,
+                    page_index: o.page_index,
+                    depth: o.depth,
+                })
+                .collect(),
+            title: meta.title,
+            author: meta.author,
+        };
+        let book = aw_import::import_pdf_extracted(&PathBuf::from(source_path), &extract)?;
         Ok(Arc::new(Self {
             book: Mutex::new(book),
         }))
@@ -244,6 +294,9 @@ fn to_preview(book: &ImportedBook) -> ImportPreview {
             aw_import::SourceFormat::Epub => SourceFormat::Epub,
             aw_import::SourceFormat::Txt => SourceFormat::Txt,
             aw_import::SourceFormat::Markdown => SourceFormat::Markdown,
+            aw_import::SourceFormat::Mobi => SourceFormat::Mobi,
+            aw_import::SourceFormat::Azw3 => SourceFormat::Azw3,
+            aw_import::SourceFormat::Pdf => SourceFormat::Pdf,
         },
         title: p.title.clone(),
         author: p.author.clone(),
@@ -275,6 +328,7 @@ fn to_node(n: &aw_import::PreviewNode) -> PreviewNode {
         source_ref: n.source_ref.clone(),
         paragraph_count: n.paragraphs.end.saturating_sub(n.paragraphs.start),
         has_cover: n.cover.is_some(),
+        maybe_front: n.maybe_front,
     }
 }
 

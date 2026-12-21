@@ -70,8 +70,9 @@ final class ImportStore {
         editError = nil
         let path = url.path
         do {
+            let isPdf = url.pathExtension.lowercased() == "pdf"
             let (session, preview) = try await Task.detached {
-                let s = try ImportSession.open(path: path)
+                let s = isPdf ? try Self.openPdf(path: path) : try ImportSession.open(path: path)
                 return (s, s.preview())
             }.value
             self.session = session
@@ -88,6 +89,12 @@ final class ImportStore {
             phase = .failed(CoreErrorText.message(error))
             step = 0
         }
+    }
+
+    /// PDF 先用 PDFKit 抽文字和书签，再交给核心按页组装（核心不直接解析 PDF）。
+    nonisolated private static func openPdf(path: String) throws -> ImportSession {
+        let x = try PdfExtractor.extract(url: URL(fileURLWithPath: path))
+        return try ImportSession.importPdfExtracted(sourcePath: path, pages: x.pages, outline: x.outline, meta: x.meta)
     }
 
     // MARK: - 建项目

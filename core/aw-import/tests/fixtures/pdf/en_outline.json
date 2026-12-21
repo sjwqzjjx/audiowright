@@ -1,0 +1,42 @@
+{
+ "title": "The Quiet River",
+ "author": "Ada North",
+ "pages": [
+  "The Quiet River\nAda North",
+  "Copyright © 2026 Ada North\nAll rights reserved.\nFirst published 2026",
+  "Contents\nChapter 1 The Bank 1\nChapter 2 The Ford 3\nAfterword 5",
+  "Chapter 1\nThe Bank\nThe water was slow that summer, and the long reeds\nleaned toward it as if they were listening to some-\nthing far away. Nobody in the village could re-\nmember a quieter year.\n    It began with a letter.\n1",
+  "THE QUIET RIVER\nThe letter came on a Tuesday, folded twice and\nsealed with green wax.\n2",
+  "THE QUIET RIVER\nNobody answered it for a week.\n3",
+  "Chapter 2\nThe Ford\nThey crossed at dawn, when the water was\nlowest.\n4",
+  "THE QUIET RIVER\nThe far bank was steeper than it looked.\n5",
+  "Afterword\nThis book took three years.\n6"
+ ],
+ "outline": [
+  {
+   "title": "Copyright",
+   "page_index": 1,
+   "depth": 0
+  },
+  {
+   "title": "Contents",
+   "page_index": 2,
+   "depth": 0
+  },
+  {
+   "title": "Chapter 1: The Bank",
+   "page_index": 3,
+   "depth": 0
+  },
+  {
+   "title": "Chapter 2: The Ford",
+   "page_index": 6,
+   "depth": 0
+  },
+  {
+   "title": "Afterword",
+   "page_index": 8,
+   "depth": 0
+  }
+ ]
+}
