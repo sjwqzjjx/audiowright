@@ -198,29 +198,50 @@ fn format_defaults_to_24k_mono_and_round_trips() {
     );
 }
 
-/// 24 kHz 立体声：两个声道都与默认单声道逐位相同（双单声道）。
+/// 按 BS.1770 把各声道功率相加的积分响度（交错 PCM）。
+fn file_lufs(pcm: &[f32], channels: usize, rate: u32) -> f64 {
+    let left: Vec<f32> = pcm.iter().step_by(channels).copied().collect();
+    // 双单声道：每个声道一样，相加后比单个声道高 10·log10(声道数)
+    aw_dsp::measure_lufs(&left, rate).unwrap() + 10.0 * (channels as f64).log10()
+}
+
+/// 24 kHz 立体声：左右声道相同；按 LUFS 定目标的预设（标准、播客）给双单声道补偿 -3.01 dB，
+/// 让立体声文件按 BS.1770（声道功率相加）测出来仍是目标响度；ACX 按各声道 RMS 计，不补偿。
 #[tokio::test]
-async fn stereo_at_24k_is_dual_mono_of_the_default() {
+async fn stereo_is_dual_mono_and_keeps_file_loudness_on_target() {
     let f = create();
     ready(&f);
-    let mono = run(&f).await;
-    set_format(
-        &f,
-        ExportSampleRate::Hz24000,
-        ExportChannels::Stereo,
+    for preset in [
         LoudnessPreset::Standard,
-    );
-    let stereo = run(&f).await;
-    assert_eq!(*stereo.enc.formats.lock().unwrap(), vec![(24_000, 2)]);
-    let m = mono.enc.files.lock().unwrap()[0].clone();
-    let s = stereo.enc.files.lock().unwrap()[0].clone();
-    assert_eq!(s.len(), m.len() * 2);
-    let left: Vec<f32> = s.iter().step_by(2).copied().collect();
-    let right: Vec<f32> = s.iter().skip(1).step_by(2).copied().collect();
-    assert_eq!(left, m);
-    assert_eq!(right, m);
-    assert_eq!(audio_fields(&stereo.data).0, 2);
-    assert_eq!(stereo.file.chapters, mono.file.chapters);
+        LoudnessPreset::Podcast,
+        LoudnessPreset::Acx,
+    ] {
+        set_format(&f, ExportSampleRate::Hz24000, ExportChannels::Mono, preset);
+        let mono = run(&f).await;
+        set_format(
+            &f,
+            ExportSampleRate::Hz24000,
+            ExportChannels::Stereo,
+            preset,
+        );
+        let stereo = run(&f).await;
+        assert_eq!(*stereo.enc.formats.lock().unwrap(), vec![(24_000, 2)]);
+        let m = mono.enc.files.lock().unwrap()[0].clone();
+        let s = stereo.enc.files.lock().unwrap()[0].clone();
+        assert_eq!(s.len(), m.len() * 2);
+        assert!(s.chunks(2).all(|p| p[0] == p[1]), "左右声道应相同");
+        assert_eq!(audio_fields(&stereo.data).0, 2);
+        assert_eq!(stereo.file.chapters, mono.file.chapters);
+        let (lm, ls) = (file_lufs(&m, 1, 24_000), file_lufs(&s, 2, 24_000));
+        if preset == LoudnessPreset::Acx {
+            assert_eq!(s.iter().step_by(2).copied().collect::<Vec<f32>>(), m);
+        } else {
+            assert!(
+                (ls - lm).abs() <= 0.1,
+                "{preset:?}：单声道 {lm:.2}，立体声 {ls:.2}"
+            );
+        }
+    }
 }
 
 /// 48 kHz 立体声 / 44.1 kHz 单声道：M4B 的格式字段与时长跟着输出采样率走，
@@ -231,6 +252,13 @@ async fn resampled_export_updates_m4b_fields_and_keeps_srt_and_cue_times() {
     ready(&f);
     let base = run(&f).await;
     let base_frames = base.enc.files.lock().unwrap()[0].len() as u64;
+    set_format(
+        &f,
+        ExportSampleRate::Hz24000,
+        ExportChannels::Mono,
+        LoudnessPreset::Podcast,
+    );
+    let podcast_24k = file_lufs(&run(&f).await.enc.files.lock().unwrap()[0], 1, 24_000);
     for (rate, hz, channels, ch) in [
         (
             ExportSampleRate::Hz48000,
@@ -249,6 +277,9 @@ async fn resampled_export_updates_m4b_fields_and_keeps_srt_and_cue_times() {
         if ch == 2 {
             assert!(pcm.chunks(2).all(|p| p[0] == p[1]), "左右声道应相同");
         }
+        let lufs = file_lufs(&pcm, ch as usize, hz);
+        println!("F-METRIC 播客 {hz} Hz {ch} 声道：{lufs:.2} LUFS（24 kHz 单声道 {podcast_24k:.2}）");
+        assert!((lufs - podcast_24k).abs() <= 0.1, "{hz} Hz {ch} 声道 {lufs:.2}");
         let (stsd_ch, stsd_rate, timescale, media, elst_start, movie_ms) = audio_fields(&out.data);
         assert_eq!((stsd_ch, stsd_rate, timescale), (ch, hz, hz));
         assert_eq!(elst_start, PRIMING, "elst 的前导按输出采样率的样本数");

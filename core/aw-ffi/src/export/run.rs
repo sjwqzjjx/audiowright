@@ -43,10 +43,19 @@ fn codec_headroom_db(bitrate_kbps: u32) -> f64 {
 }
 
 /// 导出用的母带规格：标准预设保持 M1 原样（不加余量）；ACX / 播客按真峰值限幅，并按码率留编码余量。
+/// 立体声（双单声道）时，按 LUFS 定目标的预设把目标降 10·log10(2) ≈ 3.01 dB：BS.1770 把各声道功率相加，
+/// 不补偿的话立体声文件会比目标响 3 LU。ACX 按各声道 RMS 计，不补偿。
 /// ACX 的要求虽是采样峰值，但编码会把样点间的峰值重建到样点上（实测 64 kbps 时编码后采样峰值
 /// 比编码前高 1 dB，接近编码前的真峰值），只限采样峰值压不住，所以导出时也按真峰值限。
-fn master_spec(preset: LoudnessPreset, bitrate_kbps: u32) -> aw_dsp::MasterSpec {
-    let spec = preset.dsp().spec();
+fn master_spec(preset: LoudnessPreset, bitrate_kbps: u32, channels: u32) -> aw_dsp::MasterSpec {
+    let base = preset.dsp().spec();
+    let spec = match base.measure {
+        aw_dsp::LevelMeasure::IntegratedLufs if channels > 1 => aw_dsp::MasterSpec {
+            target_db: base.target_db - 10.0 * f64::from(channels).log10(),
+            ..base
+        },
+        _ => base,
+    };
     match preset {
         LoudnessPreset::Standard => spec,
         LoudnessPreset::Acx | LoudnessPreset::Podcast => aw_dsp::MasterSpec {
@@ -365,7 +374,11 @@ impl Job<'_> {
     ) -> Result<Vec<String>, ExportError> {
         let levels = planned.levels(&|| self.cancel.is_cancelled())?;
         let preset = self.ctx.settings.loudness.dsp();
-        let spec = master_spec(self.ctx.settings.loudness, self.ctx.bitrate_kbps);
+        let spec = master_spec(
+            self.ctx.settings.loudness,
+            self.ctx.bitrate_kbps,
+            enc.channels,
+        );
         let mastered = MasteredStream::owned_with_spec(
             planned.plan.clone(),
             planned.segments.clone(),
@@ -687,10 +700,10 @@ mod tests {
     /// 审查 I2：编码余量按码率给，标准预设不加（保持 M1 逐位不变）。
     #[test]
     fn master_spec_adds_codec_headroom_by_bitrate() {
-        let ceiling = |p, kbps| master_spec(p, kbps).ceiling_db;
+        let ceiling = |p, kbps| master_spec(p, kbps, 1).ceiling_db;
         assert_eq!(ceiling(LoudnessPreset::Standard, 48), -3.0);
         assert_eq!(
-            master_spec(LoudnessPreset::Standard, 64),
+            master_spec(LoudnessPreset::Standard, 64, 1),
             aw_dsp::LoudnessPreset::Standard.spec()
         );
         assert!((ceiling(LoudnessPreset::Acx, 48) + 5.0).abs() < 1e-9);
@@ -699,9 +712,18 @@ mod tests {
         assert!((ceiling(LoudnessPreset::Podcast, 64) + 2.0).abs() < 1e-9);
         assert!((ceiling(LoudnessPreset::Podcast, 32) + 3.0).abs() < 1e-9);
         // 编码会把样点间峰值“搬”到样点上，ACX 只限采样峰值压不住，导出时也按真峰值限
-        assert!(master_spec(LoudnessPreset::Acx, 64).true_peak);
-        assert!(master_spec(LoudnessPreset::Podcast, 64).true_peak);
-        assert!(!master_spec(LoudnessPreset::Standard, 64).true_peak);
+        assert!(master_spec(LoudnessPreset::Acx, 64, 1).true_peak);
+        assert!(master_spec(LoudnessPreset::Podcast, 64, 1).true_peak);
+        assert!(!master_spec(LoudnessPreset::Standard, 64, 1).true_peak);
+        // 立体声：LUFS 目标降 3.01 dB，ACX 的 RMS 目标不变
+        let target = |p, ch| master_spec(p, 64, ch).target_db;
+        let dual = 10.0 * 2f64.log10();
+        assert!((target(LoudnessPreset::Podcast, 2) - (-16.0 - dual)).abs() < 1e-9);
+        assert!((target(LoudnessPreset::Standard, 2) - (-18.0 - dual)).abs() < 1e-9);
+        assert_eq!(
+            target(LoudnessPreset::Acx, 2),
+            target(LoudnessPreset::Acx, 1)
+        );
     }
 
     const BOOK: &str = "测试书\n第一章 开始\n\u{3000}\u{3000}天气很好。他说：“走吧。”\n\
