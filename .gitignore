@@ -40,3 +40,9 @@ spikes/XpcSpike/XpcSpike.xcodeproj/
 # Audiowright 工程（xcodegen 生成）与 xcodebuild 产物
 app/*.xcodeproj
 app/.build-xc
+
+# Claude Code 本地说明，不进仓库
+/CLAUDE.md
+
+# CodeGraph 本地索引
+/.codegraph/
