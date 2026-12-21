@@ -31,7 +31,8 @@ pub fn chapter_gain_db(measured_lufs: f64) -> f64 {
 /// 第二遍：母带后的样本流。
 pub struct MasteredStream<'a, S> {
     pre: PreMasterStream<'a, S>,
-    limiter: Limiter,
+    /// None：只乘增益、不限幅（换输出采样率时在输出采样率上另做限幅）。
+    limiter: Option<Limiter>,
     /// 章采样率。
     sample_rate: u32,
     gain: f32,
@@ -154,7 +155,11 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
         let sample_rate = plan.sample_rate;
         Self {
             pre: PreMasterStream::from_held(plan, segments),
-            limiter: Limiter::with_ceiling(sample_rate, spec.ceiling_db, spec.true_peak),
+            limiter: Some(Limiter::with_ceiling(
+                sample_rate,
+                spec.ceiling_db,
+                spec.true_peak,
+            )),
             sample_rate,
             gain: db_to_linear(gain_db) as f32,
             gain_db,
@@ -165,6 +170,18 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
             fade_len: 0,
             fade_done: 0,
         }
+    }
+
+    /// 去掉限幅器，只乘章增益（导出换输出采样率时用：重采样后在输出采样率上再限幅）。
+    #[must_use]
+    pub fn without_limiter(mut self) -> Self {
+        self.limiter = None;
+        self
+    }
+
+    /// 章采样率。
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 
     /// 已输出 + 已跳过的样本数。
@@ -203,11 +220,16 @@ impl<'a, S: SegmentSource> MasteredStream<'a, S> {
             match self.pre.next_block(max_samples)? {
                 Some(mut block) => {
                     block.iter_mut().for_each(|v| *v *= self.gain);
-                    self.ready.extend(self.limiter.process(&block));
+                    match self.limiter.as_mut() {
+                        Some(l) => self.ready.extend(l.process(&block)),
+                        None => self.ready.extend(block),
+                    }
                 }
                 None => {
                     self.flushed = true;
-                    self.ready.extend(self.limiter.flush());
+                    if let Some(l) = self.limiter.as_mut() {
+                        self.ready.extend(l.flush());
+                    }
                 }
             }
         }

@@ -5,6 +5,7 @@
 //!
 //! 全部流式：任何时刻内存里只有一句的样本和一个输出块，不随章长增长。
 
+mod convert;
 mod held;
 mod limiter;
 mod loudness;
@@ -15,10 +16,12 @@ mod plan;
 mod preset;
 mod render;
 mod resample;
+mod sinc_resample;
 mod source;
 mod trim;
 mod truepeak;
 
+pub use convert::ConvertedStream;
 pub use limiter::{LIMITER_CEILING_DBFS, LIMITER_LOOKAHEAD_MS, Limiter};
 pub use loudness::{
     MIN_MEASURE_MS, SEGMENT_GAIN_LIMIT_DB, SEGMENT_TARGET_LUFS, measure_lufs, median_gain_db,
@@ -43,6 +46,7 @@ pub use render::{
     measure_chapter_levels, measure_chapter_levels_cancellable,
 };
 pub use resample::resample_linear;
+pub use sinc_resample::{SincResampler, resampled_len};
 pub use source::{
     MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource, read_all,
 };
