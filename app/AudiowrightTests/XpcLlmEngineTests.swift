@@ -8,7 +8,7 @@ import XCTest
 
 /// 假本机 LLM：按设定返回文本、抛错或一直不返回。
 private final class FakeCompleter: LlmCompleting, @unchecked Sendable {
-    enum Mode { case text(String), error(InferenceError), hang }
+    enum Mode { case text(String), error(InferenceError), hang, stubborn }
     let mode: Mode
     private let lock = NSLock()
     private(set) var lastMaxTokens: Int?
@@ -25,6 +25,12 @@ private final class FakeCompleter: LlmCompleting, @unchecked Sendable {
                                                             generationSeconds: 0.1, workerPeakMemoryMB: 1))
         case .error(let e):
             throw e
+        case .stubborn:
+            // 服务挂死：不理会取消，3 秒后才返回
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 3) { c.resume() }
+            }
+            throw InferenceError(kind: .cancelled, message: "")
         case .hang:
             do { try await Task.sleep(for: .seconds(30)) } catch {
                 lock.withLock { cancelled = true }
@@ -89,6 +95,20 @@ final class XpcLlmEngineTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
         for _ in 0..<50 where !fake.wasCancelled { try? await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(fake.wasCancelled, "超时要取消底层请求")
+    }
+
+    /// 审查 I-4：服务端不配合取消时，超时也要按时返回。
+    func testWallClockTimeoutReturnsEvenIfServiceIgnoresCancel() async {
+        let engine = XpcLlmEngine(client: FakeCompleter(.stubborn), timeout: { _ in .milliseconds(150) })
+        let start = Date()
+        do {
+            _ = try await engine.completeJson(request: request())
+            XCTFail("应该超时")
+        } catch LlmError.Unavailable {
+        } catch {
+            XCTFail("错误类型不对：\(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "不能等挂死的请求返回")
     }
 
     func testWallClockGrowsWithMaxTokensAndIsCapped() {

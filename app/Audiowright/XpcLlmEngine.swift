@@ -38,34 +38,34 @@ final class XpcLlmEngine: LlmEngine {
         let limit = timeout(request.maxTokens)
         let client = client
         let maxTokens = Int(min(request.maxTokens, UInt32(LlmRequest.maxTokensLimit)))
-        do {
-            return try await withThrowingTaskGroup(of: String?.self) { group in
-                group.addTask {
-                    do {
-                        return try await client.complete(
-                            system: request.system, user: request.user, schemaJSON: request.schemaJson,
-                            maxTokens: maxTokens, temperature: Double(request.temperature),
-                            seed: request.seed ?? 0).text
-                    } catch let error as InferenceError {
-                        throw Self.llmError(from: error)
-                    }
-                }
-                group.addTask {
-                    try await Task.sleep(for: limit)
-                    return nil
-                }
-                defer { group.cancelAll() }
-                guard let first = try await group.next(), let text = first else {
-                    throw LlmError.Unavailable(message: Self.timeoutMessage(limit))
-                }
-                return text
+        let gate = OnceGate<String>()
+        // 请求和计时器都是非结构化任务：先到的一方结束 gate，另一方被取消但不等它退出。
+        // 服务端不响应取消时（XPC 卡住），超时照样按时返回。
+        let work = Task {
+            do {
+                let text = try await client.complete(
+                    system: request.system, user: request.user, schemaJSON: request.schemaJson,
+                    maxTokens: maxTokens, temperature: Double(request.temperature),
+                    seed: request.seed ?? 0).text
+                gate.finish(.success(text))
+            } catch let error as InferenceError {
+                gate.finish(.failure(Self.llmError(from: error)))
+            } catch {
+                gate.finish(.failure(.Other(message: CoreErrorText.message(error))))
             }
-        } catch let error as LlmError {
-            throw error
-        } catch is CancellationError {
-            throw LlmError.Cancelled
-        } catch {
-            throw LlmError.Other(message: CoreErrorText.message(error))
+        }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            gate.finish(.failure(LlmError.Unavailable(message: Self.timeoutMessage(limit))))
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await gate.wait()
+        } onCancel: {
+            gate.finish(.failure(LlmError.Cancelled))
         }
     }
 
@@ -84,6 +84,34 @@ final class XpcLlmEngine: LlmEngine {
             return .InvalidOutput(detail: message)
         case .invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed:
             return .Other(message: message)
+        }
+    }
+}
+
+/// 只接受第一个结果的等待点（结果先到、等待后到也行）。
+private final class OnceGate<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Value, LlmError>?
+    private var waiter: CheckedContinuation<Value, any Error>?
+
+    func finish(_ outcome: Result<Value, LlmError>) {
+        let resume: CheckedContinuation<Value, any Error>? = lock.withLock {
+            guard result == nil else { return nil }
+            result = outcome
+            defer { waiter = nil }
+            return waiter
+        }
+        resume?.resume(with: outcome.mapError { $0 as any Error })
+    }
+
+    func wait() async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let ready: Result<Value, LlmError>? = lock.withLock {
+                if let result { return result }
+                waiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(with: ready.mapError { $0 as any Error }) }
         }
     }
 }
