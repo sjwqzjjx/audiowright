@@ -28,26 +28,6 @@ public struct ResolvedModel: Sendable, Equatable {
     }
 }
 
-public struct LlmModelInfo: Sendable, Equatable {
-    public var id: LlmModelID
-    public var directory: URL
-
-    public init(id: LlmModelID, directory: URL) {
-        self.id = id
-        self.directory = directory
-    }
-}
-
-public struct ResolvedLlm: Sendable, Equatable {
-    public var info: LlmModelInfo
-    public var degradedReason: String?
-
-    public init(info: LlmModelInfo, degradedReason: String? = nil) {
-        self.info = info
-        self.degradedReason = degradedReason
-    }
-}
-
 /// 按 HF 缓存结构（models--org--name/snapshots/<hash>）查找模型。
 public struct ModelCatalog: Sendable {
     public let root: URL
@@ -92,37 +72,9 @@ public struct ModelCatalog: Sendable {
         }
     }
 
-    // MARK: - 本机 LLM
-
-    public func findLlm(_ id: LlmModelID) -> LlmModelInfo? {
-        snapshotDirectory(repo: id.huggingFaceRepo).map { LlmModelInfo(id: id, directory: $0) }
-    }
-
-    /// 按内存上限选模型；首选缺失时改用另一个并给出降级原因，都没有抛 modelNotFound。
-    public func resolveLlm(limitMB: Int) throws(InferenceError) -> ResolvedLlm {
-        let preferred = MemoryBudget.llmPlan(limitMB: limitMB)
-        if let info = findLlm(preferred) { return ResolvedLlm(info: info) }
-        let other: LlmModelID = preferred == .qwen3_4B ? .qwen3_1_7B : .qwen3_4B
-        guard let info = findLlm(other) else {
-            throw InferenceError(.modelNotFound, "找不到本机 LLM 模型 \(preferred.rawValue)（目录：\(root.path)）")
-        }
-        return ResolvedLlm(info: info, degradedReason: "缺少 \(Self.shortName(preferred)) 模型，已改用 \(Self.shortName(other))")
-    }
-
-    private static func shortName(_ id: LlmModelID) -> String {
-        switch id {
-        case .qwen3_4B: "4B"
-        case .qwen3_1_7B: "1.7B"
-        }
-    }
-
     private func snapshotDirectory(_ id: ModelID) -> URL? {
-        snapshotDirectory(repo: id.huggingFaceRepo)
-    }
-
-    private func snapshotDirectory(repo name: String) -> URL? {
         let fm = FileManager.default
-        let repo = root.appendingPathComponent("models--" + name.replacingOccurrences(of: "/", with: "--"))
+        let repo = root.appendingPathComponent("models--" + id.huggingFaceRepo.replacingOccurrences(of: "/", with: "--"))
         let blobs = (try? fm.contentsOfDirectory(atPath: repo.appendingPathComponent("blobs").path)) ?? []
         if blobs.contains(where: { $0.hasSuffix(".incomplete") }) { return nil }
         let snapshotsDir = repo.appendingPathComponent("snapshots")

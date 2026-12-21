@@ -10,8 +10,8 @@ let schedulerLog = Logger(subsystem: "org.audiowright.inference", category: "Sch
 
 public enum MemoryPressureLevel: Sendable { case warning, critical }
 
-/// 调度者：按内存预算启动 0–4 个 TTS 工作进程和最多 1 个 LLM 工作进程，先进先出派发请求。
-/// 派发与事件处理见 Scheduler+Dispatch.swift；LLM 见 Scheduler+Llm.swift；取消见 Scheduler+Cancel.swift；
+/// 调度者：按内存预算启动 0–4 个工作进程，先进先出派发合成请求。
+/// 派发与事件处理见 Scheduler+Dispatch.swift；取消见 Scheduler+Cancel.swift；
 /// 崩溃重试、通道收缩、内存压力、空闲回收见 Scheduler+Lifecycle.swift。
 public actor Scheduler {
     typealias Reply = CheckedContinuation<Result<SynthesisOutput, InferenceError>, Never>
@@ -47,13 +47,9 @@ public actor Scheduler {
         var workerID: Int?
         /// 执行中被取消：等工作进程确认的截止时间。非空时请求一律以 .cancelled 结束。
         var cancelDeadline: ContinuousClock.Instant?
-        /// 到达顺序（TTS 与 LLM 共用一个计数），决定预算不足时轮到哪一类。
-        var seq = 0
     }
 
     let launcher: any WorkerLauncher
-    /// 启动 aw-llm-worker；nil 表示服务包里没有 LLM 工作进程。
-    let llmLauncher: (any WorkerLauncher)?
     let catalog: @Sendable (URL) -> ModelCatalog
     let now: @Sendable () -> ContinuousClock.Instant
     let idleTimeout: Duration
@@ -76,24 +72,13 @@ public actor Scheduler {
     var pressureUntil: ContinuousClock.Instant?
     /// 先于 submit 到达的取消（XPC 的 synthesize 和 cancel 处理顺序不保证），按记下的先后排列。
     var earlyCancels: [(id: String, at: ContinuousClock.Instant)] = []
-    /// 下一个请求的到达序号。
-    var nextSeq = 0
 
-    // LLM（见 Scheduler+Llm.swift）
-    /// configure 按内存上限选定的 LLM 模型；找不到时为 nil，错误记在 llmConfigError。
-    var llmConfigured: ResolvedLlm?
-    var llmConfigError: InferenceError?
-    var llmWorker: LlmWorker?
-    var llmQueue: [String] = []
-    var llmPending: [String: LlmPending] = [:]
-
-    public init(launcher: any WorkerLauncher, llmLauncher: (any WorkerLauncher)? = nil,
+    public init(launcher: any WorkerLauncher,
                 catalog: @escaping @Sendable (URL) -> ModelCatalog = { ModelCatalog(root: $0) },
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
                 idleTimeout: Duration = .seconds(600), cancelGrace: Duration = .seconds(2),
                 pressureRecovery: Duration = .seconds(300)) {
         self.launcher = launcher
-        self.llmLauncher = llmLauncher
         self.catalog = catalog
         self.now = now
         self.idleTimeout = idleTimeout
@@ -103,17 +88,15 @@ public actor Scheduler {
 
     deinit {
         for worker in workers.values { worker.eventTask?.cancel() }
-        llmWorker?.eventTask?.cancel()
-        let released = InferenceError(.serviceUnavailable, "调度者已释放")
-        for item in pending.values { item.reply.resume(returning: .failure(released)) }
-        for item in llmPending.values { item.reply.resume(returning: .failure(released)) }
+        for item in pending.values {
+            item.reply.resume(returning: .failure(InferenceError(.serviceUnavailable, "调度者已释放")))
+        }
     }
 
     // MARK: - 公开 API
 
     public func configure(_ config: ServiceConfig) -> ServiceStatus {
         self.config = config
-        configureLlm(config)
         do throws(InferenceError) {
             apply(try resolve(config))
         } catch {
@@ -151,18 +134,8 @@ public actor Scheduler {
         let list = workers.values.sorted { $0.id < $1.id }.map {
             WorkerStatus(pid: $0.handle.pid, modelID: $0.model.id, state: $0.state, peakMemoryMB: $0.peakMemoryMB)
         }
-        let llm = llmWorker.map {
-            LlmWorkerStatus(pid: $0.handle.pid, modelID: $0.model.id, state: $0.state, peakMemoryMB: $0.peakMemoryMB)
-        }
         return ServiceStatus(configured: config != nil, modelID: current?.info.id, lanes: effectiveLanes,
-                             degradedReason: current?.degradedReason, queued: queue.count, workers: list,
-                             llmModelID: llmConfigured?.info.id, llmDegradedReason: llmConfigured?.degradedReason,
-                             llmQueued: llmQueue.count, llmWorker: llm)
-    }
-
-    /// 一次 JSON 约束生成（本机 LLM）。排队、互斥驻留见 Scheduler+Llm.swift。
-    public func submitLlm(_ request: LlmRequest) async -> Result<LlmOutput, InferenceError> {
-        await submitLlmRequest(request)
+                             degradedReason: current?.degradedReason, queued: queue.count, workers: list)
     }
 
     /// 内存压力：warning 结束空闲进程；critical 另外把有效通道限为 1，直到 pressureRecovery 之后。
@@ -215,7 +188,7 @@ public actor Scheduler {
         } catch {
             return .failure(error)
         }
-        guard pending[request.id] == nil, llmPending[request.id] == nil else {
+        guard pending[request.id] == nil else {
             return .failure(InferenceError(.invalidRequest, "请求 id 重复：\(request.id)"))
         }
         let model: ModelInfo
@@ -262,7 +235,7 @@ public actor Scheduler {
 
     func enqueue(_ request: SynthesisRequest, model: ModelInfo, reply: Reply) {
         pending[request.id] = Pending(request: request, model: model, explicit: request.model != nil,
-                                      reply: reply, attempts: 0, workerID: nil, seq: takeSeq())
+                                      reply: reply, attempts: 0, workerID: nil)
         queue.append(request.id)
         dispatch()
     }

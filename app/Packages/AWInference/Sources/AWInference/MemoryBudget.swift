@@ -46,23 +46,3 @@ public enum MemoryBudget {
         return LanePlan(modelID: .qwen3CustomVoice0_6B, lanes: 1)
     }
 }
-
-// MARK: - 本机 LLM
-
-extension MemoryBudget {
-    /// LLM 工作进程的估算峰值（MB，设计 §5）。
-    public static func estimatedPeakMB(_ id: LlmModelID) -> Int {
-        switch id {
-        case .qwen3_4B: 3300
-        case .qwen3_1_7B: 2300
-        }
-    }
-
-    /// 4B 只在能与一条 0.6B TTS 通道共存时才选（3300 + 3600 = 6900）；否则 1.7B。
-    /// 16 GB 机器默认上限 8192 → 4B；8 GB 机器 4096 → 1.7B。
-    public static let llm4BThresholdMB = estimatedPeakMB(LlmModelID.qwen3_4B) + estimatedPeakMB(ModelID.qwen3CustomVoice0_6B)
-
-    public static func llmPlan(limitMB: Int) -> LlmModelID {
-        limitMB >= llm4BThresholdMB ? .qwen3_4B : .qwen3_1_7B
-    }
-}

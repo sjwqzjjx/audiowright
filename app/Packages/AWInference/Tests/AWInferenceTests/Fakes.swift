@@ -112,20 +112,6 @@ enum TestModels {
         if incomplete { try Data().write(to: blobs.appendingPathComponent("abc.incomplete")) }
         return repo
     }
-
-    /// 造一个 LLM 模型的 HF 缓存仓库（config.json 只要存在即可）。
-    @discardableResult
-    static func installLlm(_ id: LlmModelID, in root: URL, incomplete: Bool = false) throws -> URL {
-        let fm = FileManager.default
-        let repo = root.appendingPathComponent("models--" + id.huggingFaceRepo.replacingOccurrences(of: "/", with: "--"))
-        let dir = repo.appendingPathComponent("snapshots/s1")
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try Data(#"{"model_type":"qwen3"}"#.utf8).write(to: dir.appendingPathComponent("config.json"))
-        let blobs = repo.appendingPathComponent("blobs")
-        try fm.createDirectory(at: blobs, withIntermediateDirectories: true)
-        if incomplete { try Data().write(to: blobs.appendingPathComponent("x.incomplete")) }
-        return repo
-    }
 }
 
 /// 可等待的共享值：每次 update 后唤醒条件已满足的等待者；等待有超时（不轮询）。
@@ -191,16 +177,11 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
     private let terminations = Observed<Int>(0)
     private let exitedFlag = Observed<Bool>(false)
 
-    /// 为 true 时 terminate 只记次数、不发 exited，由测试调用 finishExit() 决定进程何时真正退出
-    /// （模拟 SIGKILL 之后进程还要一会儿才消失、内存还没释放）。
-    private let deferExit: Bool
-
     /// 已经发出 exited（terminate 或 crash）。
     var hasExited: Bool { exitedFlag.current }
 
-    init(pid: Int32, deferExit: Bool = false) {
+    init(pid: Int32) {
         self.pid = pid
-        self.deferExit = deferExit
         (events, continuation) = AsyncStream<WorkerEvent>.makeStream()
     }
 
@@ -217,15 +198,8 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
 
     func terminate() {
         terminations.update { $0 += 1 }
-        if !deferExit { finishExit() }
-    }
-
-    /// 发出 exited（deferExit 时由测试调用；重复调用无效）。
-    func finishExit(status: Int32 = 9) {
-        var first = false
-        exitedFlag.update { if !$0 { $0 = true; first = true } }
-        guard first else { return }
-        continuation.yield(.exited(status: status))
+        exitedFlag.update { $0 = true }
+        continuation.yield(.exited(status: 9))
         continuation.finish()
     }
 
@@ -265,50 +239,11 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
         continuation.yield(.message(.failed(id: id, error: error), payload: Data()))
     }
 
-    var completeIDs: [String] {
-        messages.compactMap { if case .complete(let job) = $0 { job.id } else { nil } }
+    func crash(status: Int32 = 1) {
+        exitedFlag.update { $0 = true }
+        continuation.yield(.exited(status: status))
+        continuation.finish()
     }
-
-    /// 等到收到第 count 条 complete。
-    func waitForComplete(count: Int) async -> Bool {
-        await received.wait { messages in
-            messages.filter { if case .complete = $0 { true } else { false } }.count >= count
-        }
-    }
-
-    func emitCompleted(for id: String, text: String = #"{"ok":true}"#, model: LlmModelID = .qwen3_1_7B,
-                       peakMB: Int = 2100) {
-        let metadata = LlmMetadata(modelID: model, promptTokens: 5, outputTokens: 4, generationSeconds: 0.2,
-                                   workerPeakMemoryMB: peakMB)
-        continuation.yield(.message(.completed(id: id, metadata: metadata), payload: Data(text.utf8)))
-    }
-
-    func crash(status: Int32 = 1) { finishExit(status: status) }
-}
-
-/// 跨启动器的启动记录：每次启动时记下当时还活着的（未退出的）其他进程的种类。
-final class LaunchLog: @unchecked Sendable {
-    struct Entry: Sendable {
-        let kind: String
-        let aliveKinds: [String]
-    }
-
-    private let lock = NSLock()
-    private var workers: [(kind: String, worker: FakeWorker)] = []
-    private var log: [Entry] = []
-
-    var entries: [Entry] { lock.withLock { log } }
-
-    func record(kind: String, worker: FakeWorker) {
-        lock.withLock {
-            let alive = workers.filter { !$0.worker.hasExited }.map(\.kind)
-            log.append(Entry(kind: kind, aliveKinds: alive))
-            workers.append((kind, worker))
-        }
-    }
-
-    /// 有某次启动时另一类进程还活着。
-    var hasOverlap: Bool { entries.contains { entry in entry.aliveKinds.contains { $0 != entry.kind } } }
 }
 
 /// 假启动器：每次 launch 造一个 FakeWorker，记在 launched 里。可以让接下来几次启动抛错。
@@ -320,18 +255,6 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
     private let workers = Observed<[FakeWorker]>([])
     private let failures = Observed<Int>(0)
     private let aliveSnapshots = Observed<[[FakeWorker]]>([])
-    private let kind: String
-    private let log: LaunchLog?
-    private let pidBase: Int32
-
-    private let deferExit: Bool
-
-    init(kind: String = "tts", log: LaunchLog? = nil, pidBase: Int32 = 1000, deferExit: Bool = false) {
-        self.kind = kind
-        self.log = log
-        self.pidBase = pidBase
-        self.deferExit = deferExit
-    }
 
     var launched: [FakeWorker] { workers.current }
 
@@ -349,8 +272,7 @@ final class FakeLauncher: WorkerLauncher, @unchecked Sendable {
         if shouldFail { throw LaunchFailure() }
         let alive = workers.current.filter { !$0.hasExited }
         aliveSnapshots.update { $0.append(alive) }
-        let worker = FakeWorker(pid: pidBase + Int32(workers.current.count), deferExit: deferExit)
-        log?.record(kind: kind, worker: worker)
+        let worker = FakeWorker(pid: Int32(1000 + workers.current.count))
         workers.update { $0.append(worker) }
         return worker
     }
@@ -399,31 +321,5 @@ final class OnceRecorder: @unchecked Sendable {
         _ = await results.wait { current in ids.allSatisfy { current[$0] != nil } }
         let current = results.current
         return ids.allSatisfy { current[$0]?.count == 1 } && Set(current.keys) == Set(ids)
-    }
-}
-
-/// 假 JSON 生成器：返回 {"echo":<user 的字节数>}；user 含 FAIL 抛普通错误，含 TRUNC 抛 generationFailed，
-/// 含 SLOW 时每 10 ms 检查一次取消、共等 2 秒；含 STUBBORN 时忙等 400 ms、不理会取消。
-struct FakeJsonGenerator: JsonGenerator {
-    struct Failure: Error, CustomStringConvertible {
-        var description: String { "假生成器按要求失败" }
-    }
-
-    func generate(_ job: LlmJob) async throws -> LlmGeneration {
-        if job.user.contains("FAIL") { throw Failure() }
-        if job.user.contains("TRUNC") { throw InferenceError(.generationFailed, "输出达到 maxTokens 仍未结束") }
-        if job.user.contains("STUBBORN") {
-            // 模拟不检查取消的生成：忙等 400 ms，期间不理会 Task 取消
-            let deadline = ContinuousClock.now + .milliseconds(400)
-            while ContinuousClock.now < deadline { await Task.yield() }
-            return LlmGeneration(text: #"{"stubborn":true}"#, promptTokens: 7, outputTokens: 3)
-        }
-        if job.user.contains("SLOW") {
-            for _ in 0..<200 {
-                try Task.checkCancellation()
-                try await Task.sleep(for: .milliseconds(10))
-            }
-        }
-        return LlmGeneration(text: #"{"echo":\#(job.user.utf8.count)}"#, promptTokens: 7, outputTokens: 3)
     }
 }

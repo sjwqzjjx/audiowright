@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! LLM 引擎接口（设计 §5）。本机（Swift 推理服务）和 OpenAI 兼容接口都实现它，
+//! LLM 引擎接口（设计 §5）。产品里由 OpenAI 兼容接口实现（测试里有假的），
 //! 选角只通过它调用。
 
 use std::collections::HashMap;
