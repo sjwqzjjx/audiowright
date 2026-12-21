@@ -9,6 +9,7 @@ mod audio_errors;
 mod book_mode;
 mod cache;
 mod casting;
+mod casting_eval;
 mod casting_types;
 mod characters;
 mod cloud;
@@ -37,6 +38,7 @@ pub use casting::{
     CastingJobState, CastingListener, CastingReview, CastingRunner, CastingScope, MergeSuggestion,
     RecentLine, ReviewCharacter, VoiceAssignOptions,
 };
+pub use casting_eval::{CastingEvalItem, casting_eval_fixtures};
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
     voice_catalog, voice_catalog_for, voice_supports_emotion,
