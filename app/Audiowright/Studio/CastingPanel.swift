@@ -221,7 +221,7 @@ private struct CharacterList: View {
                     Text("\(c.lineCount) 句").font(.system(size: 11).monospacedDigit()).foregroundStyle(p.text3)
                 }
                 Spacer()
-                if let confidence = c.avgConfidence {
+                if !c.isNarrator, let confidence = c.avgConfidence {
                     Text("置信 \(Int((confidence * 100).rounded()))%").font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(confidence < 0.6 ? p.amber : p.text3)
                         .help("AI 判给这个角色的台词的平均把握；偏低时建议逐句检查说话人")

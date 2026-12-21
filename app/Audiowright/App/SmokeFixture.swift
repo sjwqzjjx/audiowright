@@ -29,7 +29,7 @@ enum SmokeFixture {
         case .studio, .studioFlat, .drawer, .queue, .settings, .play, .buffering, .skip, .pending, .cache, .cacheDone, .storageError:
             await openStudio(page, model, launch: launch)
         case .castingEmpty, .castingRunning, .castingReview, .speakers, .emotionDisabled, .costConfirm, .consent,
-             .stalled, .cloudBlocked:
+             .stalled, .cloudBlocked, .spendConfirm, .castingRoles:
             await openCasting(page, model)
         case .export, .exportProgress, .exportDone, .exportFailed, .exportLimit:
             await openExport(page, model)

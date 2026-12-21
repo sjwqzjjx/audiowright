@@ -20,7 +20,7 @@ extension SmokeFixture {
             model.settings.openAIBaseURL = "https://llm.example.com/v1"
             model.settings.openAIModel = "example-model"
         }
-        if page == .costConfirm {
+        if page == .costConfirm || page == .spendConfirm {
             model.settings.volcEndpoint = "https://tts.example.com/api/v1/tts"
             try? model.credentials.setSecret("smoke-app", name: CredentialName.volcAppID)
             try? model.credentials.setSecret("smoke-token", name: CredentialName.volcToken)
@@ -40,7 +40,10 @@ extension SmokeFixture {
             await runCasting(model, casting)
         case .consent:
             await model.beginCasting()
-        case .speakers, .emotionDisabled, .costConfirm, .cloudBlocked, .stalled:
+        case .castingRoles:
+            await runCasting(model, casting)
+            await model.applyCasting()
+        case .speakers, .emotionDisabled, .costConfirm, .cloudBlocked, .stalled, .spendConfirm:
             await runCasting(model, casting)
             await model.applyCasting()
             model.inspectorTab = .settings
@@ -69,6 +72,13 @@ extension SmokeFixture {
                 await store.setCharacterVoice(su.id, plainCloud)
             }
             await model.generateBook()
+        case .spendConfirm:
+            // 不经“生成有声书”的费用确认直接排队：渲染器停在费用闸门前，横幅请用户查看费用
+            if let su = store.characters.first(where: { $0.name == "苏晚" }), let plainCloud {
+                await store.setCharacterVoice(su.id, plainCloud)
+            }
+            await model.renderer?.enqueueBook()
+            for _ in 0..<100 where model.renderer?.spendLimitMessage == nil { try? await Task.sleep(for: .milliseconds(100)) }
         case .cloudBlocked:
             if let su = store.characters.first(where: { $0.name == "苏晚" }), let plainCloud {
                 await store.setCharacterVoice(su.id, plainCloud)

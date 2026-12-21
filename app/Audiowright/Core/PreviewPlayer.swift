@@ -79,9 +79,9 @@ final class PreviewPlayer {
         if renderer.isHeldForCasting { return "选角进行中，合成已暂停，暂时不能试听" }
         switch renderer.state {
         case .running, .idle: return nil
-        case .paused: return "合成已暂停，试听停下了：先处理提示或点“继续渲染”"
+        case .paused: return "合成已暂停，不能试听：先处理提示或点“继续渲染”"
         case .stopped: return "渲染器没有在运行"
-        case .engineUnavailable, .storageUnavailable: return "合成暂时不可用，试听停下了"
+        case .engineUnavailable, .storageUnavailable: return "合成暂时不可用，不能试听"
         }
     }
 
