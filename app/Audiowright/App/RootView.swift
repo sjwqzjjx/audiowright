@@ -66,7 +66,7 @@ struct RootView: View {
                 ExportSheet(exporter: exporter)
             }
         } else if let host = model.castingConsentHost {
-            ModalLayer(onClose: { model.castingConsentHost = nil }) { CastingConsentModal(host: host) }
+            ModalLayer(onClose: { Task { await model.declineCastingConsent(useLocal: false) } }) { CastingConsentModal(host: host) }
         } else if let estimate = model.costConfirm {
             ModalLayer(onClose: { model.costConfirm = nil }) { CostConfirmModal(estimate: estimate) }
         }

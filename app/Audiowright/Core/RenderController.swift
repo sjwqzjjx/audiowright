@@ -183,14 +183,14 @@ final class RenderController {
         cloud = cloudTarget
         clearAlerts()
         guard !closed else { return false }
+        let startPaused = wasPaused || pendingPause || isHeldForCasting
+        pendingPause = false
         do {
-            try await launch()
+            try await launch(paused: startPaused)
         } catch {
             lastError = "渲染器没有启动：\(CoreErrorText.message(error))"
             return false
         }
-        if wasPaused || pendingPause || isHeldForCasting { pause() }
-        pendingPause = false
         if stale { await store.refreshAfterStaleChange() }
         return true
     }
@@ -208,7 +208,8 @@ final class RenderController {
         }
     }
 
-    private func launch() async throws {
+    /// paused：建好后、聚焦当前章之前就暂停（暂停中重启、启动窗口里点了暂停、选角中、多人导入等选角）。
+    private func launch(paused: Bool) async throws {
         generation += 1
         let current = generation
         let listener = EventCoalescer { [weak self] events in
@@ -232,6 +233,7 @@ final class RenderController {
         await afterRendererStarted?()
         // 启动期间事件可能已经把状态改成暂停（云端被拦、到上限）或不可用：只从“已停止”改成合成中
         if state == .stopped { state = .running }
+        if paused { pause() }
         // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
         focus(chapter: store.selectedChapterID)
     }

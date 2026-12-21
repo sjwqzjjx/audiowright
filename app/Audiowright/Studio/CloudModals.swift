@@ -27,13 +27,10 @@ struct CastingConsentModal: View {
                 bullet("这本书以后发往同一地址不再询问；地址换了会再问一次。")
             }
             HStack {
-                Button("改用本机模型") {
-                    model.castingConsentHost = nil
-                    model.settings.castingEngine = CastingEngineChoice.local.rawValue
-                }
+                Button("改用本机模型") { Task { await model.declineCastingConsent(useLocal: true) } }
                 .buttonStyle(QuietButtonStyle())
                 Spacer()
-                Button("取消") { model.castingConsentHost = nil }.buttonStyle(GhostButtonStyle())
+                Button("取消") { Task { await model.declineCastingConsent(useLocal: false) } }.buttonStyle(GhostButtonStyle())
                 Button("同意并开始") { Task { await model.confirmCastingConsent() } }.buttonStyle(PrimaryButtonStyle())
             }
         }

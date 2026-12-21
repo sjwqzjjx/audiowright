@@ -121,7 +121,7 @@ private struct RenderActions: View {
                 if renderer?.state == .running { SpinningIcon(size: 14) } else { AWIcon("status-pending", size: 14) }
             }
             .foregroundStyle(p.amber)
-            Text(RenderText.line(renderer, store: store))
+            Text(RenderText.line(renderer, store: store, awaitingCasting: model.awaitingCastingApply))
                 .font(.system(size: 12.5, weight: .medium).monospacedDigit()).foregroundStyle(p.text2).lineLimit(1)
             Button { model.showQueue.toggle() } label: {
                 HStack(spacing: 5) {
