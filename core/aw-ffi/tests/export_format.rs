@@ -383,41 +383,37 @@ async fn export_rejects_bitrate_out_of_range() {
     }
 }
 
-/// 复审 M4：44.1 / 48 kHz 下 ACX / 播客用低于 128 kbps 的码率时照常导出，但给一条警告；
-/// 24 kHz、标准预设、128 kbps 及以上都不警告。
+/// 复审 M4：ACX / 播客用了界面不开放的低码率（44.1 / 48 kHz 低于 128 kbps，24 kHz 立体声低于 64 kbps）
+/// 时照常导出，但给一条警告；24 kHz 单声道、标准预设、够高的码率都不警告。
 #[tokio::test]
-async fn low_bitrate_with_strict_preset_above_24k_warns() {
+async fn low_bitrate_with_strict_preset_warns() {
+    use ExportChannels::{Mono, Stereo};
+    use ExportSampleRate::{Hz24000, Hz44100, Hz48000};
+    use LoudnessPreset::{Acx, Podcast, Standard};
     let f = create();
     ready(&f);
-    let warned = |files: &[ExportedFile]| files[0].warnings.iter().any(|w| w.contains("128 kbps"));
-    for (rate, preset, kbps, want) in [
-        (ExportSampleRate::Hz48000, LoudnessPreset::Podcast, 64, true),
-        (ExportSampleRate::Hz44100, LoudnessPreset::Acx, 96, true),
-        (
-            ExportSampleRate::Hz48000,
-            LoudnessPreset::Podcast,
-            128,
-            false,
-        ),
-        (
-            ExportSampleRate::Hz48000,
-            LoudnessPreset::Standard,
-            64,
-            false,
-        ),
-        (ExportSampleRate::Hz24000, LoudnessPreset::Acx, 64, false),
-    ] {
-        set_format(&f, rate, ExportChannels::Mono, preset);
+    let warned = |files: &[ExportedFile]| files[0].warnings.iter().any(|w| w.contains("码率"));
+    let cases = [
+        (Hz48000, Mono, Podcast, 64, true),
+        (Hz44100, Stereo, Acx, 96, true),
+        (Hz48000, Mono, Podcast, 128, false),
+        (Hz48000, Mono, Standard, 64, false),
+        (Hz24000, Mono, Acx, 48, false),
+        // 24 kHz 立体声 48 kbps：每声道 24 kbps，编码后响度掉约 1.5 LU
+        (Hz24000, Stereo, Podcast, 48, true),
+        (Hz24000, Stereo, Podcast, 64, false),
+    ];
+    for (rate, channels, preset, kbps, want) in cases {
+        set_format(&f, rate, channels, preset);
         let dir = tempfile::tempdir().unwrap();
         let files = try_run(&f, &dir, Arc::new(FakeEncoder::default()), kbps)
             .await
             .expect("导出");
-        assert_eq!(
-            warned(&files),
-            want,
-            "{rate:?} {preset:?} {kbps}：{:?}",
+        let msg = format!(
+            "{rate:?} {channels:?} {preset:?} {kbps}：{:?}",
             files[0].warnings
         );
+        assert_eq!(warned(&files), want, "{msg}");
     }
 }
 

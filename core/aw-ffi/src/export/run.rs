@@ -49,11 +49,24 @@ struct OutputFormat {
 /// 1.33 约 3.0 dB，2.0 约 1.9 dB，2.67 约 0.9～1.7 dB，2.9～4.35 约 0.9 dB，5.3 以上约 0；余量再多留约 0.4 dB。
 /// 注意：码率很低时编码后的峰值主要由信号能量和编码噪声决定，再压低上限几乎没用（实测 48 kHz 立体声
 /// 64 kbps 的播客，上限从 -2 降到 -4.5 dBTP，编码后真峰值都是 -2.1），所以 44.1 / 48 kHz 下
-/// ACX / 播客只开放 ≥ [`MIN_STRICT_BITRATE_ABOVE_NATIVE`] 的码率。
+/// ACX / 播客只开放 ≥ [`MIN_STRICT_BITRATE_ABOVE_NATIVE`] 的码率（见 [`min_strict_bitrate`]）。
 const CODEC_HEADROOM: [(f64, f64); 4] = [(1.65, 3.5), (2.8, 2.5), (4.8, 1.3), (f64::INFINITY, 0.8)];
 
-/// 44.1 / 48 kHz 下 ACX / 播客的最低码率（kbps）：更低时编码后的峰值压不住（界面不开放，接口照常导出但给警告）。
+/// ACX / 播客的最低码率（kbps），更低时界面不开放，接口照常导出但给警告：
+/// 44.1 / 48 kHz 下低于 128 kbps 时编码后的峰值压不住；24 kHz 立体声低于 64 kbps（每声道 24 kbps）时
+/// 编码后响度掉约 1.5 LU（实测 48 kbps 播客 -16.0 → -17.5 LUFS）。24 kHz 单声道不限。
 const MIN_STRICT_BITRATE_ABOVE_NATIVE: u32 = 128;
+const MIN_STRICT_BITRATE_NATIVE_STEREO: u32 = 64;
+
+fn min_strict_bitrate(fmt: OutputFormat, src_rate: u32) -> u32 {
+    if fmt.sample_rate > src_rate {
+        MIN_STRICT_BITRATE_ABOVE_NATIVE
+    } else if fmt.channels > 1 {
+        MIN_STRICT_BITRATE_NATIVE_STEREO
+    } else {
+        0
+    }
+}
 
 fn codec_headroom_db(fmt: OutputFormat) -> f64 {
     let per_khz = f64::from(fmt.bitrate_kbps) * 1000.0 / f64::from(fmt.sample_rate.max(1));
@@ -90,21 +103,20 @@ fn master_spec(preset: LoudnessPreset, fmt: OutputFormat) -> aw_dsp::MasterSpec 
     }
 }
 
-/// 44.1 / 48 kHz 下 ACX / 播客用了过低的码率时的警告（界面不会给这样的组合，只有直接调接口才会碰到）。
+/// ACX / 播客用了过低的码率时的警告（界面不会给这样的组合，只有直接调接口才会碰到）。
 fn low_bitrate_warning(preset: LoudnessPreset, fmt: OutputFormat, src_rate: u32) -> Option<String> {
-    let strict = preset != LoudnessPreset::Standard;
-    (strict && fmt.sample_rate > src_rate && fmt.bitrate_kbps < MIN_STRICT_BITRATE_ABOVE_NATIVE)
-        .then(|| {
-            format!(
-                "码率 {} kbps 低于 {MIN_STRICT_BITRATE_ABOVE_NATIVE} kbps：{} Hz 下编码后的峰值可能超出{}的要求，建议改用 {MIN_STRICT_BITRATE_ABOVE_NATIVE} kbps 或更高",
-                fmt.bitrate_kbps,
-                fmt.sample_rate,
-                match preset {
-                    LoudnessPreset::Acx => "ACX",
-                    _ => "播客",
-                }
-            )
-        })
+    let min = min_strict_bitrate(fmt, src_rate);
+    let name = match preset {
+        LoudnessPreset::Standard => return None,
+        LoudnessPreset::Acx => "ACX",
+        LoudnessPreset::Podcast => "播客",
+    };
+    (fmt.bitrate_kbps < min).then(|| {
+        format!(
+            "码率 {} kbps 低于 {min} kbps：{} Hz {} 声道下编码后的峰值或响度可能达不到{name}的要求，建议改用 {min} kbps 或更高",
+            fmt.bitrate_kbps, fmt.sample_rate, fmt.channels
+        )
+    })
 }
 
 /// 按码率预估 `ms` 毫秒音频的字节数（含余量）。
