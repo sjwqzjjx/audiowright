@@ -200,7 +200,8 @@ final class M2AcceptanceTests: XCTestCase {
         let sampler = ProcessSampler()
         sampler.start()
         let started = Date()
-        let run = try await M2Flow.castAndRender(model: m, recorder: recorder, sample: sample, out: out, label: "8GB 英文第 1 章")
+        let run = try await M2Flow.castAndRender(model: m, recorder: recorder, sample: sample, out: out, label: "8GB 英文第 1 章",
+                                              abandonOnCastingFailure: true)
         let exportRoot = try M2Flow.outputDirectory().appendingPathComponent("export", isDirectory: true)
         let exported = try await M2Flow.export(run, to: exportRoot.appendingPathComponent("8gb-en-ch1"), variant: "标准 24k 单声道") { _ in }
         let wall = Date().timeIntervalSince(started)
@@ -209,9 +210,10 @@ final class M2AcceptanceTests: XCTestCase {
         M2Flow.assertCasting(run, minDistinctVoices: nil, requireEmotion: false)
         XCTAssertEqual(exported.sampleRate, 24_000)
         print(String(format: "M2-METRIC 8gb 采样 %d 次（约 50 ms 一次），LLM 与 TTS 同时存在 %d 次，合计峰值 %d MB（服务 %d、TTS %d、LLM %d），"
-                     + "全流程 %.1f s（选角 %.1f s，渲染 %.1f s），%u 句，失败 %u，音频 %.1f s",
+                     + "全流程 %.1f s（选角 %.1f s%@，渲染 %.1f s），%u 句，失败 %u，音频 %.1f s",
                      report.samples, report.overlaps, report.peakTotalMB, report.peakServiceMB, report.peakTtsMB, report.peakLlmMB,
-                     wall, run.castingSeconds, run.renderSeconds, run.book.total, run.book.failed, run.timelines.reduce(0, +)))
+                     wall, run.castingSeconds, run.castingFailure == nil ? "" : "，选角失败已放弃", run.renderSeconds, run.book.total, run.book.failed, run.timelines.reduce(0, +)))
+        XCTAssertNil(run.castingFailure, "本机 1.7B 选角应能跑完")
         XCTAssertTrue(report.sawLlm, "采样应看到 LLM 工作进程")
         XCTAssertTrue(report.sawTts, "采样应看到 TTS 工作进程")
         XCTAssertEqual(report.overlaps, 0, "LLM 与 TTS 工作进程从未同时存在")

@@ -47,6 +47,8 @@ struct M2BookRun {
     let castingResumes: Int
     let retried: Int
     let applied: ApplyCastingResult?
+    /// 选角跑不通、放弃后照常合成时的原因（只在 abandonOnCastingFailure 时出现）。
+    let castingFailure: String?
 }
 
 /// 导出的一份 M4B 的实测。
@@ -159,7 +161,7 @@ enum M2Flow {
 
     /// 导入 → 多人演播 → 自动选角 → 审核全部接受 → 自动分配声音 → 全部渲染。导出另做。
     static func castAndRender(model: AppModel, recorder: RecordingTtsEngine, sample: URL, out: URL,
-                              label: String) async throws -> M2BookRun {
+                              label: String, abandonOnCastingFailure: Bool = false) async throws -> M2BookRun {
         // 1. 导入向导：最后一步选“多人演播”
         let importer = ImportStore(projectsDirectory: out.appendingPathComponent("projects", isDirectory: true))
         await importer.open(sample)
@@ -177,22 +179,39 @@ enum M2Flow {
             print("M2-INFO \(label) 首次发送确认弹出（主机名已隐去，长度 \(host.count)），确认发送")
             await model.confirmCastingConsent()
         }
-        let resumes = try await waitCastingReview(model, label: label)
+        var resumes = 0
+        var castingFailure: String?
+        do {
+            resumes = try await waitCastingReview(model, label: label)
+        } catch let failure as M2AcceptanceFailure where abandonOnCastingFailure {
+            // 选角跑不通：像用户点“放弃选角”一样放弃，照常合成，继续量内存（选角失败另记为不通过）
+            castingFailure = failure.message
+            resumes = 3
+        }
         let castingSeconds = Date().timeIntervalSince(castStart)
         let casting = try XCTUnwrap(model.casting)
-        let review = try XCTUnwrap(casting.review)
-        print("M2-INFO \(label) 待审核：新角色 \(review.characters.count) 个，合并建议 \(review.mergeSuggestions.count) 条，选角 \(String(format: "%.1f", castingSeconds)) s")
-
-        // 3. 审核全部接受 → 应用（自动分配声音）→ 整书合成
-        casting.acceptAll()
-        let renderStart = Date()
-        await model.applyCasting()
-        let applied = casting.lastApplied
-        if let error = casting.error { throw M2AcceptanceFailure("\(label) 应用选角失败：\(error)") }
+        let renderStart: Date
+        var applied: ApplyCastingResult?
+        if let castingFailure {
+            print("M2-INFO \(label) 选角失败，放弃选角后照常合成：\(castingFailure)")
+            await casting.cancel()
+            model.stopAwaitingCasting()
+            renderStart = Date()
+            await model.generateBook()
+        } else {
+            let review = try XCTUnwrap(casting.review)
+            print("M2-INFO \(label) 待审核：新角色 \(review.characters.count) 个，合并建议 \(review.mergeSuggestions.count) 条，选角 \(String(format: "%.1f", castingSeconds)) s")
+            // 3. 审核全部接受 → 应用（自动分配声音）→ 整书合成
+            casting.acceptAll()
+            renderStart = Date()
+            await model.applyCasting()
+            applied = casting.lastApplied
+            if let error = casting.error { throw M2AcceptanceFailure("\(label) 应用选角失败：\(error)") }
+        }
         if model.costConfirm != nil { throw M2AcceptanceFailure("\(label) 只有本机声音却弹了费用确认") }
         let store = try XCTUnwrap(model.project)
         let renderer = try XCTUnwrap(model.renderer)
-        XCTAssertEqual(store.narrationMode, .multi, "\(label) 应用后是多人模式")
+        if castingFailure == nil { XCTAssertEqual(store.narrationMode, .multi, "\(label) 应用后是多人模式") }
 
         // 4. 等全部渲染完；失败句像用户点“重试”一样重做一轮
         var failed = try await waitRendered(store, renderer, label: label)
@@ -217,7 +236,7 @@ enum M2Flow {
                          dialogue: segments.filter { $0.kind == .dialogue }, calls: recorder.calls,
                          narrated: narrated, timelines: timelines.map { Double($0.durationMs) / 1000 }, book: book,
                          castingSeconds: castingSeconds, renderSeconds: renderSeconds, castingResumes: resumes,
-                         retried: retried, applied: applied)
+                         retried: retried, applied: applied, castingFailure: castingFailure)
     }
 
     // MARK: - 断言与报告
@@ -273,6 +292,8 @@ enum M2Flow {
     /// 整本导出一份 M4B 并核对：时长 = 时间线之和（每章 < 1 帧）、章节数、采样率、声道。
     static func export(_ run: M2BookRun, to dir: URL, variant: String,
                        configure: (ExportController) -> Void) async throws -> M2ExportCheck {
+        // 同名成品已存在时导出会改名“（2）”：先清掉上一次的成品
+        try? FileManager.default.removeItem(at: dir)
         let exporter = ExportController(store: run.store, directory: dir)
         exporter.split = .wholeBook
         configure(exporter)
