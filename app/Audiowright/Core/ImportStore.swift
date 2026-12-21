@@ -23,6 +23,10 @@ final class ImportStore {
     var structure: ProjectStructure = .flat
     var language = "zh"
     var voiceID = VoiceCatalog.defaultID
+    /// 单人朗读 / 多人演播；进最后一步时按推荐预选，用户改过之后不再跟着推荐变。
+    private(set) var narrationMode: NarrationMode = .single
+    private(set) var advice: NarrationAdvice?
+    @ObservationIgnored private var narrationChosen = false
     var destinationDirectory: URL
     var editError: String?
     var progress: (done: UInt32, total: UInt32) = (0, 0)
@@ -81,6 +85,9 @@ final class ImportStore {
             language = preview.language
             voiceID = VoiceCatalog.ordered(for: preview.language).first?.id ?? VoiceCatalog.defaultID
             selectedNodeID = nil
+            advice = nil
+            narrationChosen = false
+            narrationMode = .single
             phase = .ready
             step = 1
         } catch {
@@ -110,10 +117,15 @@ final class ImportStore {
         let relay = ProgressRelay { [weak self] done, total in self?.progress = (done, total) }
         let options = ProjectCreateOptions(structure: structure, language: language)
         let voice = voiceID
+        let mode = narrationMode
         do {
             try FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
             let summary = try await session.createProject(dest: dest.path, options: options, listener: relay, cancel: token)
-            try await Task.detached { _ = try Project.open(path: summary.path).setDefaultVoiceId(voiceId: voice) }.value
+            try await Task.detached {
+                let project = try Project.open(path: summary.path)
+                _ = try project.setDefaultVoiceId(voiceId: voice)
+                _ = try project.setNarrationMode(mode: mode)
+            }.value
             phase = .done(summary)
             return summary
         } catch ProjectError.Cancelled {
@@ -127,6 +139,22 @@ final class ImportStore {
     }
 
     func cancel() { cancelToken?.cancel() }
+
+    // MARK: - 单人 / 多人
+
+    /// 进最后一步前：按当前分章（只算朗读章）统计引号台词，给出推荐；用户没选过时预选推荐。
+    func prepareNarrationChoice() async {
+        guard let session else { return }
+        let stats = await Task.detached { session.dialogueStats() }.value
+        let fresh = NarrationAdvice(stats)
+        advice = fresh
+        if !narrationChosen { narrationMode = fresh.mode }
+    }
+
+    func chooseNarration(_ mode: NarrationMode) {
+        narrationMode = mode
+        narrationChosen = true
+    }
 }
 
 /// 建项目进度：Rust 后台线程回调，转到主线程。

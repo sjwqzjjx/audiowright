@@ -71,6 +71,8 @@ final class RenderController {
     @ObservationIgnored private var generation = 0
     /// 测试钩子：渲染器已建好、还没改状态时调用（用来复现启动时的事件竞态）。
     @ObservationIgnored var afterRendererStarted: (@MainActor () async -> Void)?
+    /// 测试钩子：渲染器在后台建好、还没赋值时调用（复现赋值之前的事件竞态）。
+    @ObservationIgnored var beforeRendererAssigned: (@MainActor () async -> Void)?
     /// 启动渲染器的次数（测试用来确认真的重启了）。
     @ObservationIgnored private(set) var launchCount = 0
     @ObservationIgnored private var closed = false
@@ -183,14 +185,14 @@ final class RenderController {
         cloud = cloudTarget
         clearAlerts()
         guard !closed else { return false }
+        let startPaused = wasPaused || pendingPause || isHeldForCasting
+        pendingPause = false
         do {
-            try await launch()
+            try await launch(paused: startPaused)
         } catch {
             lastError = "渲染器没有启动：\(CoreErrorText.message(error))"
             return false
         }
-        if wasPaused || pendingPause || isHeldForCasting { pause() }
-        pendingPause = false
         if stale { await store.refreshAfterStaleChange() }
         return true
     }
@@ -208,7 +210,8 @@ final class RenderController {
         }
     }
 
-    private func launch() async throws {
+    /// paused：建好后、聚焦当前章之前就暂停（暂停中重启、启动窗口里点了暂停、选角中、多人导入等选角）。
+    private func launch(paused: Bool) async throws {
         generation += 1
         let current = generation
         let listener = EventCoalescer { [weak self] events in
@@ -221,17 +224,20 @@ final class RenderController {
         let engine = engine
         let cloud = cloud
         let secrets = secrets
-        renderer = try await Task.detached {
+        let made = try await Task.detached {
             if let cloud, let secrets {
                 return try Renderer.startWithCloud(project: project, engine: engine, listener: listener, config: config,
                                                    cloud: cloud, secrets: secrets)
             }
             return try Renderer.start(project: project, engine: engine, listener: listener, config: config)
         }.value
+        await beforeRendererAssigned?()
+        renderer = made
         launchCount += 1
         await afterRendererStarted?()
         // 启动期间事件可能已经把状态改成暂停（云端被拦、到上限）或不可用：只从“已停止”改成合成中
         if state == .stopped { state = .running }
+        if paused { pause() }
         // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
         focus(chapter: store.selectedChapterID)
     }
@@ -247,16 +253,21 @@ final class RenderController {
     // MARK: - 选角期间
 
     /// 选角开始：暂停渲染并保持（用户点的“继续”被拒），再等在飞的句子合成完（最多 drainTimeout），LLM 才开始。
-    func holdForCasting(drainTimeout: Duration = .seconds(120)) async {
+    /// 返回是否等到清空（false = 超时，记进事件日志）。
+    @discardableResult
+    func holdForCasting(drainTimeout: Duration = .seconds(120)) async -> Bool {
         beginCastingHold()
         // 在飞的句子以库里的“合成中”为准（渲染器提交前先写库，事件要晚 100 毫秒才到）
         let project = store.project
         let deadline = ContinuousClock.now + drainTimeout
         while renderer != nil, ContinuousClock.now < deadline {
             let rendering = try? await Task.detached { try project.bookRenderStatus().rendering }.value
-            if rendering ?? 0 == 0 { return }
+            if rendering ?? 0 == 0 { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
+        guard renderer != nil else { return true }
+        eventLog.note("casting_drain_timeout")
+        return false
     }
 
     /// 暂停并保持（同步部分）。用户已经暂停时不记为选角暂停，选角结束后也不自动继续。

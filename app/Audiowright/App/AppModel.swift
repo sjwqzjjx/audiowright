@@ -51,6 +51,8 @@ final class AppModel {
     var costConfirm: CloudCostEstimate?
     /// 确认费用之后做什么。
     @ObservationIgnored var costConfirmAction: CostConfirmAction = .generateBook
+    /// 多人演播导入：渲染器暂停着等选角审核应用，应用后整书合成；放弃选角时照常继续。
+    var awaitingCastingApply = false
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?
     /// 设置 → 存放位置 → 清理缓存（针对当前打开的项目）。

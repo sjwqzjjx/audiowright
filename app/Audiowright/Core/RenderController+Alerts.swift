@@ -30,10 +30,10 @@ extension RenderController {
         }
     }
 
-    /// 渲染器已经自己暂停了：状态跟着显示“已暂停”。启动窗口里（状态还是“已停止”）也一样，
-    /// launch 看到已暂停就不再改回合成中，横幅和底部状态只有这一个来源。
+    /// 渲染器已经自己暂停了：状态跟着显示“已暂停”。启动窗口里（状态还是“已停止”，渲染器甚至还没赋值）
+    /// 也一样：事件已按代次确认来自当前渲染器，launch 看到已暂停就不再改回合成中。
     private func pauseForAlert() {
-        guard isRunning, state == .running || state == .idle || state == .stopped else { return }
+        guard state == .running || state == .idle || state == .stopped else { return }
         state = .paused
         pausedForAlert = true
     }
@@ -47,9 +47,14 @@ extension RenderController {
     }
 
     /// 提高了上限（确认了费用）之后继续。
+    /// 选角保持期间不能马上继续：记为“选角结束后继续”。
     func resumeAfterSpendLimit() {
         spendLimitMessage = nil
         spendLimitMicro = nil
+        if isHeldForCasting {
+            pausedForCasting = true
+            return
+        }
         resume()
     }
 

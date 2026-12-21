@@ -104,7 +104,7 @@ struct InspectorView: View {
     private var queueSummary: some View {
         VStack(alignment: .leading, spacing: 9) {
             ProgressBar(value: store.bookFraction, tint: p.amber)
-            Text(RenderText.line(model.renderer, store: store)).font(.system(size: 12)).foregroundStyle(p.text2)
+            Text(RenderText.line(model.renderer, store: store, awaitingCasting: model.awaitingCastingApply)).font(.system(size: 12)).foregroundStyle(p.text2)
                 .fixedSize(horizontal: false, vertical: true)
             Button { model.showQueue.toggle() } label: {
                 Text(model.showQueue ? "收起队列面板" : "打开队列面板").frame(maxWidth: .infinity)

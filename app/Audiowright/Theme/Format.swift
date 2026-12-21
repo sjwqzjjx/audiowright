@@ -39,6 +39,15 @@ enum Format {
     static func percent(_ fraction: Double) -> String { "\(Int((max(0, min(1, fraction)) * 100).rounded(.down)))%" }
 
     /// 微元 → 输入框里的元（最多两位小数，去掉末尾的 0）：5_000_000 → "5"，1_250_000 → "1.25"
+    /// 元，保留到微元（设置页回填用：四舍五入到分再保存会悄悄改掉金额）。
+    static func yuanExact(micro: UInt64) -> String {
+        let whole = micro / 1_000_000, frac = micro % 1_000_000
+        guard frac > 0 else { return "\(whole)" }
+        var digits = String(format: "%06llu", frac)
+        while digits.hasSuffix("0") { digits.removeLast() }
+        return "\(whole).\(digits)"
+    }
+
     static func yuan(micro: UInt64) -> String {
         let cents = (micro + 5_000) / 10_000
         let whole = cents / 100, frac = cents % 100

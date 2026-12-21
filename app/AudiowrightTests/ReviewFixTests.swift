@@ -194,6 +194,79 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(spend.limitMicroYuan, spend.spentMicroYuan + estimate.costMicroYuan, "确认的额度就是本书上限")
     }
 
+    // MARK: - 复审 N-I1：先撞上闸门，再从别的入口确认费用
+
+    /// 等这句离开“待合成”：确认后真的开始合成（.invalid 地址会很快失败）。
+    private func waitStarted(_ store: ProjectStore, _ id: Int64, _ path: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            await store.reloadSegment(id)
+            let status = store.segment(id)?.status
+            if status == .rendering || status == .failed || status == .ready { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("\(path)：云端句没有开始合成")
+    }
+
+    func testConfirmingGenerateAfterGateResumesRendering() async throws {
+        let (m, store) = try await open { self.cloudReady($0) }
+        let id = try await cloudLine(store)
+        m.afterEdit()
+        try await assertGated(m, store, id, "打开书先撞上闸门")
+        await m.generateBook()
+        XCTAssertNotNil(m.costConfirm)
+        await m.confirmCost()
+        let renderer = try XCTUnwrap(m.renderer)
+        XCTAssertNil(renderer.spendLimitMessage, "确认后不能还说费用没确认")
+        XCTAssertNotEqual(renderer.state, .paused)
+        try await waitStarted(store, id, "生成有声书")
+    }
+
+    func testConfirmingExportRangeAfterGateResumesRendering() async throws {
+        let (m, store) = try await open { self.cloudReady($0) }
+        let id = try await cloudLine(store)
+        m.afterEdit()
+        try await assertGated(m, store, id, "打开书先撞上闸门")
+        m.showExport()
+        await m.renderExportRange()
+        XCTAssertNotNil(m.costConfirm)
+        await m.confirmCost()
+        XCTAssertNil(m.renderer?.spendLimitMessage)
+        try await waitStarted(store, id, "导出范围")
+    }
+
+    /// 复审 N-M3：选角保持期间确认费用，选角结束后要接着合成。
+    func testConfirmingCostWhileCastingResumesAfterCasting() async throws {
+        let (m, store) = try await open { self.cloudReady($0) }
+        let id = try await cloudLine(store)
+        m.afterEdit()
+        try await assertGated(m, store, id, "先撞上闸门")
+        llm = ScriptedCastingLlm(holdAfter: 0)
+        await m.beginCasting()
+        await m.reviewCostToResume()
+        await m.confirmCost()
+        await m.casting?.cancel()
+        try await waitStarted(store, id, "选角结束后")
+    }
+
+    // MARK: - 复审 N-I2：等清空时关书
+
+    func testClosingBookWhileCastingWaitsNeverStartsLlm() async throws {
+        let tts = CountingEngine(delay: .milliseconds(1_500))
+        let probe = ProbeLlm(inner: ScriptedCastingLlm()) { tts.inFlight }
+        llm = probe
+        let (m, _) = try await open(engine: tts)
+        try await waitUntil("有句子在合成") { tts.inFlight > 0 }
+        let casting = try XCTUnwrap(m.casting)
+        let starting = Task { await m.beginCasting() }
+        try await waitUntil("显示运行中") { casting.phase == .running }
+        await m.closeProject()
+        await starting.value
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertNil(probe.inFlightAtFirstCall, "书关了，选角不能再启动")
+        XCTAssertNotEqual(casting.phase, .running)
+    }
+
     // MARK: - I-1 选角时 LLM 与 TTS 不同时驻留
 
     func testResumeIsRejectedWhileCasting() async throws {
@@ -257,6 +330,19 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(renderer.state, .paused, "横幅说已暂停，状态也必须是已暂停")
     }
 
+    /// 复审 N-M1：事件比“渲染器赋值”还早到主线程。
+    func testBlockedEventBeforeRendererAssignedKeepsPausedState() async throws {
+        let (m, store) = try await open { $0.cloudSpendLimitMicro = 100_000_000 }
+        _ = try await cloudLine(store)
+        await m.renderer?.enqueueBook()
+        try await waitUntil("第一次被拦") { m.renderer?.cloudBlock != nil }
+        let renderer = try XCTUnwrap(m.renderer)
+        renderer.beforeRendererAssigned = { try? await Task.sleep(for: .milliseconds(500)) }
+        await renderer.restart()
+        try await waitUntil("重启后再被拦") { renderer.cloudBlock != nil }
+        XCTAssertEqual(renderer.state, .paused, "横幅说已暂停，状态也必须是已暂停")
+    }
+
     // MARK: - I-5 试听遇到暂停
 
     func testPreviewRefusesWhenRendererPaused() async throws {
@@ -293,6 +379,15 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertTrue(text.contains("llm_worker=model=qwen3-4b-instruct-2507-4bit state=idle peak_mb=2600"))
         XCTAssertTrue(text.contains("tts_degraded=true"))
         XCTAssertFalse(text.contains("/private"), "降级原因可能带路径，不写进诊断包")
+    }
+
+    /// 复审 N-M5：设置页回填保留到微元，离开时自动保存不会改掉金额。
+    func testExactYuanRoundTrips() {
+        for micro: UInt64 in [0, 5_000, 1_000_000, 20_000_000, 5_123_456, 100] {
+            XCTAssertEqual(Format.micro(yuan: Format.yuanExact(micro: micro)), micro)
+        }
+        XCTAssertEqual(Format.yuanExact(micro: 5_000), "0.005")
+        XCTAssertEqual(Format.yuanExact(micro: 20_000_000), "20")
     }
 
     // MARK: - M-6 发送确认按完整来源

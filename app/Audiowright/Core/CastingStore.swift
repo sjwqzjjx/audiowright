@@ -40,6 +40,10 @@ final class CastingStore {
     @ObservationIgnored private var runner: CastingRunner?
     /// 显示“运行中”但任务还没建好时点了暂停：任务建好后补发。
     @ObservationIgnored private var pendingPause = false
+    /// 书已关：等清空期间关书或换书时，启动作废。
+    @ObservationIgnored private var closed = false
+    /// 运行中的附加说明（例如等合成中的句子超时，选角照常开始）。
+    var notice: String?
     @ObservationIgnored private var startedAt: ContinuousClock.Instant?
     @ObservationIgnored private var batchesAtStart: UInt32 = 0
     @ObservationIgnored private var secondsPerBatch: Double = 10
@@ -116,12 +120,13 @@ final class CastingStore {
         phase = .running
         runningElsewhere = false
         pendingPause = false
+        notice = nil
         onActiveChanged?(true)
         await beforeRun?()
-        guard phase == .running else { return }
+        guard phase == .running, !closed else { return }
         do {
             let made = try await Task.detached { try make(project, bridge) }.value
-            if phase == .running {
+            if phase == .running, !closed {
                 runner = made
                 if pendingPause { made.pause() }
                 pendingPause = false
@@ -196,8 +201,13 @@ final class CastingStore {
         acceptedMerges = []
     }
 
-    /// 关闭项目前：停掉运行中的任务（记为已暂停，下次可续跑）。
+    /// 关闭项目前：停掉运行中的任务（记为已暂停，下次可续跑）。还在等渲染器清空、任务没建好时，
+    /// 让启动作废，并断开对 AppModel 的回调（之后的渲染器属于别的书）。
     func shutdown() async {
+        closed = true
+        onActiveChanged = nil
+        beforeRun = nil
+        if runner == nil, phase == .running, !runningElsewhere { phase = .paused(nil) }
         guard let r = runner else { return }
         runner = nil
         await r.shutdown()

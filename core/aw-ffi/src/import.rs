@@ -54,6 +54,17 @@ pub struct PreviewNode {
     pub maybe_front: bool,
 }
 
+/// 朗读章里的引号台词统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct DialogueStats {
+    /// 引号台词片段数。
+    pub dialogue_segments: u32,
+    /// 台词里的文字数。
+    pub dialogue_chars: u64,
+    /// 朗读章的文字数。
+    pub total_chars: u64,
+}
+
 /// PDF 书签（PDFKit 的 outline，先序排列）。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PdfOutlineEntry {
@@ -188,6 +199,29 @@ impl ImportSession {
             .chars()
             .take(limit)
             .collect())
+    }
+
+    /// 朗读章里的引号台词统计（只数文字，不数标点、引号和空白）。向导据此推荐单人 / 多人。
+    pub fn dialogue_stats(&self) -> DialogueStats {
+        let book = match self.book.lock() {
+            Ok(book) => book,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut stats = DialogueStats::default();
+        for node in book.preview.chapters().filter(|n| n.narrate) {
+            for paragraph in book.chapter_paragraphs(node) {
+                for (kind, piece) in aw_text::split_quotes(paragraph) {
+                    let chars = piece.chars().filter(|c| c.is_alphanumeric()).count();
+                    let chars = u64::try_from(chars).unwrap_or(u64::MAX);
+                    stats.total_chars = stats.total_chars.saturating_add(chars);
+                    if kind == aw_text::SegmentKind::Dialogue && chars > 0 {
+                        stats.dialogue_chars = stats.dialogue_chars.saturating_add(chars);
+                        stats.dialogue_segments = stats.dialogue_segments.saturating_add(1);
+                    }
+                }
+            }
+        }
+        stats
     }
 
     pub fn merge_into_previous(&self, node_id: u32) -> Result<ImportPreview, ImportError> {

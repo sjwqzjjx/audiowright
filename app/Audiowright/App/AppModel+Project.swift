@@ -15,7 +15,8 @@ extension AppModel {
     }
 
     /// 打开项目：先停掉旧项目的渲染器，再打开、记入书架、启动渲染器（排当前章）。
-    func open(url: URL) async {
+    /// holdRendering：渲染器启动即暂停（多人演播导入后先选角）。
+    func open(url: URL, holdRendering: Bool = false) async {
         guard !isOpening else { return }
         isOpening = true
         defer { isOpening = false }
@@ -27,8 +28,8 @@ extension AppModel {
             currentRecentID = recents.items.first { $0.path == url.standardizedFileURL.path }?.id
             go(.studio)
             banner = nil
-            await applySpendLimit(to: store)
-            await startRenderer(for: store)
+            let limited = await applySpendLimit(to: store)
+            await startRenderer(for: store, paused: holdRendering, spendLimitWritten: limited)
             makePlayer(for: store)
             await attachCasting(to: store)
         } catch {
@@ -36,11 +37,12 @@ extension AppModel {
         }
     }
 
-    private func startRenderer(for store: ProjectStore) async {
+    private func startRenderer(for store: ProjectStore, paused: Bool, spendLimitWritten: Bool) async {
         let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile,
-                                          cloud: settings.cloudRenderOptions(secrets: credentials), secrets: credentials)
+                                          cloud: cloudOptions(spendLimitWritten: spendLimitWritten), secrets: credentials)
         renderer = controller
         controller.queueVisible = showQueue
+        if paused { controller.pause() }
         // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
         await controller.start()
     }
@@ -55,6 +57,7 @@ extension AppModel {
         await casting?.shutdown()
         casting = nil
         castingConsentHost = nil
+        awaitingCastingApply = false
         costConfirm = nil
         player?.shutdown()
         player = nil
@@ -126,10 +129,16 @@ extension AppModel {
     }
 
     /// 建项目完成：关掉向导、打开新项目。
-    func finishImport(_ summary: ProjectSummary) async {
+    /// 多人演播：渲染器先暂停，自动开始选角（OpenAI 兼容先走发送确认）；审核应用后再整书合成（费用确认照常）。
+    func finishImport(_ summary: ProjectSummary, narration: NarrationMode = .single) async {
         sheet = nil
         importStore = nil
-        await open(url: URL(fileURLWithPath: summary.path, isDirectory: true))
+        let multi = narration == .multi
+        await open(url: URL(fileURLWithPath: summary.path, isDirectory: true), holdRendering: multi)
+        guard multi, project != nil else { return }
+        awaitingCastingApply = true
+        inspectorTab = .casting
+        await beginCasting()
     }
 
     func closeImport() {

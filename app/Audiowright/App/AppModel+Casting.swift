@@ -10,7 +10,12 @@ extension AppModel {
     func attachCasting(to store: ProjectStore) async {
         let c = CastingStore(store: store)
         c.onActiveChanged = { [weak self] active in self?.castingActiveChanged(active) }
-        c.beforeRun = { [weak self] in await self?.renderer?.holdForCasting() }
+        c.beforeRun = { [weak self, weak c] in
+            guard let renderer = self?.renderer, renderer.store === store else { return }
+            if await !renderer.holdForCasting() {
+                c?.notice = "等合成中的句子超过 2 分钟，选角已照常开始，这段时间内存占用会偏高"
+            }
+        }
         casting = c
         await c.load()
         // App 崩溃遗留的“进行中”已读成暂停；真在跑的只有本进程启动的任务
@@ -22,6 +27,26 @@ extension AppModel {
             renderer.beginCastingHold()
         } else {
             renderer.releaseCastingHold()
+            // 多人导入的自动选角被放弃（或没启动起来）：不再等审核，照常合成
+            if awaitingCastingApply, casting?.phase == .idle { stopAwaitingCasting() }
+        }
+    }
+
+    /// 不再等选角：放开导入时暂停的渲染器。
+    func stopAwaitingCasting() {
+        guard awaitingCastingApply else { return }
+        awaitingCastingApply = false
+        renderer?.resume()
+    }
+
+    /// 发送确认里点“取消”：多人导入时不再等选角。“改用本机模型”：换成本机后直接开始。
+    func declineCastingConsent(useLocal: Bool) async {
+        castingConsentHost = nil
+        if useLocal {
+            settings.castingEngine = CastingEngineChoice.local.rawValue
+            if awaitingCastingApply { await beginCasting() }
+        } else {
+            stopAwaitingCasting()
         }
     }
 
@@ -80,6 +105,10 @@ extension AppModel {
         guard await casting.apply(localOnly: settings.localOnly) else { return }
         await renderer?.restart()
         await store.refreshAfterStaleChange()
+        if awaitingCastingApply {
+            stopAwaitingCasting()
+            await generateBook()
+        }
     }
 
     /// 单人 / 多人切换：已合成的台词过时，重启渲染器。
