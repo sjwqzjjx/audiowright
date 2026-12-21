@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aw_casting::eval::{
-    Fixture, Scoring, load_fixtures, rules_only, run_fixture, score, score_with,
+    Fixture, Scoring, group_score, load_fixtures, rules_only, run_fixture, score, score_with,
 };
 use aw_cloud::{LlmEngine, OpenAiCompatEngine, OpenAiConfig, StaticSecrets};
 use futures::StreamExt;
@@ -186,8 +186,8 @@ async fn main() {
         (e, _) => e,
     };
     let started = Instant::now();
-    // 按语言（fixture id 前缀）累计：(严格命中, 参考命中, 台词数)
-    let mut tally: std::collections::BTreeMap<String, (u32, u32, u32)> = Default::default();
+    // 按语言（fixture id 前缀）累计：(严格命中, 参考命中, 台词数, 分组命中)
+    let mut tally: std::collections::BTreeMap<String, (u32, u32, u32, u32)> = Default::default();
     let mut failed = 0u32;
     for run in 0..args.runs {
         let results: Vec<(usize, Prediction)> = futures::stream::iter(fixtures.iter().enumerate())
@@ -212,9 +212,13 @@ async fn main() {
                 Ok(pred) => {
                     let (h, t) = score(f, &pred);
                     let (vh, _) = score_with(f, &pred, Scoring::Variant);
+                    let (gh, _) = group_score(f, &pred);
                     let e = tally.entry(lang_of(&f.id)).or_default();
-                    *e = (e.0 + h, e.1 + vh, e.2 + t);
-                    println!("run{run} {}  严格 {h}/{t}  参考 {vh}/{t}", f.id);
+                    *e = (e.0 + h, e.1 + vh, e.2 + t, e.3 + gh);
+                    println!(
+                        "run{run} {}  分组 {gh}/{t}  严格 {h}/{t}  参考 {vh}/{t}",
+                        f.id
+                    );
                     if args.verbose {
                         report_mismatches(f, &pred);
                     }
@@ -229,19 +233,23 @@ async fn main() {
         }
     }
     let pct = |h: u32, t: u32| 100.0 * f64::from(h) / f64::from(t.max(1));
-    let all = tally
-        .values()
-        .fold((0, 0, 0), |a, v| (a.0 + v.0, a.1 + v.1, a.2 + v.2));
-    for (lang, (h, v, t)) in &tally {
+    let all = tally.values().fold((0, 0, 0, 0), |a, v| {
+        (a.0 + v.0, a.1 + v.1, a.2 + v.2, a.3 + v.3)
+    });
+    for (lang, (h, v, t, g)) in &tally {
         println!(
-            "  {lang}：严格 {h}/{t} = {:.1}%，参考 {v}/{t} = {:.1}%",
+            "  {lang}：分组 {g}/{t} = {:.1}%，严格 {h}/{t} = {:.1}%，参考 {v}/{t} = {:.1}%",
+            pct(*g, *t),
             pct(*h, *t),
             pct(*v, *t)
         );
     }
     println!(
-        "总计 engine={} 台词说话人准确率：严格（正式，别名严格匹配）{}/{} = {:.1}%，参考（名字变体）{}/{} = {:.1}%（失败段 {failed}，用时 {:.0} s）",
+        "总计 engine={} 台词说话人准确率：分组（正式，不看名字）{}/{} = {:.1}%，严格（别名严格匹配）{}/{} = {:.1}%，参考（名字变体）{}/{} = {:.1}%（失败段 {failed}，用时 {:.0} s）",
         args.engine,
+        all.3,
+        all.2,
+        pct(all.3, all.2),
         all.0,
         all.2,
         pct(all.0, all.2),

@@ -299,6 +299,73 @@ pub fn score_with(fixture: &Fixture, predicted: &[Option<String>], scoring: Scor
     (hits, total)
 }
 
+/// 分组口径（验收用）的 (命中, 台词总数)：不看名字，只看分组。预测角色与 gold 角色一对一配对，
+/// 取命中台词最多的配法；同一个人始终归到同一个角色就算对（无名角色叫 “the convict” 还是
+/// “the man” 不影响），两个人混成一个角色、一个人拆成两个角色时，只有配上的那一组算对。
+/// 听众听到的就是这个：同一个人一种声音，不同的人不同声音。
+pub fn group_score(fixture: &Fixture, predicted: &[Option<String>]) -> (u32, u32) {
+    let mut gold_names: Vec<&str> = Vec::new();
+    let mut pred_names: Vec<String> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut total = 0;
+    for g in fixture
+        .gold
+        .segments
+        .iter()
+        .filter(|g| g.kind == "dialogue")
+    {
+        let Some(speaker) = &g.speaker else { continue };
+        total += 1;
+        let Some(Some(p)) = predicted.get(g.index) else {
+            continue;
+        };
+        let gi = index_of(&mut gold_names, speaker.as_str());
+        let pi = index_of(&mut pred_names, normalize_name(p));
+        pairs.push((pi, gi));
+    }
+    let mut counts = vec![vec![0u32; gold_names.len()]; pred_names.len()];
+    for (pi, gi) in pairs {
+        counts[pi][gi] += 1;
+    }
+    (best_assignment(&counts), total)
+}
+
+fn index_of<T: PartialEq>(items: &mut Vec<T>, item: T) -> usize {
+    items.iter().position(|x| *x == item).unwrap_or_else(|| {
+        items.push(item);
+        items.len() - 1
+    })
+}
+
+/// 一对一配对的最大命中数：按预测角色逐个处理，状态是已用掉的 gold 角色集合（每段角色很少）。
+fn best_assignment(counts: &[Vec<u32>]) -> u32 {
+    let golds = counts.first().map_or(0, Vec::len);
+    if golds > 20 {
+        // 不会出现；退回贪心，避免状态爆炸
+        return counts
+            .iter()
+            .map(|row| row.iter().copied().max().unwrap_or(0))
+            .sum();
+    }
+    let mut best = std::collections::HashMap::from([(0u32, 0u32)]);
+    for row in counts {
+        let mut next = best.clone();
+        for (&mask, &value) in &best {
+            for (gi, &c) in row.iter().enumerate() {
+                if c > 0 && mask & (1 << gi) == 0 {
+                    let key = mask | (1 << gi);
+                    let v = value + c;
+                    if next.get(&key).is_none_or(|&old| old < v) {
+                        next.insert(key, v);
+                    }
+                }
+            }
+        }
+        best = next;
+    }
+    best.values().copied().max().unwrap_or(0)
+}
+
 /// 全等口径的 (命中, 台词总数)。
 pub fn score(fixture: &Fixture, predicted: &[Option<String>]) -> (u32, u32) {
     score_with(fixture, predicted, Scoring::Exact)
@@ -341,6 +408,68 @@ mod tests {
     fn fixtures() -> Vec<Fixture> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/casting");
         load_fixtures(&dir).unwrap()
+    }
+
+    /// 5 句台词：A A B B C（gold）。
+    fn abc_fixture() -> Fixture {
+        let seg = |i: usize, sp: &str| GoldSegment {
+            index: i,
+            kind: "dialogue".into(),
+            speaker: Some(sp.into()),
+        };
+        let mut f = fixtures().into_iter().next().unwrap();
+        f.gold = Gold {
+            segments: vec![
+                seg(0, "A"),
+                seg(1, "A"),
+                seg(2, "B"),
+                seg(3, "B"),
+                seg(4, "C"),
+            ],
+            characters: Vec::new(),
+        };
+        f
+    }
+
+    fn p(names: &[Option<&str>]) -> Vec<Option<String>> {
+        names.iter().map(|n| n.map(String::from)).collect()
+    }
+
+    #[test]
+    fn grouping_ignores_names() {
+        let f = abc_fixture();
+        // 名字全不一样，但分组完全对：满分
+        let pred = p(&[
+            Some("the convict"),
+            Some("the convict"),
+            Some("x"),
+            Some("x"),
+            Some("y"),
+        ]);
+        assert_eq!(group_score(&f, &pred), (5, 5));
+    }
+
+    #[test]
+    fn grouping_merge_and_split_lose_lines() {
+        let f = abc_fixture();
+        // A、B 混成一个角色：只算多的一组（2 句），C 对：3/5
+        let merged = p(&[Some("m"), Some("m"), Some("m"), Some("m"), Some("c")]);
+        assert_eq!(group_score(&f, &merged), (3, 5));
+        // A 拆成两个角色：只算其中一组
+        let split = p(&[Some("a1"), Some("a2"), Some("b"), Some("b"), Some("c")]);
+        assert_eq!(group_score(&f, &split), (4, 5));
+        // 没判出说话人算错
+        let missing = p(&[None, Some("a"), Some("b"), Some("b"), None]);
+        assert_eq!(group_score(&f, &missing), (3, 5));
+    }
+
+    #[test]
+    fn grouping_is_one_to_one_and_optimal() {
+        let f = abc_fixture();
+        // 贪心先把 x 配给 A（2 句）会让 y 无处可配；最优是 x→B、y→A … 这里验证一对一取最大
+        let pred = p(&[Some("y"), Some("x"), Some("x"), Some("x"), Some("y")]);
+        // x: A1 B2；y: A1 C1。最优：x→B(2)+y→A(1) 或 y→C(1) = 3
+        assert_eq!(group_score(&f, &pred), (3, 5));
     }
 
     #[test]

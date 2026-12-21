@@ -5,7 +5,7 @@
 # M2 验收（设计 §8 验收、§10.4 验收追加）。只在 AW_ACCEPTANCE=1 时跑：
 #   选角只用 OpenAI 兼容接口（App 里已没有本机 LLM 选角），端点由 AW_TEST_LLM_BASE_URL / AW_TEST_LLM_MODEL /
 #   AW_TEST_LLM_API_KEY 给出；语音合成仍在本机（Qwen3-TTS）。
-#   1. 评测集：OpenAI 兼容端点跑 3 遍 `aw-casting` 的 eval（--engine openai，思考档 low），合计严格口径 ≥ 90%。
+#   1. 评测集：OpenAI 兼容端点跑 3 遍 `aw-casting` 的 eval（--engine openai，思考档 low），合计分组口径 ≥ 90%（同一个人归到同一个角色，不看名字）。
 #   2. 中文《西游记》前 2 回、英文《Pride and Prejudice》前 3 章：导入 → 多人演播 → 自动选角（OpenAI 兼容）
 #      → 审核全部接受 → 自动分配声音 → 全部渲染（本机 Qwen3-TTS）→ 导出 M4B；再导出 48 kHz 立体声播客预设，
 #      用 ffprobe / ffmpeg ebur128 核对采样率、声道、响度（-16 LUFS ±0.5 LU，真峰值 ≤ -1 dBTP）。
@@ -98,20 +98,21 @@ if wants eval; then
     | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/release/examples/eval"
   for i in $(seq 1 "$EVAL_RUNS"); do
     "$EVAL_BIN" --engine openai --effort low --jobs 4 --verbose >"$LOGS/eval-openai-$i.log" 2>&1 || true
-    grep -E "：严格|^总计" "$LOGS/eval-openai-$i.log" | sed "s/^/  第 $i 遍 /"
+    grep -E "：分组|^总计" "$LOGS/eval-openai-$i.log" | sed "s/^/  第 $i 遍 /"
   done
-  # 合计：把每遍的 “zh：严格 h/t” 与 “en：严格 h/t” 加起来
+  # 合计：把每遍的 “zh：分组 g/t，严格 h/t，参考 v/t” 加起来；按分组口径判定（同一个人归到同一个角色，不看名字）
   summary=$(cat "$LOGS"/eval-openai-[0-9]*.log | python3 -I -c '
 import re, sys
 tot = {}
 for line in sys.stdin:
-    m = re.match(r"\s*(\w+)：严格 (\d+)/(\d+) = [\d.]+%，参考 (\d+)/(\d+)", line)
+    m = re.match(r"\s*(\w+)：分组 (\d+)/(\d+) = [\d.]+%，严格 (\d+)/\d+ = [\d.]+%，参考 (\d+)/", line)
     if m:
-        lang = m.group(1); h, t, v = int(m.group(2)), int(m.group(3)), int(m.group(4))
-        a = tot.setdefault(lang, [0, 0, 0]); a[0] += h; a[1] += t; a[2] += v
-H = sum(a[0] for a in tot.values()); T = sum(a[1] for a in tot.values()); V = sum(a[2] for a in tot.values())
-parts = ["%s 严格 %d/%d = %.1f%%" % (k, a[0], a[1], 100.0 * a[0] / max(a[1], 1)) for k, a in sorted(tot.items())]
-print("%.1f|合计严格 %d/%d = %.1f%%，参考 %d/%d = %.1f%%；%s" % (100.0 * H / max(T, 1), H, T, 100.0 * H / max(T, 1), V, T, 100.0 * V / max(T, 1), "，".join(parts)))
+        lang = m.group(1); g, t, h, v = int(m.group(2)), int(m.group(3)), int(m.group(4)), int(m.group(5))
+        a = tot.setdefault(lang, [0, 0, 0, 0]); a[0] += g; a[1] += t; a[2] += h; a[3] += v
+G, T, H, V = (sum(a[i] for a in tot.values()) for i in range(4))
+pc = lambda x: 100.0 * x / max(T, 1)
+parts = ["%s 分组 %d/%d = %.1f%%" % (k, a[0], a[1], 100.0 * a[0] / max(a[1], 1)) for k, a in sorted(tot.items())]
+print("%.1f|合计分组 %d/%d = %.1f%%（严格 %.1f%%，参考 %.1f%%）；%s" % (pc(G), G, T, pc(G), pc(H), pc(V), "，".join(parts)))
 ')
   pct=${summary%%|*}
   echo "  ${summary#*|}"
