@@ -12,8 +12,10 @@ extension AppSettings {
             && secrets.getSecret(name: CredentialName.volcToken) != nil
     }
 
-    /// 云端声音能合成：没开“只用本机”，且火山配好了。
-    func cloudUsable(secrets: any SecretStore) -> Bool { !localOnly && volcConfigured(secrets: secrets) }
+    /// 云端声音能合成：没开“只用本机”，火山配好了，且用户填了每本书的花费上限（不默认不限）。
+    func cloudUsable(secrets: any SecretStore) -> Bool {
+        !localOnly && cloudSpendLimitMicro != nil && volcConfigured(secrets: secrets)
+    }
 
     func volcConfig() -> VolcTtsConfig {
         VolcTtsConfig(endpoint: volcEndpoint.trimmingCharacters(in: .whitespaces),
@@ -24,7 +26,8 @@ extension AppSettings {
 
     /// 渲染器的云端选项（凭据不在这里，渲染器按名字从钥匙串取）。
     func cloudRenderOptions(secrets: any SecretStore) -> CloudRenderOptions {
-        CloudRenderOptions(volc: volcConfigured(secrets: secrets) ? volcConfig() : nil, localOnly: localOnly,
+        let ready = cloudSpendLimitMicro != nil && volcConfigured(secrets: secrets)
+        return CloudRenderOptions(volc: ready ? volcConfig() : nil, localOnly: localOnly,
                            priceMicroYuanPer10kChars: volcPriceMicro)
     }
 }

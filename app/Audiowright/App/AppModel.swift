@@ -47,8 +47,10 @@ final class AppModel {
     let preview = PreviewPlayer()
     /// 首次把选角内容发往某主机前的确认（值为主机名）。
     var castingConsentHost: String?
-    /// “生成有声书”前的云端费用确认。
+    /// 云端句开始合成前的费用确认（生成有声书、导出范围、横幅“查看费用”）。
     var costConfirm: CloudCostEstimate?
+    /// 确认费用之后做什么。
+    @ObservationIgnored var costConfirmAction: CostConfirmAction = .generateBook
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?
     /// 设置 → 存放位置 → 清理缓存（针对当前打开的项目）。
@@ -84,6 +86,9 @@ final class AppModel {
         voicePreview = VoicePreview(makeEngine: makeEngine)
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
         nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
+        voicePreview.blockedReason = { [weak self] in
+            self?.renderer?.isHeldForCasting == true ? "选角进行中，暂时不能试听（本机模型和语音模型不同时占内存）" : nil
+        }
     }
 
     /// 正式运行：连真实推理服务。

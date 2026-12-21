@@ -33,6 +33,10 @@ final class CastingStore {
 
     /// 选角开始 / 结束时通知（暂停、继续渲染器）。true = 开始跑。
     @ObservationIgnored var onActiveChanged: ((Bool) -> Void)?
+    /// 选角真正调用 LLM 之前等它做完（等渲染器在飞的句子合成完，LLM 与 TTS 不同时驻留）。
+    @ObservationIgnored var beforeRun: (@MainActor () async -> Void)?
+    /// 打开书时读到“进行中”但不是本窗口启动的（另一个窗口正在选角）：只显示文字，按钮不可用。
+    private(set) var runningElsewhere = false
     @ObservationIgnored private var runner: CastingRunner?
     @ObservationIgnored private var startedAt: ContinuousClock.Instant?
     @ObservationIgnored private var batchesAtStart: UInt32 = 0
@@ -66,7 +70,9 @@ final class CastingStore {
             }
             engineLabel = job.engineLabel
             switch job.state {
-            case .running: phase = .running
+            case .running:
+                phase = .running
+                runningElsewhere = runner == nil
             case .paused: phase = .paused(job.error)
             case .pendingReview: phase = .review
             }
@@ -106,7 +112,10 @@ final class CastingStore {
         recent = []
         review = nil
         phase = .running
+        runningElsewhere = false
         onActiveChanged?(true)
+        await beforeRun?()
+        guard phase == .running else { return }
         do {
             let made = try await Task.detached { try make(project, bridge) }.value
             if phase == .running {

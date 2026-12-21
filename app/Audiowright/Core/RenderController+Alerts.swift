@@ -17,8 +17,9 @@ extension RenderController {
         case let .cloudVoiceBlocked(segments, message):
             cloudBlock = CloudBlock(segments: segments, message: message)
             pauseForAlert()
-        case let .cloudSpendLimitReached(_, _, message):
+        case let .cloudSpendLimitReached(_, limit, message):
             spendLimitMessage = message
+            spendLimitMicro = limit
             pauseForAlert()
         case let .renderStalled(sinceMs):
             stalledSinceMs = sinceMs
@@ -29,9 +30,10 @@ extension RenderController {
         }
     }
 
-    /// 渲染器已经自己暂停了：状态跟着显示“已暂停”。
+    /// 渲染器已经自己暂停了：状态跟着显示“已暂停”。启动窗口里（状态还是“已停止”）也一样，
+    /// launch 看到已暂停就不再改回合成中，横幅和底部状态只有这一个来源。
     private func pauseForAlert() {
-        guard state == .running || state == .idle else { return }
+        guard isRunning, state == .running || state == .idle || state == .stopped else { return }
         state = .paused
         pausedForAlert = true
     }
@@ -40,12 +42,14 @@ extension RenderController {
         pausedForAlert = false
         cloudBlock = nil
         spendLimitMessage = nil
+        spendLimitMicro = nil
         stalledSinceMs = nil
     }
 
-    /// 提高了上限之后继续。
+    /// 提高了上限（确认了费用）之后继续。
     func resumeAfterSpendLimit() {
         spendLimitMessage = nil
+        spendLimitMicro = nil
         resume()
     }
 

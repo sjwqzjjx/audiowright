@@ -35,6 +35,12 @@ struct CastingEngineResolution: Equatable, Sendable {
         return Self.host(of: baseURL)
     }
 
+    /// 发送确认按完整来源（scheme://host:port）比较：换成明文 http 或换端口都要再问。本机为 nil。
+    var origin: String? {
+        guard choice == .openAI else { return nil }
+        return Self.origin(of: baseURL)
+    }
+
     /// 本机 1.7B 只能出初稿。
     var draftQuality: Bool { choice == .local && localModel == .qwen3_1_7B }
 
@@ -51,6 +57,14 @@ struct CastingEngineResolution: Equatable, Sendable {
         case .local: localModel == .qwen3_4B ? 12 : 5
         case .openAI: 15
         }
+    }
+
+    static func origin(of url: String) -> String? {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: trimmed), let host = parsed.host, !host.isEmpty,
+              let scheme = parsed.scheme?.lowercased() else { return nil }
+        let port = parsed.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : 0)
+        return "\(scheme)://\(host.lowercased()):\(port)"
     }
 
     static func host(of url: String) -> String? {

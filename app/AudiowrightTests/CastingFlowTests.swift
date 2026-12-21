@@ -122,7 +122,7 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertEqual(m.castingConsentHost, "llm.example.com")
         XCTAssertEqual(m.casting?.phase, .idle, "确认前不发送")
         await m.confirmCastingConsent()
-        XCTAssertEqual(store.castingConsentHost, "llm.example.com")
+        XCTAssertEqual(store.castingConsentHost, "https://llm.example.com:443", "按完整来源记下")
         try await waitUntil("确认后开始") { m.casting?.phase == .review }
         await m.casting?.cancel()
         // 换了地址要重新确认
@@ -168,9 +168,16 @@ final class CastingFlowTests: XCTestCase {
 
     func testNarrationModeSwitchRestartsRenderer() async throws {
         let (m, store) = try await open()
+        try await waitUntil("台词先合成好") {
+            store.segments.filter { $0.kind == .dialogue }.allSatisfy { $0.status == .ready }
+        }
+        let launches = m.renderer?.launchCount ?? 0
+        m.renderer?.pause()
         await m.setNarrationMode(.multi)
         XCTAssertEqual(store.narrationMode, .multi)
-        XCTAssertTrue(m.renderer?.isRunning ?? false)
+        XCTAssertEqual(m.renderer?.launchCount, launches + 1, "切模式要重启渲染器")
+        XCTAssertTrue(store.segments.filter { $0.kind == .dialogue }.allSatisfy { $0.status == .stale },
+                      "切模式后台词过时")
         await m.setNarrationMode(.single)
         XCTAssertEqual(store.narrationMode, .single)
     }
@@ -180,7 +187,10 @@ final class CastingFlowTests: XCTestCase {
     func testGenerateBookAsksCostWhenCloudVoicesUsable() async throws {
         try secrets.setSecret("app", name: CredentialName.volcAppID)
         try secrets.setSecret("tok", name: CredentialName.volcToken)
-        let (m, store) = try await open { $0.volcEndpoint = "https://tts.example.com/api" }
+        let (m, store) = try await open { s in
+            s.volcEndpoint = "https://tts.example.com/api"
+            s.cloudSpendLimitMicro = 100_000_000
+        }
         m.renderer?.pause()
         await m.setNarrationMode(.multi)
         let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })

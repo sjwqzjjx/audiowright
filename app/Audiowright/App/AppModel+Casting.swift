@@ -10,6 +10,7 @@ extension AppModel {
     func attachCasting(to store: ProjectStore) async {
         let c = CastingStore(store: store)
         c.onActiveChanged = { [weak self] active in self?.castingActiveChanged(active) }
+        c.beforeRun = { [weak self] in await self?.renderer?.holdForCasting() }
         casting = c
         await c.load()
         // App 崩溃遗留的“进行中”已读成暂停；真在跑的只有本进程启动的任务
@@ -18,38 +19,37 @@ extension AppModel {
     private func castingActiveChanged(_ active: Bool) {
         guard let renderer else { return }
         if active {
-            guard renderer.state != .paused else { return }
-            renderer.pause()
-            renderer.pausedForCasting = true
-        } else if renderer.pausedForCasting {
-            renderer.resume()
+            renderer.beginCastingHold()
+        } else {
+            renderer.releaseCastingHold()
         }
     }
 
-    /// 点“开始选角”：OpenAI 兼容接口首次发往某主机（或地址换了）时先弹确认。
+    /// 点“开始选角”：OpenAI 兼容接口首次发往某来源（协议、主机、端口任一变了）时先弹确认。
     func beginCasting() async {
         guard let store = project, let casting, !casting.isRunning else { return }
         let resolution = settings.castingResolution
-        if let host = resolution.host, store.castingConsentHost != host {
-            castingConsentHost = host
+        if let origin = resolution.origin, store.castingConsentHost != origin {
+            castingConsentHost = resolution.host ?? origin
             return
         }
         await runCasting(resolution)
     }
 
-    /// 确认发送：记下主机名再开始。
+    /// 确认发送：记下完整来源（scheme://host:port）再开始。
     func confirmCastingConsent() async {
-        guard let host = castingConsentHost, let store = project else { return }
+        guard castingConsentHost != nil, let store = project,
+              let origin = settings.castingResolution.origin else { return }
         castingConsentHost = nil
-        await store.writeConsentHost(host)
+        await store.writeConsentHost(origin)
         await beginCasting()
     }
 
     func resumeCasting() async {
         guard let store = project, let casting else { return }
         let resolution = settings.castingResolution
-        if let host = resolution.host, store.castingConsentHost != host {
-            castingConsentHost = host
+        if let origin = resolution.origin, store.castingConsentHost != origin {
+            castingConsentHost = resolution.host ?? origin
             return
         }
         do {
@@ -88,50 +88,6 @@ extension AppModel {
         guard await store.writeNarrationMode(mode) else { return }
         await renderer?.restart()
         await store.refreshAfterStaleChange()
-    }
-
-    // MARK: - 生成有声书与费用确认
-
-    /// “生成有声书”：会用到云端声音且云端可用时先确认费用。
-    func generateBook() async {
-        guard let store = project, let renderer else { return }
-        if settings.cloudUsable(secrets: credentials) {
-            let project = store.project
-            let voice = store.voiceID
-            let price = settings.volcPriceMicro
-            do {
-                let estimate = try await Task.detached {
-                    try project.estimateCloudCost(voiceIdDefault: voice, priceMicroYuanPer10kChars: price)
-                }.value
-                if estimate.segments > 0 {
-                    costConfirm = estimate
-                    return
-                }
-            } catch {
-                store.banner = "估算云端费用失败：\(CoreErrorText.message(error))"
-                return
-            }
-        }
-        await renderer.enqueueBook()
-    }
-
-    func confirmCost() async {
-        costConfirm = nil
-        await renderer?.enqueueBook()
-    }
-
-    // MARK: - 云端设置
-
-    /// 云端设置改了：上限写进当前书，渲染器按新选项重启。
-    func applyCloudSettings() async {
-        if let store = project { await applySpendLimit(to: store) }
-        await renderer?.apply(cloud: settings.cloudRenderOptions(secrets: credentials))
-        if renderer?.spendLimitMessage != nil { renderer?.resumeAfterSpendLimit() }
-    }
-
-    func applySpendLimit(to store: ProjectStore) async {
-        let limit = settings.cloudSpendLimitMicro
-        await store.write { try $0.setCloudSpendLimit(limitMicroYuan: limit) }
     }
 
     /// 横幅“换成本机声音”。

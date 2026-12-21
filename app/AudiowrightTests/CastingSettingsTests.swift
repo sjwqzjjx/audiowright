@@ -110,6 +110,8 @@ final class CastingSettingsTests: XCTestCase {
         XCTAssertFalse(s.cloudUsable(secrets: secrets))
         try secrets.setSecret("app", name: CredentialName.volcAppID)
         try secrets.setSecret("tok", name: CredentialName.volcToken)
+        XCTAssertNil(s.cloudRenderOptions(secrets: secrets).volc, "没填每本书花费上限，云端不可用")
+        s.cloudSpendLimitMicro = 20_000_000
         let opts = s.cloudRenderOptions(secrets: secrets)
         XCTAssertEqual(opts.volc?.appIdSecretName, CredentialName.volcAppID)
         XCTAssertEqual(opts.priceMicroYuanPer10kChars, s.volcPriceMicro)

@@ -19,6 +19,8 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     @ObservationIgnored private let makeEngine: @Sendable () -> any TtsEngine
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// 不能试听的原因（选角进行中：LLM 与 TTS 不同时驻留）；nil = 可以。
+    @ObservationIgnored var blockedReason: (@MainActor () -> String?)?
 
     init(makeEngine: @escaping @Sendable () -> any TtsEngine) {
         self.makeEngine = makeEngine
@@ -32,6 +34,10 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
             return
         }
         stop()
+        if let reason = blockedReason?() {
+            errorText = reason
+            return
+        }
         loadingID = id
         errorText = nil
         let engine = makeEngine()
@@ -73,7 +79,9 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
         Task { @MainActor in
+            guard let current = self.player, ObjectIdentifier(current) == id else { return }
             self.player = nil
             self.playingID = nil
         }

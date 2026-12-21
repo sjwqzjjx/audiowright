@@ -17,6 +17,8 @@ final class PreviewPlayer {
     private(set) var chapterIndex: Int?
     private(set) var segmentIndex = 0
     private(set) var isActive = false
+    /// 正在等这一句合成（界面显示“等待合成…”）。
+    private(set) var isWaiting = false
     var error: String?
 
     @ObservationIgnored private let play: Play
@@ -25,6 +27,7 @@ final class PreviewPlayer {
     @ObservationIgnored var waitTimeout: Duration = .seconds(180)
     @ObservationIgnored var pollInterval: Duration = .milliseconds(250)
     @ObservationIgnored private let audio = PreviewAudio()
+    @ObservationIgnored private weak var renderer: RenderController?
 
     @ObservationIgnored private let usesAudio: Bool
 
@@ -39,6 +42,11 @@ final class PreviewPlayer {
     func start(store: ProjectStore, renderer: RenderController) async {
         stop()
         error = nil
+        if let reason = Self.blockedReason(renderer) {
+            error = reason
+            return
+        }
+        self.renderer = renderer
         guard let fresh = await store.write({ try $0.previewPlan() }) else { return }
         plan = fresh.filter { !$0.segmentIds.isEmpty }
         guard !plan.isEmpty else {
@@ -60,8 +68,29 @@ final class PreviewPlayer {
         task = nil
         audio.stop()
         isActive = false
+        isWaiting = false
         chapterIndex = nil
         segmentIndex = 0
+    }
+
+    /// 试听要靠渲染器合成：暂停、选角中、引擎不可用时不开始，半路遇到就停下并说明。
+    static func blockedReason(_ renderer: RenderController?) -> String? {
+        guard let renderer else { return "渲染器没有在运行" }
+        if renderer.isHeldForCasting { return "选角进行中，合成已暂停，暂时不能试听" }
+        switch renderer.state {
+        case .running, .idle: return nil
+        case .paused: return "合成已暂停，试听停下了：先处理提示或点“继续渲染”"
+        case .stopped: return "渲染器没有在运行"
+        case .engineUnavailable, .storageUnavailable: return "合成暂时不可用，试听停下了"
+        }
+    }
+
+    /// 渲染器停了：结束试听并给出原因。返回是否停了。
+    private func haltIfBlocked() -> Bool {
+        guard let reason = Self.blockedReason(renderer) else { return false }
+        stop()
+        error = reason
+        return true
     }
 
     private func run(store: ProjectStore) async {
@@ -71,7 +100,11 @@ final class PreviewPlayer {
             for (si, id) in chapter.segmentIds.enumerated() {
                 guard !Task.isCancelled, !skipChapterRequested else { break }
                 segmentIndex = si
-                guard let url = await waitForAudio(store: store, id: id) else { continue }
+                if haltIfBlocked() { return }
+                guard let url = await waitForAudio(store: store, id: id) else {
+                    if Task.isCancelled { return }
+                    continue
+                }
                 guard !Task.isCancelled, !skipChapterRequested else { break }
                 if usesAudio { await audio.play(url) } else { await play(url) }
             }
@@ -85,7 +118,10 @@ final class PreviewPlayer {
     private func waitForAudio(store: ProjectStore, id: Int64) async -> URL? {
         let project = store.project
         let deadline = ContinuousClock.now + waitTimeout
+        isWaiting = true
+        defer { isWaiting = false }
         while !Task.isCancelled, !skipChapterRequested, ContinuousClock.now < deadline {
+            if haltIfBlocked() { return nil }
             let found = try? await Task.detached { () -> (String?, SegmentStatus) in
                 (try project.segmentAudioPath(segmentId: id), try project.segment(id: id).status)
             }.value
@@ -126,7 +162,12 @@ private final class PreviewAudio: NSObject, AVAudioPlayerDelegate {
         c?.resume()
     }
 
+    /// 只认当前这个播放器：停掉旧的、开始新的之后，旧播放器迟到的回调不能把新的一句提前结束。
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.finish() }
+        let id = ObjectIdentifier(player)
+        Task { @MainActor in
+            guard let current = self.player, ObjectIdentifier(current) == id else { return }
+            self.finish()
+        }
     }
 }

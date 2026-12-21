@@ -24,6 +24,7 @@ extension SmokeFixture {
             model.settings.volcEndpoint = "https://tts.example.com/api/v1/tts"
             try? model.credentials.setSecret("smoke-app", name: CredentialName.volcAppID)
             try? model.credentials.setSecret("smoke-token", name: CredentialName.volcToken)
+            model.settings.cloudSpendLimitMicro = 20_000_000
         }
         guard let (url, _) = await create("青崖录", text: SmokeBooks.volumes) else { return }
         await model.open(url: url)
