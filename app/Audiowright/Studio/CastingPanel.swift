@@ -67,6 +67,9 @@ private struct JobCard: View {
                     .buttonStyle(PrimaryButtonStyle(height: 30))
             case .running:
                 progress
+                if let notice = casting.notice {
+                    Text(notice).font(.system(size: 11.5)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
+                }
                 if casting.runningElsewhere {
                     Text("这本书正在另一个窗口选角；那边结束后再回来查看。").font(.system(size: 12)).foregroundStyle(p.amber)
                         .fixedSize(horizontal: false, vertical: true)

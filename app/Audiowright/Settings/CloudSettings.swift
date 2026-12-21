@@ -74,8 +74,8 @@ struct CloudSettings: View {
         let s = model.settings
         endpoint = s.volcEndpoint
         cluster = s.volcCluster
-        price = Format.yuan(micro: s.volcPriceMicro)
-        limit = s.cloudSpendLimitMicro.map { Format.yuan(micro: $0) } ?? ""
+        price = Format.yuanExact(micro: s.volcPriceMicro)
+        limit = s.cloudSpendLimitMicro.map { Format.yuanExact(micro: $0) } ?? ""
     }
 
     /// 输入框和已保存的值不一样。

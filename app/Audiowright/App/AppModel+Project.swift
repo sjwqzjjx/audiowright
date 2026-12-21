@@ -28,8 +28,8 @@ extension AppModel {
             currentRecentID = recents.items.first { $0.path == url.standardizedFileURL.path }?.id
             go(.studio)
             banner = nil
-            await applySpendLimit(to: store)
-            await startRenderer(for: store, paused: holdRendering)
+            let limited = await applySpendLimit(to: store)
+            await startRenderer(for: store, paused: holdRendering, spendLimitWritten: limited)
             makePlayer(for: store)
             await attachCasting(to: store)
         } catch {
@@ -37,9 +37,9 @@ extension AppModel {
         }
     }
 
-    private func startRenderer(for store: ProjectStore, paused: Bool) async {
+    private func startRenderer(for store: ProjectStore, paused: Bool, spendLimitWritten: Bool) async {
         let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile,
-                                          cloud: settings.cloudRenderOptions(secrets: credentials), secrets: credentials)
+                                          cloud: cloudOptions(spendLimitWritten: spendLimitWritten), secrets: credentials)
         renderer = controller
         controller.queueVisible = showQueue
         if paused { controller.pause() }

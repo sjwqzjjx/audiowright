@@ -25,7 +25,8 @@ extension AppModel {
 
     /// 云端可用且确认过的额度不够时先弹费用确认，否则直接做。
     func withCostConfirm(_ action: CostConfirmAction) async {
-        guard let store = project, renderer != nil else { return }
+        // 已经有一个确认在等用户：不让后到的入口覆盖它的动作和估算
+        guard let store = project, renderer != nil, costConfirm == nil else { return }
         if settings.cloudUsable(secrets: credentials) {
             let project = store.project
             let voice = store.voiceID
@@ -38,6 +39,7 @@ extension AppModel {
                 let allowance = (spend.limitMicroYuan ?? 0).subtractingReportingOverflow(spend.spentMicroYuan)
                 let covered = !allowance.overflow && allowance.partialValue >= estimate.costMicroYuan
                 if estimate.segments > 0, !covered {
+                    guard costConfirm == nil else { return }
                     costConfirmAction = action
                     costConfirm = estimate
                     return
@@ -73,12 +75,14 @@ extension AppModel {
         if costConfirmAction != .resume { await perform(costConfirmAction) }
     }
 
+    /// 做确认前要做的事。渲染器之前撞上了额度（打开书时当前章就会撞上）：额度已够，一并恢复，横幅随之消失。
     private func perform(_ action: CostConfirmAction) async {
         switch action {
         case .generateBook: await renderer?.enqueueBook()
         case .exportRange: await enqueueExportRange()
-        case .resume: renderer?.resumeAfterSpendLimit()
+        case .resume: break
         }
+        if let renderer, renderer.spendLimitMessage != nil { renderer.resumeAfterSpendLimit() }
     }
 
     /// 横幅：到上限只是因为还没确认费用（本书额度低于设置里的上限）。
@@ -92,18 +96,32 @@ extension AppModel {
     /// 云端设置改了：本书额度按新上限压低，渲染器按新选项重启。不会自动继续：
     /// 重启后要花钱的句子照样先停在费用确认前。
     func applyCloudSettings() async {
-        if let store = project { await applySpendLimit(to: store) }
-        await renderer?.apply(cloud: settings.cloudRenderOptions(secrets: credentials))
+        var limited = true
+        if let store = project { limited = await applySpendLimit(to: store) }
+        await renderer?.apply(cloud: cloudOptions(spendLimitWritten: limited))
     }
 
-    /// 本书额度 = min(书里已确认的额度, 设置里的上限)；书里还没有时等于已花（额度为零）。
-    func applySpendLimit(to store: ProjectStore) async {
+    /// 渲染器的云端选项。书里的额度没写成功时不带云端（旧书的额度为空，Rust 会当作不限）。
+    func cloudOptions(spendLimitWritten: Bool) -> CloudRenderOptions {
+        let options = settings.cloudRenderOptions(secrets: credentials)
+        guard spendLimitWritten else {
+            return CloudRenderOptions(volc: nil, localOnly: options.localOnly,
+                                      priceMicroYuanPer10kChars: options.priceMicroYuanPer10kChars)
+        }
+        return options
+    }
+
+    /// 本书额度 = min(书里已确认的额度, 设置里的上限)；书里还没有时等于已花（额度为零）。返回是否写成。
+    @discardableResult
+    func applySpendLimit(to store: ProjectStore) async -> Bool {
         let cap = settings.cloudSpendLimitMicro
-        await store.write { p in
+        let done: Bool? = await store.write { p in
             let spend = try p.cloudSpend()
             let current = spend.limitMicroYuan ?? spend.spentMicroYuan
             let limit = min(current, cap ?? spend.spentMicroYuan)
             if spend.limitMicroYuan != limit { try p.setCloudSpendLimit(limitMicroYuan: limit) }
+            return true
         }
+        return done == true
     }
 }

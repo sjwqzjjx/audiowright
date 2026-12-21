@@ -10,7 +10,12 @@ extension AppModel {
     func attachCasting(to store: ProjectStore) async {
         let c = CastingStore(store: store)
         c.onActiveChanged = { [weak self] active in self?.castingActiveChanged(active) }
-        c.beforeRun = { [weak self] in await self?.renderer?.holdForCasting() }
+        c.beforeRun = { [weak self, weak c] in
+            guard let renderer = self?.renderer, renderer.store === store else { return }
+            if await !renderer.holdForCasting() {
+                c?.notice = "等合成中的句子超过 2 分钟，选角已照常开始，这段时间内存占用会偏高"
+            }
+        }
         casting = c
         await c.load()
         // App 崩溃遗留的“进行中”已读成暂停；真在跑的只有本进程启动的任务

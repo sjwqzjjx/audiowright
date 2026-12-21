@@ -15,6 +15,12 @@ struct RenderEventLog: Sendable {
         if lines.count > Self.capacity { lines.removeFirst(lines.count - Self.capacity) }
     }
 
+    /// App 自己的记录（不是渲染器事件），例如选角等清空超时。
+    mutating func note(_ text: String, at date: Date = .now) {
+        lines.append("\(Self.stamp(date)) \(text)")
+        if lines.count > Self.capacity { lines.removeFirst(lines.count - Self.capacity) }
+    }
+
     static func describe(_ event: CoreEvent) -> String {
         switch event {
         case let .segmentStarted(id, chapter): "segment_started id=\(id) chapter=\(chapter)"
