@@ -45,8 +45,11 @@ final class RenderController {
     var spendLimitMessage: String?
     /// 到上限时本书的上限（微元）：低于设置里的每本书上限时，说明只是还没确认费用。
     var spendLimitMicro: UInt64?
-    /// 选角运行中：说话人还会变，渲染保持暂停，“继续渲染”和试听都不可用。
+    /// 本机选角独占推理资源，远程选角仍可试听已确定的本机声音。
     private(set) var isHeldForCasting = false
+    private var waitingForReview = false
+    private var remoteCasting = false
+    private var limitedToLocal: Bool { waitingForReview || remoteCasting }
     /// 渲染卡住：距上次进展的毫秒数；有新进展时清掉。
     var stalledSinceMs: UInt64?
 
@@ -65,8 +68,8 @@ final class RenderController {
     @ObservationIgnored var pausedForCasting = false
     /// 渲染器自己因云端被拦 / 花费到上限暂停：重启后不保持暂停（用户已处理）。
     @ObservationIgnored var pausedForAlert = false
-    /// 启动窗口里（旧渲染器已停、新的还没建好）用户点了暂停：启动完成后补上。
-    @ObservationIgnored private var pendingPause = false
+    /// 手动暂停独立于选角、启动窗口和云端提示，只有用户继续才清除。
+    @ObservationIgnored private var manuallyPaused = false
     /// 渲染器的代次：旧渲染器关掉后迟到的事件不再处理。
     @ObservationIgnored private var generation = 0
     /// 测试钩子：渲染器已建好、还没改状态时调用（用来复现启动时的事件竞态）。
@@ -169,11 +172,10 @@ final class RenderController {
         let target = desiredProfile
         let voice = desiredVoice.flatMap { $0 == store.voiceID ? nil : $0 }
         desiredVoice = nil
-        let cloudTarget = desiredCloud
+        let cloudTarget = limitedToLocal && desiredCloud?.volc != nil ? nil : desiredCloud
         let force = forceRestart
         forceRestart = false
         if renderer != nil, target == profile, voice == nil, cloudTarget == cloud, !force { return true }
-        let wasPaused = state == .paused && !pausedForAlert
         lastError = nil
         await stopRenderer()
         var stale = false
@@ -185,10 +187,8 @@ final class RenderController {
         cloud = cloudTarget
         clearAlerts()
         guard !closed else { return false }
-        let startPaused = wasPaused || pendingPause || isHeldForCasting
-        pendingPause = false
         do {
-            try await launch(paused: startPaused)
+            try await launch()
         } catch {
             lastError = "渲染器没有启动：\(CoreErrorText.message(error))"
             return false
@@ -210,8 +210,7 @@ final class RenderController {
         }
     }
 
-    /// paused：建好后、聚焦当前章之前就暂停（暂停中重启、启动窗口里点了暂停、选角中、多人导入等选角）。
-    private func launch(paused: Bool) async throws {
+    private func launch() async throws {
         generation += 1
         let current = generation
         let listener = EventCoalescer { [weak self] events in
@@ -237,7 +236,8 @@ final class RenderController {
         await afterRendererStarted?()
         // 启动期间事件可能已经把状态改成暂停（云端被拦、到上限）或不可用：只从“已停止”改成合成中
         if state == .stopped { state = .running }
-        if paused { pause() }
+        // 启动期间可能刚好点了暂停或开始选角，聚焦前按最新状态判断。
+        if manuallyPaused || castingBlocksRendering { pauseRenderer() }
         // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
         focus(chapter: store.selectedChapterID)
     }
@@ -251,6 +251,50 @@ final class RenderController {
     }
 
     // MARK: - 选角期间
+
+    private var castingBlocksRendering: Bool {
+        isHeldForCasting || (waitingForReview && !remoteCasting) || (limitedToLocal && cloud?.volc != nil)
+    }
+
+    /// 新导入的多人书还没有确认声音，只在远程选角开始后预热本机旁白。
+    func waitForCastingReview() {
+        waitingForReview = true
+    }
+
+    func beginRemoteCasting() {
+        remoteCasting = true
+        updateCastingPolicy()
+    }
+
+    func finishCastingReview(restarting: Bool = false) {
+        waitingForReview = false
+        remoteCasting = false
+        if !restarting { updateCastingPolicy() }
+    }
+
+    /// 已经提交的本机合成无需排空。带付费通道的渲染器先停止取句，再异步切换配置。
+    private func updateCastingPolicy() {
+        if castingBlocksRendering { pauseRenderer() }
+        // 配置还在切换时也要排入串行链，由 reconcile 取最后一次的目标。
+        if cloud?.volc != nil || desiredCloud?.volc != nil {
+            Task { await start() }
+            if castingBlocksRendering || cloud != desiredCloud && !limitedToLocal { return }
+        }
+        focus(chapter: store.selectedChapterID)
+        if state == .paused, !manuallyPaused, resumeBlockedReason == nil { resume() }
+    }
+
+    /// 预热只使用已加载的句子。未锁定台词、未分配声音的角色和云端覆盖都等审核。
+    func stableLocalSegment(_ segment: SegmentInfo) -> Bool {
+        if segment.kind == .dialogue {
+            guard segment.speakerLocked, store.narrationMode == .multi,
+                  segment.voiceOverride != nil || store.character(segment.characterId)?.voiceId != nil else { return false }
+        } else if segment.kind != .narration && segment.kind != .heading {
+            return false
+        }
+        let voice = store.effectiveVoice(segment)
+        return VoiceCatalog.all.contains { $0.id == voice }
+    }
 
     /// 选角开始：暂停渲染并保持（用户点的“继续”被拒），再等在飞的句子合成完（最多 drainTimeout），LLM 才开始。
     /// 返回是否等到清空（false = 超时，记进事件日志）。
@@ -274,17 +318,23 @@ final class RenderController {
     func beginCastingHold() {
         guard !isHeldForCasting else { return }
         isHeldForCasting = true
-        if state != .paused {
-            pause()
+        if state != .paused, !state.isUnavailable {
+            pauseRenderer()
             pausedForCasting = true
         }
     }
 
     /// 选角结束：放开；是选角暂停的才自动继续。
-    func releaseCastingHold() {
+    func releaseCastingHold(keepLocalUntilReview: Bool = false) {
+        if remoteCasting, !waitingForReview, !keepLocalUntilReview {
+            remoteCasting = false
+            updateCastingPolicy()
+        }
         guard isHeldForCasting else { return }
         isHeldForCasting = false
-        if pausedForCasting { resume() }
+        let shouldResume = pausedForCasting && !manuallyPaused && resumeBlockedReason == nil
+        pausedForCasting = false
+        if shouldResume { resume() }
     }
 
     // MARK: - 排队
@@ -295,8 +345,12 @@ final class RenderController {
     func enqueueBook() async { await blocking { try $0.enqueueBook() } }
 
     func regenerate(_ segmentID: Int64) async {
+        if limitedToLocal, store.segment(segmentID).map(stableLocalSegment) != true {
+            lastError = "请在选角审核后再重新合成这句"
+            return
+        }
         store.failureReasons[segmentID] = nil
-        await blocking { try $0.regenerate(segmentId: segmentID) }
+        await blocking(bulk: false) { try $0.regenerate(segmentId: segmentID) }
     }
 
     /// 删掉不被任何句子引用的缓存文件，在渲染线程上做（不会和正在写的文件冲突）。
@@ -307,24 +361,45 @@ final class RenderController {
 
     /// 试听计划：这些句子在“换一版”之后优先合成，结果进正常缓存（非阻塞）。
     func enqueuePreview(_ ids: [Int64]) {
-        renderer?.enqueuePreview(segmentIds: ids)
+        // 导入时台词也会挂到默认旁白。与核心的按章试听一致，只有已分配的非旁白角色
+        // 或手动锁定的本机台词能提前试听，不能仅凭角色 ID 非空判断。
+        let allowed = limitedToLocal && store.narrationMode == .multi ? ids.filter { id in
+            guard let line = store.segment(id), line.kind == .dialogue else { return true }
+            return store.character(line.characterId)?.isNarrator == false || stableLocalSegment(line)
+        } : ids
+        guard !allowed.isEmpty else { return }
+        renderer?.enqueuePreview(segmentIds: allowed)
         if state == .idle { state = .running }
     }
 
     /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
     func hintPlayback(_ segmentID: Int64) {
+        // 普通播放提示会连带取后面八句，预热期间只允许单句。
+        if limitedToLocal {
+            if let segment = store.segment(segmentID), stableLocalSegment(segment) { enqueuePreview([segmentID]) }
+            return
+        }
         renderer?.hintPlayback(segmentId: segmentID)
     }
 
     /// 当前章：渲染器优先做这一章里待合成 / 过时的句子（不入队、不碰失败句）。
     /// 同时会唤醒空闲的渲染循环，所以改字之后也用它让渲染器重新取句。
-    func focus(chapter: Int64?) { renderer?.focusChapter(chapterId: chapter) }
+    func focus(chapter: Int64?) {
+        renderer?.focusChapter(chapterId: limitedToLocal ? nil : chapter)
+        guard remoteCasting, chapter != nil, chapter == store.selectedChapterID, !castingBlocksRendering else { return }
+        let ids = Array(store.segments.lazy.filter {
+            ($0.status == .pending || $0.status == .stale) && self.stableLocalSegment($0)
+        }.prefix(24).map(\.id))
+        if !ids.isEmpty { enqueuePreview(ids) }
+    }
 
     func pause() {
-        guard let renderer else {
-            if !closed { pendingPause = true }
-            return
-        }
+        manuallyPaused = true
+        pauseRenderer()
+    }
+
+    private func pauseRenderer() {
+        guard let renderer else { return }
         renderer.pause()
         state = .paused
     }
@@ -332,14 +407,15 @@ final class RenderController {
     /// 不能继续渲染的原因（按钮置灰并显示）；nil = 可以继续。
     var resumeBlockedReason: String? {
         if isHeldForCasting { return "选角进行中，合成已暂停；选角结束后自动继续" }
+        if castingBlocksRendering { return "正在等待选角确认，暂时不能继续合成" }
         if cloudBlock != nil { return "有句子用到云端声音但云端用不了：先换成本机声音或去设置" }
         if spendLimitMessage != nil { return "云端费用还没确认或已到上限：先处理上方的提示" }
         return nil
     }
 
     func resume() {
-        guard !isHeldForCasting else { return }
-        pendingPause = false
+        guard !castingBlocksRendering else { return }
+        manuallyPaused = false
         pausedForCasting = false
         pausedForAlert = false
         renderer?.resume()
@@ -378,7 +454,11 @@ final class RenderController {
         scheduleQueueRefresh()
     }
 
-    private func blocking(_ call: @escaping @Sendable (Renderer) throws -> some Sendable) async {
+    private func blocking(bulk: Bool = true, _ call: @escaping @Sendable (Renderer) throws -> some Sendable) async {
+        guard !bulk || !limitedToLocal else {
+            lastError = "选角期间只预热本机旁白和已确认的声音，请稍后再批量合成"
+            return
+        }
         guard let r = renderer else {
             lastError = closed ? "项目已经关闭" : "渲染器没有在运行，请先点“重试连接”"
             return

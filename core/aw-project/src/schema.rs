@@ -16,8 +16,9 @@ use crate::ProjectError;
 /// v5：M2 选角（句子的情绪、强度、说话人锁定，角色扩展列，选角任务与草稿表）；
 /// v6：草稿角色的“互为别名”合并建议；
 /// v7：M2 多声音（单句换声音、按书累计的云端花费与上限，单位微元 = 百万分之一元）；
-/// v8：书的朗读模式（单人 / 多人）与云端选角首次发送确认过的主机名。
-pub const SCHEMA_VERSION: u32 = 8;
+/// v8：书的朗读模式（单人 / 多人）与云端选角首次发送确认过的主机名；
+/// v9：选角计划版本，原文或范围变化后禁止复用旧草稿和游标。
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -235,6 +236,13 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     }
     if version < 8 {
         tx.execute_batch(MIGRATE_V8)?;
+    }
+    if version < 9 {
+        // 旧任务没有记录期间是否编辑过正文，不能把当前文本当成它们的原始输入。
+        tx.execute_batch(
+            "ALTER TABLE casting_job ADD COLUMN plan_version INTEGER NOT NULL DEFAULT 0;",
+        )?;
+        crate::casting_store::expire_plan(&tx)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

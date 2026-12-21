@@ -24,6 +24,22 @@ final class CastingStore {
     private(set) var recent: [RecentLine] = []
     private(set) var engineLabel = ""
     private(set) var review: CastingReview?
+    var chapterOnly = false
+    private var taskScope: CastingScope?
+    var resumeRangeLabel: String {
+        switch taskScope {
+        case .book: return "上次全书任务中尚未完成的朗读章节"
+        case .chapters(let ids):
+            let titles = store.chapters.filter { ids.contains($0.id) }.map(\.displayTitle)
+            return "上次指定章节的剩余内容「\(titles.joined(separator: "、"))」"
+        case nil: return "无法读取任务范围，请放弃并重新选角"
+        }
+    }
+    private(set) var risks: [CastingRisk] = []
+    private(set) var corrections: [Int64: String] = [:]
+    private(set) var metrics: CastingMetrics?
+    private(set) var applying = false
+    @ObservationIgnored private var generation = 0
     /// 审核时不要的新角色（名字）。
     var rejected: Set<String> = []
     /// 审核时接受的合并建议。
@@ -74,6 +90,7 @@ final class CastingStore {
                 phase = .idle
                 return
             }
+            taskScope = job.scope
             engineLabel = job.engineLabel
             switch job.state {
             case .running:
@@ -82,7 +99,7 @@ final class CastingStore {
             case .paused: phase = .paused(job.error)
             case .pendingReview: phase = .review
             }
-            if phase != .running { await loadReview() }
+            if phase == .review { await loadReview() }
         } catch {
             self.error = CoreErrorText.message(error)
         }
@@ -91,6 +108,8 @@ final class CastingStore {
     // MARK: - 运行
 
     func start(engine: any LlmEngine, label: String, secondsPerBatch: Double, scope: CastingScope = .book) async {
+        guard phase == .idle, !closed else { return }
+        taskScope = scope
         await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
             try CastingRunner.start(project: project, scope: scope, engine: engine, engineLabel: label, listener: listener)
         }
@@ -98,8 +117,10 @@ final class CastingStore {
 
     /// 从暂停处续跑（可以换引擎）。
     func resume(engine: any LlmEngine, label: String, secondsPerBatch: Double) async {
+        guard case .paused = phase, !closed else { return }
+        guard let taskScope else { error = resumeRangeLabel; return }
         await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
-            try CastingRunner.resume(project: project, engine: engine, listener: listener)
+            try CastingRunner.resumeChecked(project: project, engine: engine, listener: listener, expected: taskScope)
         }
     }
 
@@ -107,7 +128,12 @@ final class CastingStore {
                         make: @escaping @Sendable (Project, CastingListener) throws -> CastingRunner) async {
         guard runner == nil, phase != .running else { return }
         error = nil
-        let bridge = CastingBridge { [weak self] event in self?.handle(event) }
+        generation += 1
+        let run = generation
+        let bridge = CastingBridge { [weak self] event in
+            guard let self, !self.closed, self.generation == run else { return }
+            self.handle(event)
+        }
         let project = store.project
         let previous = phase
         // 先置“运行中”再建任务：等待期间主线程可能已经处理了任务的终态事件
@@ -117,6 +143,9 @@ final class CastingStore {
         batchesAtStart = done
         recent = []
         review = nil
+        risks = []
+        corrections = [:]
+        metrics = nil
         phase = .running
         runningElsewhere = false
         pendingPause = false
@@ -126,11 +155,12 @@ final class CastingStore {
         guard phase == .running, !closed else { return }
         do {
             let made = try await Task.detached { try make(project, bridge) }.value
-            if phase == .running, !closed {
+            if phase == .running, !closed, generation == run {
                 runner = made
                 if pendingPause { made.pause() }
                 pendingPause = false
             } else {
+                if !closed, generation == run { metrics = made.metrics() }
                 Task.detached { await made.shutdown() }
             }
         } catch {
@@ -150,6 +180,7 @@ final class CastingStore {
 
     /// 运行中：取消（清空草稿）；暂停 / 待审核：放弃任务。
     func cancel() async {
+        guard !applying else { return }
         if let runner {
             runner.cancel()
             return
@@ -174,11 +205,15 @@ final class CastingStore {
         case let .paused(reason):
             phase = .paused(reason)
             finishRunner()
-            Task { await loadReview() }
         case .readyForReview:
-            phase = .review
-            finishRunner()
-            Task { await loadReview() }
+            let run = generation
+            Task {
+                guard run == generation, !closed else { return }
+                await loadReview()
+                guard run == generation, !closed else { return }
+                phase = .review
+                finishRunner()
+            }
         case .cancelled:
             reset()
             finishRunner()
@@ -187,6 +222,7 @@ final class CastingStore {
 
     private func finishRunner() {
         if let r = runner {
+            metrics = r.metrics()
             runner = nil
             Task.detached { await r.shutdown() }
         }
@@ -194,6 +230,12 @@ final class CastingStore {
     }
 
     private func reset() {
+        generation += 1
+        risks = []
+        corrections = [:]
+        metrics = nil
+        error = nil
+        taskScope = nil
         phase = .idle
         done = 0
         total = 0
@@ -219,39 +261,101 @@ final class CastingStore {
 
     func loadReview() async {
         let project = store.project
+        let run = generation
         do {
-            let fresh = try await Task.detached { try project.castingReview() }.value
+            let (fresh, issues) = try await Task.detached {
+                (try project.castingReview(), try project.castingRisks())
+            }.value
+            guard run == generation, !closed else { return }
             review = fresh
+            risks = issues
+            let ids = Set(issues.flatMap(\.segmentIds))
+            corrections = corrections.filter { ids.contains($0.key) }
             let names = Set(fresh.characters.map(\.name))
             rejected = rejected.intersection(names)
-            acceptedMerges = acceptedMerges.filter { names.contains($0.from) }
+            acceptedMerges = acceptedMerges.intersection(fresh.mergeSuggestions)
         } catch {
+            guard run == generation, !closed else { return }
             self.error = CoreErrorText.message(error)
         }
     }
 
+    var availableSpeakers: [String] {
+        let existing = store.characters.filter { !$0.isNarrator }.map(\.name)
+        return Set(existing + (review?.characters.map(\.name) ?? [])).subtracting(rejected).sorted()
+    }
+
+    func correct(_ risk: CastingRisk, to name: String?) {
+        guard !applying, name.map(availableSpeakers.contains) ?? true else { return }
+        if let name { acceptedMerges = acceptedMerges.filter { $0.from != name } }
+        for id in risk.segmentIds { corrections[id] = name }
+    }
+
+    func locate(_ risk: CastingRisk) async {
+        guard let id = risk.segmentIds.first else { return }
+        if store.selectedChapterID != risk.chapterId { await store.selectChapter(risk.chapterId) }
+        guard await store.ensureLoaded(id), store.selectedChapterID == risk.chapterId else { return }
+        store.selectedSegmentID = id
+        store.scrollRequest = id
+    }
+
     func toggleReject(_ name: String) {
-        if rejected.contains(name) { rejected.remove(name) } else { rejected.insert(name) }
+        if rejected.remove(name) != nil { return }
+        guard !corrections.values.contains(name) else {
+            error = "请先撤销指向“\(name)”的人工纠正"
+            return
+        }
+        rejected.insert(name)
+        acceptedMerges = acceptedMerges.filter { $0.from != name && $0.into != name }
     }
 
     func toggleMerge(_ m: MergeSuggestion) {
-        if acceptedMerges.contains(m) { acceptedMerges.remove(m) } else { acceptedMerges.insert(m) }
+        if acceptedMerges.remove(m) != nil { return }
+        guard !rejected.contains(m.from), !rejected.contains(m.into) else { return }
+        guard !corrections.values.contains(m.from) else {
+            error = "请先撤销指向“\(m.from)”的人工纠正"
+            return
+        }
+        acceptedMerges = acceptedMerges.filter { $0.from != m.from }
+        acceptedMerges.insert(m)
     }
 
-    /// 接受全部合并建议、保留全部新角色。
+    /// 一键应用跳过多个目标及成环的建议，避免集合遍历顺序决定去向。
+    var safeMerges: Set<MergeSuggestion> {
+        let groups = Dictionary(grouping: review?.mergeSuggestions ?? [], by: \.from)
+        let protected = Set(corrections.values)
+        let unique = groups.filter { !protected.contains($0.key) }
+            .compactMapValues { $0.count == 1 ? $0.first : nil }
+        return Set(unique.values.filter { proposal in
+            var seen = Set<String>()
+            var name = proposal.from
+            while let next = unique[name] {
+                guard seen.insert(name).inserted else { return false }
+                name = next.into
+            }
+            return true
+        })
+    }
+
     func acceptAll() {
         rejected = []
-        acceptedMerges = Set(review?.mergeSuggestions ?? [])
+        acceptedMerges = safeMerges
     }
 
     /// 应用审核结果：建角色、改说话人与情绪、给没有声音的角色配声音；书切到多人模式。
     func apply(localOnly: Bool) async -> Bool {
+        guard !applying, phase == .review, review != nil else { return false }
+        applying = true
+        defer { applying = false }
+        let changes = corrections
         let decision = CastingDecision(rejectedCharacters: Array(rejected).sorted(),
                                        acceptedMerges: Array(acceptedMerges))
         let options = VoiceAssignOptions(narratorVoiceId: nil, localOnly: localOnly)
         let project = store.project
         do {
-            lastApplied = try await Task.detached { try project.applyCasting(decision: decision, options: options) }.value
+            lastApplied = try await Task.detached {
+                try project.applyReviewedCasting(decision: decision, options: options, corrections: changes)
+            }.value
             reset()
             await store.reloadVoiceAndCharacters()
             return true

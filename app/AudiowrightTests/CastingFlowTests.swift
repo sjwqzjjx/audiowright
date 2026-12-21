@@ -130,6 +130,60 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertEqual(m.castingConsentHost, "other.example.org")
     }
 
+    func testChapterConsentKeepsOriginalChapterAndDoesNotAuthorizeBook() async throws {
+        let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
+        let (m, store) = try await open(text) { s in
+            s.openAIBaseURL = "https://llm.example.com/v1"
+            s.openAIModel = "m"
+        }
+        let casting = try XCTUnwrap(m.casting)
+        let first = try XCTUnwrap(store.selectedChapter)
+        let second = try XCTUnwrap(store.chapters.first { $0.id != first.id && $0.kind == .body })
+        casting.chapterOnly = true
+        await m.beginCasting()
+        XCTAssertEqual(m.castingConsent?.scope, .chapters(chapterIds: [first.id]))
+        casting.chapterOnly = false
+        await store.selectChapter(second.id)
+        await m.confirmCastingConsent()
+        try await waitUntil("本章待审核") { casting.phase == .review && casting.review != nil }
+        await m.applyCasting()
+        let original = try store.project.segments(chapterId: first.id, offset: 0, limit: 100)
+        let other = try store.project.segments(chapterId: second.id, offset: 0, limit: 100)
+        let narrator = try XCTUnwrap(store.characters.first { $0.isNarrator })
+        let lin = try XCTUnwrap(store.characters.first { $0.name == "林舟" })
+        XCTAssertTrue(original.contains { $0.kind == .dialogue && $0.characterId == lin.id })
+        let untouched = other.filter { $0.kind == .dialogue }
+        XCTAssertFalse(untouched.isEmpty)
+        XCTAssertTrue(untouched.allSatisfy { $0.characterId == narrator.id })
+        XCTAssertNil(store.castingConsentHost)
+        await m.beginCasting()
+        XCTAssertEqual(m.castingConsent?.scope, .book)
+        m.declineCastingConsent()
+        XCTAssertNil(m.castingConsent)
+    }
+
+    func testChapterConsentRejectsMissingChapterAndChangedEndpoint() async throws {
+        let (m, store) = try await open { s in
+            s.openAIBaseURL = "https://llm.example.com/v1"
+            s.openAIModel = "m"
+        }
+        let casting = try XCTUnwrap(m.casting)
+        casting.chapterOnly = true
+        let selected = try XCTUnwrap(store.selectedChapterID)
+        store.selectedChapterID = nil
+        await m.beginCasting()
+        XCTAssertNil(m.castingConsentHost)
+        XCTAssertNotNil(casting.error)
+        store.selectedChapterID = selected
+        await m.beginCasting()
+        XCTAssertNotNil(m.castingConsentHost)
+        m.settings.openAIBaseURL = "https://other.example.org/v1"
+        await m.confirmCastingConsent()
+        XCTAssertNil(store.castingConsentHost)
+        XCTAssertNil(m.castingConsent)
+        XCTAssertEqual(casting.phase, .idle)
+    }
+
     // MARK: - 说话人与情绪
 
     func testSetSpeakerLocksAndBulkReassign() async throws {

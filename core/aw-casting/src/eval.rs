@@ -7,6 +7,7 @@
 //! 严格别名（Ruling）：只认 gold 规范名与非代称别名，`EXCLUDED_ALIASES` 里的代词、亲属称谓、
 //! 职务和描述短语不算对；不用模型自己给的别名做传递匹配。
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use aw_cloud::LlmEngine;
@@ -14,7 +15,8 @@ use aw_text::Lang;
 use serde::Deserialize;
 
 use crate::{
-    Line, LineKind, Roster, StepError, cast_batch, make_batches, normalize_name, rule_hints,
+    Batch, Line, LineKind, Roster, RuleHint, StepError, cast_batch, make_batches, normalize_name,
+    rule_hints,
 };
 
 /// 不算“名字”的 gold 别名。
@@ -304,10 +306,26 @@ pub fn score_with(fixture: &Fixture, predicted: &[Option<String>], scoring: Scor
 /// “the man” 不影响），两个人混成一个角色、一个人拆成两个角色时，只有配上的那一组算对。
 /// 听众听到的就是这个：同一个人一种声音，不同的人不同声音。
 pub fn group_score(fixture: &Fixture, predicted: &[Option<String>]) -> (u32, u32) {
+    let g = grouping(fixture, predicted);
+    (
+        g.correct.iter().filter(|&&hit| hit).count() as u32,
+        g.correct.len() as u32,
+    )
+}
+
+struct Grouping {
+    // 顺序与有说话人标注的金标台词一致。边界和置信度分析必须沿用全书同一份匹配。
+    correct: Vec<bool>,
+    split: usize,
+    merged: usize,
+    golds: usize,
+    predictions: usize,
+}
+
+fn grouping(fixture: &Fixture, predicted: &[Option<String>]) -> Grouping {
     let mut gold_names: Vec<&str> = Vec::new();
     let mut pred_names: Vec<String> = Vec::new();
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let mut total = 0;
+    let mut pairs = Vec::new();
     for g in fixture
         .gold
         .segments
@@ -315,19 +333,43 @@ pub fn group_score(fixture: &Fixture, predicted: &[Option<String>]) -> (u32, u32
         .filter(|g| g.kind == "dialogue")
     {
         let Some(speaker) = &g.speaker else { continue };
-        total += 1;
-        let Some(Some(p)) = predicted.get(g.index) else {
-            continue;
-        };
         let gi = index_of(&mut gold_names, speaker.as_str());
-        let pi = index_of(&mut pred_names, normalize_name(p));
-        pairs.push((pi, gi));
+        let pi = predicted
+            .get(g.index)
+            .and_then(Option::as_ref)
+            .map(|p| index_of(&mut pred_names, normalize_name(p)));
+        pairs.push(pi.map(|pi| (pi, gi)));
     }
-    let mut counts = vec![vec![0u32; gold_names.len()]; pred_names.len()];
-    for (pi, gi) in pairs {
-        counts[pi][gi] += 1;
+    let (golds, predictions) = (gold_names.len(), pred_names.len());
+    // 较小的一侧作行，每行只匹配一列，零权边表示没有命中。
+    let orient = |(p, g)| if predictions <= golds { (p, g) } else { (g, p) };
+    let mut counts = vec![vec![0u32; golds.max(predictions)]; golds.min(predictions)];
+    let mut splits = vec![0; golds];
+    let mut merges = vec![0; predictions];
+    for &(p, g) in pairs.iter().flatten() {
+        let (i, j) = orient((p, g));
+        if counts[i][j] == 0 {
+            splits[g] += 1;
+            merges[p] += 1;
+        }
+        counts[i][j] += 1;
     }
-    (best_assignment(&counts), total)
+    let columns = best_assignment(&counts);
+    Grouping {
+        correct: pairs
+            .into_iter()
+            .map(|pair| {
+                pair.is_some_and(|pair| {
+                    let (i, j) = orient(pair);
+                    columns[i] == j
+                })
+            })
+            .collect(),
+        split: splits.into_iter().filter(|&n| n > 1).count(),
+        merged: merges.into_iter().filter(|&n| n > 1).count(),
+        golds,
+        predictions,
+    }
 }
 
 fn index_of<T: PartialEq>(items: &mut Vec<T>, item: T) -> usize {
@@ -337,33 +379,59 @@ fn index_of<T: PartialEq>(items: &mut Vec<T>, item: T) -> usize {
     })
 }
 
-/// 一对一配对的最大命中数：按预测角色逐个处理，状态是已用掉的 gold 角色集合（每段角色很少）。
-fn best_assignment(counts: &[Vec<u32>]) -> u32 {
-    let golds = counts.first().map_or(0, Vec::len);
-    if golds > 20 {
-        // 不会出现；退回贪心，避免状态爆炸
-        return counts
-            .iter()
-            .map(|row| row.iter().copied().max().unwrap_or(0))
-            .sum();
-    }
-    let mut best = std::collections::HashMap::from([(0u32, 0u32)]);
-    for row in counts {
-        let mut next = best.clone();
-        for (&mask, &value) in &best {
-            for (gi, &c) in row.iter().enumerate() {
-                if c > 0 && mask & (1 << gi) == 0 {
-                    let key = mask | (1 << gi);
-                    let v = value + c;
-                    if next.get(&key).is_none_or(|&old| old < v) {
-                        next.insert(key, v);
-                    }
+/// 矩形匈牙利算法，代价取命中数的相反数。行数 n ≤ 列数 m，时间 O(n²m)。
+/// 内部从 1 编号，0 列是每轮增广的起点。相同代价按首次出现顺序打破平局。
+fn best_assignment(counts: &[Vec<u32>]) -> Vec<usize> {
+    let n = counts.len();
+    let m = counts.first().map_or(0, Vec::len);
+    let mut row_price = vec![0i64; n + 1];
+    let mut col_price = vec![0i64; m + 1];
+    let mut owner = vec![0; m + 1];
+    let mut prev = vec![0; m + 1];
+    for row in 1..=n {
+        owner[0] = row;
+        let mut col = 0;
+        let mut used = vec![false; m + 1];
+        let mut slack = vec![i64::MAX; m + 1];
+        while owner[col] != 0 {
+            used[col] = true;
+            let i = owner[col];
+            let (mut delta, mut next) = (i64::MAX, 0);
+            for j in 1..=m {
+                if used[j] {
+                    continue;
+                }
+                let cost = -i64::from(counts[i - 1][j - 1]) - row_price[i] - col_price[j];
+                if cost < slack[j] {
+                    slack[j] = cost;
+                    prev[j] = col;
+                }
+                if slack[j] < delta {
+                    (delta, next) = (slack[j], j);
                 }
             }
+            for j in 0..=m {
+                if used[j] {
+                    row_price[owner[j]] += delta;
+                    col_price[j] -= delta;
+                } else {
+                    slack[j] -= delta;
+                }
+            }
+            col = next;
         }
-        best = next;
+        while col != 0 {
+            owner[col] = owner[prev[col]];
+            col = prev[col];
+        }
     }
-    best.values().copied().max().unwrap_or(0)
+    let mut columns = vec![0; n];
+    for (j, &row) in owner.iter().enumerate().skip(1) {
+        if row != 0 {
+            columns[row - 1] = j - 1;
+        }
+    }
+    columns
 }
 
 /// 全等口径的 (命中, 台词总数)。
@@ -379,26 +447,258 @@ pub fn rules_only(f: &Fixture) -> Vec<Option<String>> {
         .collect()
 }
 
-/// 跑一段：与 App 相同的分批两步流程；返回每行的说话人（角色表规范名）。
+/// 跑一段：复用 App 的分批和选角逻辑，返回每行的说话人（角色表规范名）。
 pub async fn run_fixture(
     engine: &dyn LlmEngine,
     f: &Fixture,
 ) -> Result<Vec<Option<String>>, StepError> {
-    let hints = rule_hints(&f.lines, f.lang);
-    let mut roster = Roster::new(Vec::new());
-    let mut out = vec![None; f.lines.len()];
-    for b in make_batches(0, &f.lines, 40, 10) {
-        let slice = &hints[b.start..b.start + b.lines.len()];
-        let outcome = cast_batch(engine, f.lang, &b, slice, &mut roster).await?;
-        for (i, cast) in outcome.lines.into_iter().enumerate() {
-            out[b.start + i] = cast.and_then(|c| c.speaker);
+    Ok(Book::single(f.clone())
+        .predict(Some(engine))
+        .await?
+        .speakers)
+}
+
+/// 章内建批与取规则线索，书内统一行号、角色表和评分映射。金标不参与推理。
+pub struct Book {
+    fixture: Fixture,
+    hints: Vec<Option<RuleHint>>,
+    chapter_starts: Vec<usize>,
+    // 全书起始行和原始章内批次。保留章内 start、no 和前文。
+    batches: Vec<(usize, Batch)>,
+}
+
+/// 行号与整本书的 fixture 对齐。纯规则、未识别引号等没有置信度，不能当成低置信度。
+#[derive(Debug, Default)]
+pub struct Predictions {
+    pub speakers: Vec<Option<String>>,
+    pub confidence: Vec<Option<f32>>,
+}
+
+impl Book {
+    pub fn single(fixture: Fixture) -> Self {
+        Self::prepare(fixture, vec![0])
+    }
+
+    fn prepare(fixture: Fixture, chapter_starts: Vec<usize>) -> Self {
+        let mut hints = Vec::with_capacity(fixture.lines.len());
+        let mut batches = vec![];
+        for (chapter_id, &offset) in chapter_starts.iter().enumerate() {
+            let end = chapter_starts
+                .get(chapter_id + 1)
+                .copied()
+                .unwrap_or(fixture.lines.len());
+            let lines = &fixture.lines[offset..end];
+            hints.extend(rule_hints(lines, fixture.lang));
+            for b in make_batches(chapter_id as i64, lines, 40, 10) {
+                batches.push((offset + b.start, b));
+            }
+        }
+        Self {
+            fixture,
+            hints,
+            chapter_starts,
+            batches,
         }
     }
-    // 后面的批可能给前面的角色补了别名、合并了名字：统一换成最终规范名
-    Ok(out
-        .into_iter()
-        .map(|s| s.map(|n| roster.resolve(&n).map_or(n, |e| e.name.clone())))
-        .collect())
+
+    /// 一个目录代表一本书，章节文件按文件名排序。各章金标须沿用同一规范名。
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let chapters = load_fixtures(dir)?;
+        let lang = chapters
+            .first()
+            .ok_or_else(|| format!("{} 没有章节", dir.display()))?
+            .lang;
+        let mut fixture = Fixture {
+            id: dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            lang,
+            lines: vec![],
+            gold: Gold {
+                segments: vec![],
+                characters: vec![],
+            },
+        };
+        let mut starts = vec![];
+        for mut chapter in chapters {
+            if chapter.lang != lang
+                || chapter.lines.len() != chapter.gold.segments.len()
+                || chapter.gold.segments.iter().enumerate().any(|(i, g)| {
+                    g.index != i
+                        || !matches!(
+                            (g.kind.as_str(), &g.speaker),
+                            ("dialogue", Some(_)) | ("narration", None)
+                        )
+                })
+            {
+                return Err(format!("{} 语言、行号或金标类型不一致", chapter.id));
+            }
+            let offset = fixture.lines.len();
+            starts.push(offset);
+            for (line, g) in chapter.lines.iter_mut().zip(&mut chapter.gold.segments) {
+                g.index += offset;
+                line.segment_ids = vec![g.index as i64];
+            }
+            fixture.lines.extend(chapter.lines);
+            fixture.gold.segments.extend(chapter.gold.segments);
+            let characters = &mut fixture.gold.characters;
+            for c in chapter.gold.characters {
+                if let Some(existing) = characters.iter_mut().find(|e| e.name == c.name) {
+                    existing.aliases.extend(c.aliases);
+                    existing.aliases.sort();
+                    existing.aliases.dedup();
+                } else {
+                    characters.push(c);
+                }
+            }
+        }
+        Ok(Self::prepare(fixture, starts))
+    }
+
+    pub fn fixture(&self) -> &Fixture {
+        &self.fixture
+    }
+
+    /// 每轮从空角色表开始。跨章只共享角色，不把上一章的旁白当作当前章的规则线索。
+    pub async fn predict(&self, engine: Option<&dyn LlmEngine>) -> Result<Predictions, StepError> {
+        let n = self.fixture.lines.len();
+        let mut out = Predictions {
+            speakers: vec![None; n],
+            confidence: vec![None; n],
+        };
+        let Some(engine) = engine else {
+            for (s, hint) in out.speakers.iter_mut().zip(&self.hints) {
+                *s = hint.as_ref().and_then(|h| h.candidate.clone());
+            }
+            return Ok(out);
+        };
+        let mut roster = Roster::new(Vec::new());
+        for &(start, ref b) in &self.batches {
+            let slice = &self.hints[start..start + b.lines.len()];
+            let outcome = cast_batch(engine, self.fixture.lang, b, slice, &mut roster).await?;
+            for (i, cast) in outcome.lines.into_iter().enumerate() {
+                if let Some(c) = cast {
+                    out.speakers[start + i] = c.speaker;
+                    out.confidence[start + i] = Some(c.confidence);
+                }
+            }
+        }
+        for name in out.speakers.iter_mut().flatten() {
+            if let Some(entry) = roster.resolve(name) {
+                name.clone_from(&entry.name);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// 所有比值均为（事件数，样本数）。分母为零表示无样本。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Metrics {
+    pub batches: usize,
+    pub group_hits: (usize, usize),
+    pub split_characters: (usize, usize),
+    pub merged_predictions: (usize, usize),
+    /// 章内批界、章界前后各五句金标台词，重叠窗口在各自指标中只计一次。
+    pub batch_errors: (usize, usize),
+    pub chapter_errors: (usize, usize),
+    /// 首批之后首次发言的角色，在首个发言批次内没有命中独立新分组即算漏检。
+    pub missed_newcomers: (usize, usize),
+    pub quote_precision: (usize, usize),
+    pub quote_recall: (usize, usize),
+    pub narration_assigned: (usize, usize),
+    /// 仅统计有置信度的金标台词。漏检以错误句为分母，误报以正确句为分母。
+    pub missed_errors: (usize, usize),
+    pub false_alarms: (usize, usize),
+}
+
+fn observe(rate: &mut (usize, usize), event: bool) {
+    rate.0 += usize::from(event);
+    rate.1 += 1;
+}
+
+impl Book {
+    pub fn metrics(&self, pred: &Predictions, threshold: f32) -> Metrics {
+        let groups = grouping(&self.fixture, &pred.speakers);
+        let mut m = Metrics {
+            batches: self.batches.len(),
+            split_characters: (groups.split, groups.golds),
+            merged_predictions: (groups.merged, groups.predictions),
+            ..Default::default()
+        };
+        let mut dialogue = vec![];
+        for g in &self.fixture.gold.segments {
+            let detected = self
+                .fixture
+                .lines
+                .get(g.index)
+                .is_some_and(|line| line.kind == LineKind::Dialogue);
+            let spoken = g.kind == "dialogue";
+            if detected {
+                observe(&mut m.quote_precision, spoken);
+            }
+            if spoken {
+                observe(&mut m.quote_recall, detected);
+                if let Some(name) = &g.speaker {
+                    dialogue.push((g.index, name));
+                }
+            } else {
+                observe(
+                    &mut m.narration_assigned,
+                    matches!(pred.speakers.get(g.index), Some(Some(_))),
+                );
+            }
+        }
+
+        // 在金标台词序号上开窗，旁白和误识别的引用不挤占五句窗口。
+        let mut near_batch = vec![false; dialogue.len()];
+        let mut near_chapter = vec![false; dialogue.len()];
+        let mark = |window: &mut [bool], start: usize| {
+            let pos = dialogue.partition_point(|&(line, _)| line < start);
+            window[pos.saturating_sub(5)..(pos + 5).min(dialogue.len())].fill(true);
+        };
+        for &start in self.chapter_starts.iter().skip(1) {
+            mark(&mut near_chapter, start);
+        }
+        for (start, b) in &self.batches {
+            if b.no > 0 {
+                mark(&mut near_batch, *start);
+            }
+        }
+        let mut debut = HashMap::new();
+        let mut first_use = HashMap::new();
+        for (i, (&(line, name), hit)) in dialogue.iter().zip(groups.correct).enumerate() {
+            observe(&mut m.group_hits, hit);
+            if near_batch[i] {
+                observe(&mut m.batch_errors, !hit);
+            }
+            if near_chapter[i] {
+                observe(&mut m.chapter_errors, !hit);
+            }
+            let batch = self.batches.partition_point(|(start, _)| *start <= line);
+            let (first, seen) = debut.entry(name).or_insert((batch, false));
+            if let Some(Some(speaker)) = pred.speakers.get(line) {
+                // 老角色被大量复用给新人时，全书最优匹配可能把老名字配给新人。
+                let since = first_use.entry(normalize_name(speaker)).or_insert(batch);
+                *seen |= hit && *first == batch && *since == batch;
+            }
+            if let Some(&Some(c)) = pred.confidence.get(line) {
+                if hit {
+                    observe(&mut m.false_alarms, c < threshold);
+                } else {
+                    observe(&mut m.missed_errors, c >= threshold);
+                }
+            }
+        }
+        for (batch, seen) in debut.into_values() {
+            if batch > 1 {
+                observe(&mut m.missed_newcomers, !seen);
+            }
+        }
+        m
+    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@
 mod body;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -90,12 +90,14 @@ struct Inner {
     client: reqwest::Client,
     url: String,
     mode: AtomicU8,
+    omit_effort: AtomicBool,
 }
 
 /// 一次 HTTP 往返（含重试）的失败。
 enum SendError {
     /// 400 / 422 且正文明确说不认 response_format / json_schema：换下一档重发。
     Unsupported(u16, String),
+    UnsupportedEffort(u16),
     Llm(LlmError),
 }
 
@@ -111,6 +113,8 @@ impl OpenAiCompatEngine {
             return Err(LlmError::Other("没有填写模型名".into()));
         }
         let client = reqwest::Client::builder()
+            // 307/308 会重发包含正文的 POST。地址变更必须由用户重新确认。
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(cfg.timeout)
             .build()
             .map_err(|e| LlmError::Other(format!("网络客户端初始化失败：{e}")))?;
@@ -120,6 +124,7 @@ impl OpenAiCompatEngine {
             secrets,
             client,
             url,
+            omit_effort: AtomicBool::new(false),
             mode: AtomicU8::new(JsonMode::JsonSchema as u8),
         })))
     }
@@ -142,15 +147,29 @@ impl Inner {
         let key = self.api_key()?;
         let start = JsonMode::from_u8(self.mode.load(Ordering::Relaxed));
         let mut mode = start;
+        let mut cfg = self.cfg.clone();
+        if self.omit_effort.load(Ordering::Relaxed) {
+            cfg.reasoning_effort = None;
+        }
         loop {
-            let body = body::request_body(&self.cfg, mode, &req)?;
+            let body = body::request_body(&cfg, mode, &req)?;
             match self.send(&body, key.as_deref()).await {
                 Ok(text) => {
                     // 降级后的档位只有成功过才记住（同一个引擎实例内有效）
                     if mode != start {
                         self.mode.store(mode as u8, Ordering::Relaxed);
                     }
+                    if cfg.reasoning_effort.is_none() && self.cfg.reasoning_effort.is_some() {
+                        self.omit_effort.store(true, Ordering::Relaxed);
+                    }
                     return body::parse_response(&text);
+                }
+                Err(SendError::UnsupportedEffort(status)) => {
+                    if cfg.reasoning_effort.take().is_none() {
+                        return Err(LlmError::Other(format!(
+                            "接口拒绝了推理强度参数（HTTP {status}）"
+                        )));
+                    }
                 }
                 Err(SendError::Unsupported(status, snippet)) => match mode.next() {
                     Some(next) => mode = next,
@@ -248,6 +267,12 @@ fn classify(
             after,
             last: LlmError::Unavailable(format!("服务端出错（HTTP {code}）")),
         },
+        300..=399 => Attempt::Fatal(SendError::Llm(LlmError::Other(
+            "接口返回重定向，请检查并确认最终接口地址".into(),
+        ))),
+        400 | 422 if text.to_ascii_lowercase().contains("reasoning_effort") => {
+            Attempt::Fatal(SendError::UnsupportedEffort(code))
+        }
         400 | 422 if mentions_json_mode(&text) => {
             Attempt::Fatal(SendError::Unsupported(code, snippet))
         }

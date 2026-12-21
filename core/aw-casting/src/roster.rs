@@ -42,6 +42,8 @@ pub fn normalize_name(s: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct Roster {
     entries: Vec<RosterEntry>,
+    /// 按句子 ID 保存前一批有依据的判断。续跑没有前文时回到完整两步。
+    pub(crate) previous: Vec<(i64, String)>,
     /// LLM 给出的互为别名（from, into）。
     mutual: Vec<(String, String)>,
 }
@@ -96,7 +98,9 @@ impl Roster {
         }
     }
 
-    fn merge_one(&mut self, f: RosterEntry) {
+    fn merge_one(&mut self, mut f: RosterEntry) {
+        // 亲属称呼和职务随场景改变，不能作为跨场自动合并的证据。
+        f.aliases.retain(|a| !is_contextual(a));
         let keys: Vec<String> = f.keys().collect();
         let fname = normalize_name(&f.name);
         let hits: Vec<usize> = (0..self.entries.len())
@@ -105,6 +109,20 @@ impl Roster {
                 e.keys().any(|k| k == fname) || keys.contains(&normalize_name(&e.name))
             })
             .collect();
+        if hits.len() > 1
+            && !hits
+                .iter()
+                .any(|&i| normalize_name(&self.entries[i].name) == fname)
+        {
+            let mut separate = f;
+            for i in hits {
+                self.mutual
+                    .push((separate.name.clone(), self.entries[i].name.clone()));
+            }
+            separate.aliases.clear();
+            self.entries.push(separate);
+            return;
+        }
         let Some(&first) = hits.first() else {
             self.entries.push(f);
             return;
@@ -189,4 +207,49 @@ impl Roster {
         }
         out
     }
+}
+
+pub(crate) fn is_contextual(s: &str) -> bool {
+    matches!(
+        normalize_name(s).as_str(),
+        "他" | "她"
+            | "我"
+            | "你"
+            | "师父"
+            | "師父"
+            | "老师"
+            | "老師"
+            | "大王"
+            | "老板"
+            | "老闆"
+            | "夫人"
+            | "大人"
+            | "先生"
+            | "父亲"
+            | "父親"
+            | "母亲"
+            | "母親"
+            | "哥哥"
+            | "姐姐"
+            | "妹妹"
+            | "弟弟"
+            | "老爷"
+            | "老爺"
+            | "he"
+            | "she"
+            | "i"
+            | "you"
+            | "hiswife"
+            | "herhusband"
+            | "hermother"
+            | "herfather"
+            | "hisfather"
+            | "hismother"
+            | "mydear"
+            | "theman"
+            | "thewoman"
+            | "sister"
+            | "brother"
+            | "sir"
+    )
 }

@@ -165,6 +165,10 @@ impl VolcSynth {
                 pcm_f32le: a.samples.iter().flat_map(|s| s.to_le_bytes()).collect(),
             }),
             Err(aw_cloud::VolcError::Cancelled) => Err(aw_render::SynthError::Cancelled),
+            // 客户端已对限流做完退避重试。暂停等用户继续，避免渲染器再按单句失败重试两轮。
+            Err(e @ aw_cloud::VolcError::RateLimited) => {
+                Err(aw_render::SynthError::Unavailable(e.to_string()))
+            }
             Err(e) if e.is_unavailable() => Err(aw_render::SynthError::Unavailable(e.to_string())),
             Err(e) => Err(aw_render::SynthError::Failed(e.to_string())),
         }
@@ -328,9 +332,79 @@ impl Project {
 }
 
 #[cfg(test)]
+#[path = "../../aw-cloud/tests/common/mod.rs"]
+mod fake_http;
+#[cfg(test)]
+#[path = "../../aw-render/tests/common/mod.rs"]
+mod render_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aw_render::Synth;
+
+    /// 走完整的调度器和火山客户端，仅在回环地址回放限流，核对实际 HTTP 请求数。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rate_limit_has_one_retry_budget() {
+        use aw_render::{CloudOptions, RenderEvent};
+        use fake_http::{FakeServer, Reply};
+
+        let server = FakeServer::start(vec![Reply::json(429, "{}"); 12]).await;
+        let mut cfg = aw_cloud::VolcConfig::new(&server.base_url);
+        cfg.backoff_base = Duration::from_millis(1);
+        let fake = aw_cloud::StaticSecrets::new([
+            (cfg.app_id_name.as_str(), "test-only"),
+            (cfg.token_name.as_str(), "test-only"),
+        ]);
+        let cloud = VolcSynth {
+            client: aw_cloud::VolcTts::new(cfg, Arc::new(fake)).unwrap(),
+            speed_ratio: 1.0,
+            settings_key: String::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = render_test::make_project(dir.path(), 1, 1);
+        let id = render_test::segments(&path, render_test::chapter_ids(&path)[0])[1].id;
+        let p = aw_project::Project::open(&path).unwrap();
+        p.set_segment_voice_override(id, Some("volc:BV001_streaming"))
+            .unwrap();
+        let rec = Arc::new(render_test::Recorder::default());
+        let renderer = aw_render::Renderer::start_with_cloud(
+            &path,
+            Arc::new(render_test::FakeEngine::new(1)),
+            CloudOptions {
+                engine: Some(Arc::new(cloud)),
+                price_micro_per_10k_chars: 10_000,
+                ..Default::default()
+            },
+            rec.clone(),
+            render_test::config(1),
+        )
+        .unwrap();
+        renderer.enqueue_preview(vec![id]);
+        rec.wait("限流重试结束", |events| {
+            events.iter().any(|e| {
+                matches!(
+                    e,
+                    RenderEvent::EngineUnavailable { .. }
+                        | RenderEvent::SegmentFailed {
+                            will_retry: false,
+                            ..
+                        }
+                )
+            })
+        });
+        renderer.shutdown().await;
+        assert_eq!(server.requests().len(), 4);
+        assert_eq!(
+            rec.count(|e| matches!(e, RenderEvent::SegmentFailed { .. })),
+            0
+        );
+        assert_eq!(
+            p.segment(id).unwrap().status,
+            aw_project::SegmentStatus::Pending
+        );
+        assert_eq!(p.cloud_spend().unwrap().spent_micro, 0);
+    }
 
     struct NoSecrets;
     impl SecretStore for NoSecrets {

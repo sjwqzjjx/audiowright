@@ -354,6 +354,9 @@ final class ChapterPlayer {
             }
         } else {
             stop()
+            // 末尾可能已经全部预取，换一版后不会再收到能触发刷新的音频块。
+            // 自然播完再对齐当前工程时长，下一次跳转或关书会让这次查询失效。
+            refreshTimeline(force: true)
         }
     }
 

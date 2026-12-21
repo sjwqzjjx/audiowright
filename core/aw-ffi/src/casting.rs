@@ -18,6 +18,15 @@ pub enum CastingScope {
     Chapters { chapter_ids: Vec<i64> },
 }
 
+impl From<CastingScope> for aw_casting::CastingScope {
+    fn from(value: CastingScope) -> Self {
+        match value {
+            CastingScope::Book => Self::Book,
+            CastingScope::Chapters { chapter_ids } => Self::Chapters(chapter_ids),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RecentLine {
     /// 说话人；未知时为“未知” / “Unknown”。
@@ -132,11 +141,78 @@ impl From<aw_project::ProjectError> for CastingError {
     }
 }
 
+/// 同一引号的多个合成片段作为一条风险展示。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CastingRisk {
+    pub chapter_id: i64,
+    pub chapter: String,
+    pub segment_ids: Vec<i64>,
+    pub text: String,
+    pub before: String,
+    pub after: String,
+    pub speaker: Option<String>,
+    pub suggestion: Option<String>,
+    pub reason: String,
+}
+
+/// 只统计已完成的逻辑请求，不保存请求正文、端点和密钥。
+#[derive(Debug, Default, Clone, Copy, uniffi::Record)]
+pub struct CastingMetrics {
+    pub roster_requests: u32,
+    pub line_requests: u32,
+    pub roster_ms: u64,
+    pub line_ms: u64,
+    pub input_chars: u64,
+    pub output_chars: u64,
+}
+
+struct Metered {
+    engine: ToCore,
+    stats: std::sync::Mutex<CastingMetrics>,
+}
+
+impl Metered {
+    fn new(engine: Arc<dyn LlmEngine>) -> Arc<Self> {
+        Arc::new(Self {
+            engine: ToCore(engine),
+            stats: Default::default(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl aw_cloud::LlmEngine for Metered {
+    async fn complete_json(
+        &self,
+        req: aw_cloud::LlmJsonRequest,
+    ) -> Result<String, aw_cloud::LlmError> {
+        let roster = req.schema_name == "casting_roster";
+        let size =
+            req.user.chars().count() + req.system.chars().count() + req.schema_json.chars().count();
+        let start = std::time::Instant::now();
+        let result = self.engine.complete_json(req).await;
+        let ms = start.elapsed().as_millis() as u64;
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.input_chars += size as u64;
+            stats.output_chars += result.as_ref().map_or(0, |s| s.chars().count() as u64);
+            if roster {
+                stats.roster_requests += 1;
+                stats.roster_ms += ms;
+            } else {
+                stats.line_requests += 1;
+                stats.line_ms += ms;
+            }
+        }
+        result
+    }
+}
+
 /// 一个运行中的选角任务。drop 或 `shutdown` 时停止，任务记为已暂停（可续跑）。
 /// 监听器被选角线程持有到线程退出：请弱引用 CastingRunner，避免循环引用。
 #[derive(uniffi::Object)]
 pub struct CastingRunner {
     inner: aw_casting::CastingRunner,
+    meter: Arc<Metered>,
 }
 
 #[uniffi::export]
@@ -150,21 +226,16 @@ impl CastingRunner {
         engine_label: String,
         listener: Arc<dyn CastingListener>,
     ) -> Result<Arc<Self>, CastingError> {
-        let scope = match scope {
-            CastingScope::Book => aw_casting::CastingScope::Book,
-            CastingScope::Chapters { chapter_ids } => {
-                aw_casting::CastingScope::Chapters(chapter_ids)
-            }
-        };
+        let meter = Metered::new(engine);
         let inner = aw_casting::CastingRunner::start(
             &project.path()?,
-            scope,
-            Arc::new(ToCore(engine)),
+            scope.into(),
+            meter.clone(),
             &engine_label,
             Arc::new(ListenerAdapter(listener)),
             aw_casting::CastingConfig::default(),
         )?;
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self { inner, meter }))
     }
 
     /// 从已暂停的任务续跑（可以换引擎），从失败的那一批开始。
@@ -174,13 +245,29 @@ impl CastingRunner {
         engine: Arc<dyn LlmEngine>,
         listener: Arc<dyn CastingListener>,
     ) -> Result<Arc<Self>, CastingError> {
-        let inner = aw_casting::CastingRunner::resume(
+        Self::resume_checked(project, engine, listener, None)
+    }
+
+    #[uniffi::constructor]
+    pub fn resume_checked(
+        project: Arc<Project>,
+        engine: Arc<dyn LlmEngine>,
+        listener: Arc<dyn CastingListener>,
+        expected: Option<CastingScope>,
+    ) -> Result<Arc<Self>, CastingError> {
+        let meter = Metered::new(engine);
+        let inner = aw_casting::CastingRunner::resume_in_scope(
             &project.path()?,
-            Arc::new(ToCore(engine)),
+            meter.clone(),
             Arc::new(ListenerAdapter(listener)),
             aw_casting::CastingConfig::default(),
+            expected.map(Into::into).as_ref(),
         )?;
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self { inner, meter }))
+    }
+
+    pub fn metrics(&self) -> CastingMetrics {
+        self.meter.stats.lock().map(|s| *s).unwrap_or_default()
     }
 
     /// 暂停：丢弃在飞请求，推送 `Paused`。任务已结束（已收到终态事件）时什么都不做、不推送。
@@ -209,6 +296,7 @@ pub enum CastingJobState {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CastingJobInfo {
+    pub scope: Option<CastingScope>,
     pub state: CastingJobState,
     pub engine_label: String,
     /// 暂停原因（中文）。
@@ -281,7 +369,14 @@ impl Project {
                 aw_project::CastingState::PendingReview => CastingJobState::PendingReview,
                 aw_project::CastingState::Idle => return None,
             };
+            let scope = aw_casting::saved_scope(&j).map(|scope| match scope {
+                aw_casting::CastingScope::Book => CastingScope::Book,
+                aw_casting::CastingScope::Chapters(chapter_ids) => {
+                    CastingScope::Chapters { chapter_ids }
+                }
+            });
             Some(CastingJobInfo {
+                scope,
                 state,
                 engine_label: j.engine,
                 error: j.error,
@@ -325,6 +420,32 @@ impl Project {
         decision: CastingDecision,
         options: VoiceAssignOptions,
     ) -> Result<ApplyCastingResult, CastingError> {
+        self.apply_reviewed_casting(decision, options, Default::default())
+    }
+
+    pub fn casting_risks(&self) -> Result<Vec<CastingRisk>, ProjectError> {
+        Ok(aw_casting::review_risks(&*self.lock()?)?
+            .into_iter()
+            .map(|r| CastingRisk {
+                chapter_id: r.chapter_id,
+                chapter: r.chapter,
+                segment_ids: r.segment_ids,
+                text: r.text,
+                before: r.before,
+                after: r.after,
+                speaker: r.speaker,
+                suggestion: r.suggestion,
+                reason: r.reason,
+            })
+            .collect())
+    }
+
+    pub fn apply_reviewed_casting(
+        &self,
+        decision: CastingDecision,
+        options: VoiceAssignOptions,
+        corrections: std::collections::HashMap<i64, String>,
+    ) -> Result<ApplyCastingResult, CastingError> {
         let p = self.lock()?;
         let lang = p.book()?.language;
         let narrator = match options.narrator_voice_id {
@@ -345,7 +466,7 @@ impl Project {
                 .map(|m| (m.from, m.into))
                 .collect(),
         };
-        let s = aw_casting::apply_review(&p, &decision, &ctx)?;
+        let s = aw_casting::apply_review_with_corrections(&p, &decision, &ctx, &corrections)?;
         Ok(ApplyCastingResult {
             created_characters: s.created,
             updated_segments: s.updated_segments,

@@ -7,6 +7,7 @@
 
 mod events;
 mod review;
+mod risks;
 mod worker;
 
 use std::path::Path;
@@ -20,6 +21,7 @@ use tokio::sync::mpsc;
 pub use events::{CastingEvent, CastingListener, RecentLine};
 pub(crate) use review::project_roster;
 pub use review::{CastingReview, ReviewCharacter, review};
+pub use risks::{ReviewRisk, review_risks};
 
 use crate::lock::{CastingLock, LockResult};
 use worker::Worker;
@@ -32,10 +34,62 @@ pub enum CastingScope {
 }
 
 /// 分批参数（设计 §3.2：每批 ≤ 40 句台词，带前文 10 行）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CastingConfig {
     pub batch_dialogue: usize,
     pub context_lines: usize,
+}
+
+/// 游标是批序号，只有沿用原来的分批参数才能定位下一句。旧任务只保存了范围。
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedPlan {
+    scope: CastingScope,
+    config: CastingConfig,
+}
+
+/// 读取任务原有范围，兼容只保存范围的旧任务。记录损坏时不能默认扩大为整本书。
+pub fn saved_scope(job: &CastingJobRow) -> Option<CastingScope> {
+    SavedPlan::decode(job).map(|(scope, _)| scope)
+}
+
+impl SavedPlan {
+    fn encode(&self) -> Result<String, ProjectError> {
+        serde_json::to_string(self).map_err(|e| ProjectError::Invalid(e.to_string()))
+    }
+
+    fn decode(job: &CastingJobRow) -> Option<(CastingScope, Option<CastingConfig>)> {
+        if let Ok(plan) = serde_json::from_str::<Self>(&job.scope_json) {
+            return Some((plan.scope, Some(plan.config)));
+        }
+        // 只接受完整的旧版范围，不能让损坏的新计划回退到默认参数。
+        serde_json::from_str::<CastingScope>(&job.scope_json)
+            .ok()
+            .map(|scope| (scope, None))
+    }
+
+    fn resume(
+        project: &Project,
+        job: &CastingJobRow,
+        config: CastingConfig,
+    ) -> Result<Self, ProjectError> {
+        let (scope, saved) = Self::decode(job).ok_or_else(|| {
+            ProjectError::Invalid("选角任务的范围或分批参数损坏，请放弃任务后重新选角".into())
+        })?;
+        if let Some(config) = saved {
+            project.update_casting_job(CastingState::Running, None, None)?;
+            return Ok(Self { scope, config });
+        }
+        if job.cursor_chapter.is_some() || job.cursor_batch != 0 {
+            return Err(ProjectError::Invalid(
+                "旧选角任务未记录分批参数，无法安全复用进度，请放弃任务后重新选角".into(),
+            ));
+        }
+        let plan = Self { scope, config };
+        project.resume_unstarted_casting_job(&job.scope_json, &plan.encode()?)?;
+        Ok(plan)
+    }
 }
 
 impl Default for CastingConfig {
@@ -86,23 +140,41 @@ impl CastingRunner {
     ) -> Result<Self, CastingError> {
         let lock = acquire(project_dir)?;
         let project = Project::open(project_dir)?;
-        let scope_json =
-            serde_json::to_string(&scope).map_err(|e| ProjectError::Invalid(e.to_string()))?;
+        let plan = SavedPlan { scope, config };
         project
-            .create_casting_job(engine_label, &scope_json)
+            .create_casting_job(engine_label, &plan.encode()?)
             .map_err(|e| match e {
                 ProjectError::Busy(m) => CastingError::Busy(m),
                 e => e.into(),
             })?;
-        Self::spawn(Worker::new(project, lock, scope, engine, listener, config))
+        Self::spawn(Worker::new(
+            project,
+            lock,
+            plan.scope,
+            engine,
+            listener,
+            plan.config,
+        ))
     }
 
     /// 从已暂停（或上次崩溃遗留的“进行中”）的任务续跑，从游标所在的批开始。
+    /// 沿用任务启动时的分批参数。传入的参数只用于尚无进度、未记录参数的旧任务。
     pub fn resume(
         project_dir: &Path,
         engine: Arc<dyn LlmEngine>,
         listener: Arc<dyn CastingListener>,
         config: CastingConfig,
+    ) -> Result<Self, CastingError> {
+        Self::resume_in_scope(project_dir, engine, listener, config, None)
+    }
+
+    /// 拿到任务锁后再核对确认过的范围，防止其他窗口替换了暂停任务。
+    pub fn resume_in_scope(
+        project_dir: &Path,
+        engine: Arc<dyn LlmEngine>,
+        listener: Arc<dyn CastingListener>,
+        config: CastingConfig,
+        expected: Option<&CastingScope>,
     ) -> Result<Self, CastingError> {
         let lock = acquire(project_dir)?;
         let project = Project::open(project_dir)?;
@@ -112,12 +184,22 @@ impl CastingRunner {
         if !matches!(job.state, CastingState::Running | CastingState::Paused) {
             return Err(CastingError::NothingToResume);
         }
-        // 记录坏了不能静默扩大成整本书（可能多花很多 LLM 费用）
-        let scope: CastingScope = serde_json::from_str(&job.scope_json).map_err(|_| {
-            ProjectError::Invalid("选角任务的范围记录损坏，请放弃这个任务后重新开始".into())
-        })?;
-        project.update_casting_job(CastingState::Running, None, None)?;
-        Self::spawn(Worker::new(project, lock, scope, engine, listener, config))
+        if let Some(expected) = expected
+            && saved_scope(&job).as_ref() != Some(expected)
+        {
+            return Err(
+                ProjectError::Invalid("选角任务范围已经变更，请重新打开项目并确认".into()).into(),
+            );
+        }
+        let plan = SavedPlan::resume(&project, &job, config)?;
+        Self::spawn(Worker::new(
+            project,
+            lock,
+            plan.scope,
+            engine,
+            listener,
+            plan.config,
+        ))
     }
 
     /// 线程起不来时任务行停在 Running，之后读成已暂停，可以续跑。

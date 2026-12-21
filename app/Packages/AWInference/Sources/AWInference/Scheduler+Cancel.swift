@@ -29,27 +29,36 @@ extension Scheduler {
             item.reply.resume(returning: .failure(Self.cancelledError))
             return
         }
-        guard item.cancelDeadline == nil, let worker = workers[workerID] else { return }
-        item.cancelDeadline = now() + cancelGrace
+        guard item.interruption != .cancelled, let worker = workers[workerID] else { return }
+        let alreadyCancelling = item.interruption != nil
+        item.interruption = .cancelled
         pending[id] = item
+        // 用户取消优先于超时重试，不重复发送，也不延长宽限期。
+        guard !alreadyCancelling else { return }
+        workers[workerID]?.deadline = now() + cancelGrace
         worker.handle.send(.cancel(id: id))
     }
 
-    /// 取消宽限期已过：结束进程，请求回复 .cancelled。进程之后的 exited 不触发重试。
-    func expireCancels(at instant: ContinuousClock.Instant) {
-        let expired = pending.values
-            .filter { item in item.cancelDeadline.map { $0 <= instant } ?? false }
-            .map(\.request.id)
-            .sorted()
-        for id in expired {
-            guard let item = pending.removeValue(forKey: id) else { continue }
-            if let workerID = item.workerID, var worker = workers[workerID] {
-                schedulerLog.notice("取消超时，结束工作进程 pid=\(worker.handle.pid) id=\(id, privacy: .public)")
-                worker.requestID = nil
-                workers[workerID] = worker
+    /// 各通道独立计时。退役中仍在执行的进程也受截止时间约束。
+    func expireWorkers(at instant: ContinuousClock.Instant) {
+        for workerID in workers.keys.sorted() {
+            guard let worker = workers[workerID], let deadline = worker.deadline, deadline <= instant else { continue }
+            if worker.state == .loading {
+                schedulerLog.error("模型加载超时，回收工作进程 pid=\(worker.handle.pid)")
                 stopWorker(workerID)
+                handleLoadFailure(worker.model.id, reason: "加载超时")
+                continue
             }
-            item.reply.resume(returning: .failure(Self.cancelledError))
+            guard let id = worker.requestID, let item = pending[id] else { continue }
+            if item.interruption == nil {
+                schedulerLog.error("合成超时，取消当前请求 pid=\(worker.handle.pid)")
+                pending[id]?.interruption = .timedOut
+                workers[workerID]?.deadline = instant + cancelGrace
+                worker.handle.send(.cancel(id: id))
+                if cancelGrace > .zero { continue }
+            }
+            schedulerLog.notice("取消超时，回收工作进程 pid=\(worker.handle.pid)")
+            stopWorker(workerID)
         }
     }
 }

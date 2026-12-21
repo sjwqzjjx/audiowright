@@ -8,45 +8,50 @@ import AWWorkerProtocol
 // MARK: - 工作进程退出与崩溃重试
 
 extension Scheduler {
-    /// 同一请求碰上崩溃的次数达到这个值就报 workerCrashed（即只重试一次）。
-    static let maxCrashAttempts = 2
+    /// 执行超时和进程崩溃合计最多重试一次。
+    static let maxAttempts = 2
 
-    /// 进程退出：移除记录。调度者主动结束的不做处理；
-    /// 加载中退出按 loadFailed 处理（不重试、不自动重启）；执行中退出则把请求放回队首重试一次。
+    /// 进程真正退出后才释放通道。强制回收时也在这里结束取消或重排超时请求。
     func workerExited(_ workerID: Int, status: Int32) {
         guard let worker = workers.removeValue(forKey: workerID) else { return }
         if !worker.killed {
             schedulerLog.error("工作进程异常退出 pid=\(worker.handle.pid) 状态=\(status)")
-            if worker.state == .loading {
-                failQueued(where: { $0.model.id == worker.model.id },
-                           with: InferenceError(.modelLoadFailed,
-                                                "模型 \(worker.model.id.rawValue) 加载时工作进程退出（状态 \(status)）"))
-            } else if let id = worker.requestID {
-                requeueAfterCrash(id, status: status)
-            }
+        }
+        if worker.state == .loading {
+            handleLoadFailure(worker.model.id, reason: "加载时工作进程退出（状态 \(status)）")
+        } else if let id = worker.requestID {
+            resolveInterruptedRequest(id, status: status)
         }
         dispatch()
     }
 
-    private func requeueAfterCrash(_ id: String, status: Int32) {
+    /// 一个加载进程失效时让同模型的其他通道继续；最后一个也失败时才结束队列。
+    func handleLoadFailure(_ model: ModelID, reason: String) {
+        let peers = workers.values.filter { $0.model.id == model && $0.state != .stopping }
+        guard peers.isEmpty else {
+            for peer in peers where peer.state == .loading {
+                workers[peer.id]?.waitingForLoadRecovery = true
+            }
+            return
+        }
+        failQueued(where: { $0.model.id == model },
+                   with: InferenceError(.modelLoadFailed, "模型 \(model.rawValue) \(reason)"))
+    }
+
+    private func resolveInterruptedRequest(_ id: String, status: Int32) {
         guard var item = pending[id] else { return }
-        if item.cancelDeadline != nil {
+        if item.interruption == .cancelled {
             pending.removeValue(forKey: id)
             item.reply.resume(returning: .failure(Self.cancelledError))
             return
         }
-        // configure 已失败（或尚无可用模型）：没有进程能接手，直接失败，不放回队列。
-        if configError != nil || current == nil {
-            pending.removeValue(forKey: id)
-            item.reply.resume(returning: .failure(configError ?? InferenceError(
-                .workerCrashed, "工作进程异常退出（状态 \(status)），且没有可用模型")))
-            return
-        }
         item.attempts += 1
-        if item.attempts >= Self.maxCrashAttempts {
+        if configError != nil || current == nil || item.attempts >= Self.maxAttempts {
             pending.removeValue(forKey: id)
-            item.reply.resume(returning: .failure(
-                InferenceError(.workerCrashed, "工作进程两次异常退出（最后状态 \(status)）")))
+            let failure = item.interruption == .timedOut
+                ? InferenceError(.synthesisFailed, "合成超时，工作进程已回收")
+                : InferenceError(.workerCrashed, "工作进程异常退出（状态 \(status)）")
+            item.reply.resume(returning: .failure(configError ?? failure))
             return
         }
         // 非显式请求跟随 configure 的模型（旧模型的进程可能是在切换后崩溃的）。
@@ -59,6 +64,7 @@ extension Scheduler {
             item.model = configured.info
         }
         item.workerID = nil
+        item.interruption = nil
         pending[id] = item
         queue.insert(id, at: 0)
     }
@@ -100,7 +106,7 @@ extension Scheduler {
 
     func handleTick() {
         let instant = now()
-        expireCancels(at: instant)
+        expireWorkers(at: instant)
         expireEarlyCancels(at: instant)
         if let until = pressureUntil, instant >= until {
             pressureUntil = nil

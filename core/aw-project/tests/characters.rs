@@ -264,6 +264,7 @@ fn apply_skips_locked() {
     };
     let stats = p.apply_casting(&plan, &no_voices).unwrap();
     assert_eq!(stats.updated_segments, 0);
+    assert_eq!(stats.created, 0, "只有锁定句的角色不创建");
     let s = p.segment(d[0].id).unwrap();
     assert_eq!(s.character_id, Some(su));
     assert_eq!(s.emotion, None);
@@ -298,6 +299,11 @@ fn apply_rejected_character_keeps_speaker() {
     let (_d, p) = open();
     let narrator = p.characters().unwrap()[0].id;
     let d = dialogue(&p, 0);
+    p.set_segment_emotion(d[0].id, Emotion::Happy, 0.8).unwrap();
+    p.set_narration_mode(aw_project::NarrationMode::Multi)
+        .unwrap();
+    mark_ready(&p);
+    let before = p.segment(d[0].id).unwrap();
     let plan = ApplyPlan {
         characters: vec![],
         lines: vec![line(d[0].id, None, Emotion::Sad)],
@@ -305,7 +311,10 @@ fn apply_rejected_character_keeps_speaker() {
     p.apply_casting(&plan, &no_voices).unwrap();
     let s = p.segment(d[0].id).unwrap();
     assert_eq!(s.character_id, Some(narrator));
-    assert_eq!(s.emotion, Some(Emotion::Sad));
+    assert_eq!(s.emotion, before.emotion);
+    assert_eq!(s.intensity, before.intensity);
+    assert_eq!(s.confidence, 0.0);
+    assert_eq!(s.status, SegmentStatus::Ready);
 }
 
 #[test]
@@ -379,11 +388,14 @@ fn edit_text_keeps_lock_and_emotion() {
     let d = dialogue(&p, 0);
     p.set_segment_speaker(d[0].id, su).unwrap();
     p.set_segment_emotion(d[0].id, Emotion::Sad, 0.9).unwrap();
+    p.set_segment_voice_override(d[0].id, Some("qwen3:serena"))
+        .unwrap();
     let new = p.update_segment_text(d[0].id, "“走吧走吧。”").unwrap();
     assert_eq!(new.len(), 1);
     let s = &new[0];
     assert_eq!(s.character_id, Some(su));
     assert!(s.speaker_locked, "改文字后仍锁定");
+    assert_eq!(s.voice_override.as_deref(), Some("qwen3:serena"));
     assert_eq!(s.emotion, Some(Emotion::Sad));
     assert_eq!(s.intensity, Some(0.9));
     // 之后应用审核不会覆盖锁定句

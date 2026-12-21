@@ -30,19 +30,32 @@ use crate::renderer::{Command, RendererConfig};
 use crate::routing::{Engines, billable_chars, cloud_cost_micro};
 use crate::stall::StallWatch;
 
-/// 一个在飞请求。`ticket` 区分同一句先后两次提交，旧的结果回来时直接丢弃；
-/// `rev` 是提交时句子的内容版本，写回时不同（期间被改过）就丢弃结果。
+/// 试听和换一版是一次性取出的，失败时需要按原优先级放回。常规句由播放提示或章队列重新选取。
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Regular,
+    Preview,
+    Regenerate,
+}
+
+/// 同一份音频的每个使用者独立校验版本、取消和重试。
 pub(crate) struct Job {
     pub id: i64,
     pub chapter_id: i64,
     pub rev: i64,
+    pub source: Source,
+}
+
+/// 最后一个使用者取消后可能立即重新提交同一个键，用票号排除旧结果。
+pub(crate) struct RequestId {
     pub key: String,
     pub ticket: u64,
-    pub engine: EngineKind,
-    /// 写回句子的档位：本机 = 渲染器配置的档位，云端 = 云端档位。
-    pub profile: String,
-    /// 云端费用（微元），本机为 0。
-    pub cost: u64,
+}
+
+struct Prepared {
+    key: String,
+    profile: String,
+    req: SynthRequest,
 }
 
 /// 播放提示：记下所在章和位置，句子被删除重建时按位置找回新句。
@@ -53,15 +66,15 @@ pub(crate) struct Hint {
     pub idx: u32,
 }
 
-/// 一次取句最多当场就绪这么多句（缓存命中、停顿句），之后先回到循环处理命令再继续。
+/// 一次取句最多处理这么多不占新通道的句子（缓存命中、停顿、合并），之后先处理命令。
 /// 词典改动一次让几千句过时、大多直接命中缓存时，取消 / 暂停 / 阻塞调用不会被拖住。
 pub(crate) const FILL_BUDGET: u32 = 64;
 
 pub(crate) type Outcome = Result<Result<SynthAudio, SynthError>, Aborted>;
 
 pub(crate) struct InFlight {
-    pub chapter_id: i64,
-    pub rev: i64,
+    pub jobs: Vec<Job>,
+    pub profile: String,
     pub ticket: u64,
     pub abort: AbortHandle,
     pub engine: EngineKind,
@@ -84,10 +97,12 @@ pub(crate) struct Scheduler {
     pub book_voice: Option<String>,
     /// 书的朗读模式（启动时读一次）：单人模式不用角色声音、不带情绪。
     pub single: bool,
-    pub futures: FuturesUnordered<BoxFuture<'static, (Job, Outcome)>>,
-    pub in_flight: HashMap<i64, InFlight>,
+    pub futures: FuturesUnordered<BoxFuture<'static, (RequestId, Outcome)>>,
+    /// 每个缓存键只占一个通道、预留一份费用。
+    pub in_flight: HashMap<String, InFlight>,
     pub next_ticket: u64,
-    pub attempts: HashMap<i64, u32>,
+    /// 句子 ID → (内容版本, 已失败次数)，编辑后的新版本不继承旧错误。
+    pub attempts: HashMap<i64, (i64, u32)>,
     /// 换一版的句子 (segment_id, chapter_id)，最高优先级。
     pub regen: VecDeque<(i64, i64)>,
     /// 试听计划的句子，次于换一版。
@@ -190,8 +205,8 @@ impl Scheduler {
                     Some(Command::Shutdown(reply)) => break self.stop(reply),
                     Some(cmd) => self.handle(cmd),
                 },
-                Some((job, outcome)) = self.futures.next(), if !self.futures.is_empty() => {
-                    if let Err(e) = self.complete(job, outcome) {
+                Some((request, outcome)) = self.futures.next(), if !self.futures.is_empty() => {
+                    if let Err(e) = self.complete(request, outcome) {
                         self.halt(&e);
                     }
                 }
@@ -234,12 +249,16 @@ impl Scheduler {
         self.busy(kind) < self.engines.limit(kind)
     }
 
-    /// 可以取句：没暂停、上一轮没因引擎满落空、某个可用的引擎有空位（用不了的云端上限为 0）。
+    /// 通道全满时仍检查一次性任务的队首，它们可能无需新通道。
     fn can_take(&self) -> bool {
         !self.paused
             && !self.engine_down
             && !self.starved
-            && (self.has_room(EngineKind::Local) || self.has_room(EngineKind::Volc))
+            && (!self.regen.is_empty() || !self.preview.is_empty() || self.has_free_lane())
+    }
+
+    fn has_free_lane(&self) -> bool {
+        self.has_room(EngineKind::Local) || self.has_room(EngineKind::Volc)
     }
 
     /// 有引擎满了（取句落空可能只是因为它满了）。
@@ -273,23 +292,27 @@ impl Scheduler {
             if budget == 0 {
                 return Ok(true);
             }
-            let Some(c) = self.pick()? else {
+            let Some((c, source)) = self.pick()? else {
                 // 只是引擎满了才落空：等句子做完或来命令再扫，免得每个事件都把排队章扫一遍
                 self.starved = self.some_engine_full();
                 break;
             };
             self.idle_sent = false;
-            if !self.begin(c)? {
+            if !self.begin(c, source)? {
                 budget -= 1;
             }
         }
         Ok(false)
     }
 
+    fn active_jobs(&self) -> impl Iterator<Item = &Job> {
+        self.in_flight.values().flat_map(|flight| &flight.jobs)
+    }
+
     /// 待合成且不在飞。
     fn unready(&self, c: &RenderCandidate) -> bool {
         matches!(c.status, SegmentStatus::Pending | SegmentStatus::Stale)
-            && !self.in_flight.contains_key(&c.id)
+            && !self.active_jobs().any(|job| job.id == c.id)
     }
 
     /// 待合成、不在飞、所属引擎有空位（停顿句、空白句不占引擎）。
@@ -306,16 +329,34 @@ impl Scheduler {
         list.into_iter().find(|c| self.renderable(c))
     }
 
+    /// 单通道也能把同键试听合并进正在执行的请求，取消其中一句不会中断另一句。
+    fn can_join(&self, c: &RenderCandidate) -> bool {
+        if !self.unready(c) {
+            return false;
+        }
+        let (voice, kind) = self.route(c);
+        let Some(engine) = self.engines.engine(kind) else {
+            return false;
+        };
+        let Some(language) = engine_language(c.lang.as_code()) else {
+            return false;
+        };
+        let prepared = self.prepare(c, voice, kind, language, engine.as_ref());
+        self.in_flight.contains_key(&prepared.key)
+    }
+
     /// 选下一句：换一版 → 试听计划 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
-    fn pick(&mut self) -> Result<Option<RenderCandidate>, ProjectError> {
+    fn pick(&mut self) -> Result<Option<(RenderCandidate, Source)>, ProjectError> {
+        let full = !self.has_free_lane();
         // 换一版：能做的取出；已删除、已不待合成的丢掉；只是引擎满了的留在队列里
         let mut i = 0;
         while let Some(&(id, _)) = self.regen.get(i) {
             match self.project.find_candidate(id)? {
-                Some(c) if self.renderable(&c) => {
+                Some(c) if self.renderable(&c) || self.can_join(&c) => {
                     self.regen.remove(i);
-                    return Ok(Some(c));
+                    return Ok(Some((c, Source::Regenerate)));
                 }
+                Some(c) if full && self.unready(&c) => break,
                 Some(c) if self.unready(&c) => i += 1,
                 _ => {
                     self.regen.remove(i);
@@ -325,35 +366,40 @@ impl Scheduler {
         let mut i = 0;
         while let Some(&id) = self.preview.get(i) {
             match self.project.find_candidate(id)? {
-                Some(c) if self.renderable(&c) => {
+                Some(c) if self.renderable(&c) || self.can_join(&c) => {
                     self.preview.remove(i);
-                    return Ok(Some(c));
+                    return Ok(Some((c, Source::Preview)));
                 }
+                Some(c) if full && self.unready(&c) => break,
                 Some(c) if self.unready(&c) => i += 1,
                 _ => {
                     self.preview.remove(i);
                 }
             }
         }
+        // 通道全满时避免逐章扫描，普通队列等请求完成后直接命中缓存。
+        if full {
+            return Ok(None);
+        }
         if let Some(list) = self.hint_window()?
             && let Some(c) = self.first_renderable(list)
         {
-            return Ok(Some(c));
+            return Ok(Some((c, Source::Regular)));
         }
         let window = self.engines.window();
         if let Some(ch) = self.focus {
             let list = self.project.unready_in_chapter(ch, window)?;
             if let Some(c) = self.first_renderable(list) {
-                return Ok(Some(c));
+                return Ok(Some((c, Source::Regular)));
             }
         }
         for ch in self.project.queued_job_chapters()? {
             let list = self.project.unready_in_chapter(ch, window)?;
             // 还有待合成的句子只是引擎满了：不算做完
-            let busy = self.in_flight.values().any(|f| f.chapter_id == ch)
+            let busy = self.active_jobs().any(|job| job.chapter_id == ch)
                 || list.iter().any(|c| self.unready(c));
             match self.first_renderable(list) {
-                Some(c) => return Ok(Some(c)),
+                Some(c) => return Ok(Some((c, Source::Regular))),
                 None if !busy => self.finish_job(ch)?,
                 None => {}
             }
@@ -379,8 +425,16 @@ impl Scheduler {
         }
     }
 
-    /// 处理选中的一句：停顿 / 空白 / 缓存命中当场就绪，否则提交引擎。提交了返回 true。
-    fn begin(&mut self, c: RenderCandidate) -> Result<bool, ProjectError> {
+    pub fn restore_source(&mut self, job: &Job) {
+        match job.source {
+            Source::Regular => {}
+            Source::Preview => self.preview.push_front(job.id),
+            Source::Regenerate => self.regen.push_front((job.id, job.chapter_id)),
+        }
+    }
+
+    /// 只有真正发起新的引擎请求才返回 true。
+    fn begin(&mut self, c: RenderCandidate, source: Source) -> Result<bool, ProjectError> {
         if c.kind == SegmentKind::Pause || c.text_spoken.trim().is_empty() {
             let info = ReadyInfo {
                 render_key: None,
@@ -400,33 +454,36 @@ impl Scheduler {
                 .map(|()| false);
         };
         let (voice, kind) = self.route(&c);
+        let job = Job {
+            id: c.id,
+            chapter_id: c.chapter_id,
+            rev: c.rev,
+            source,
+        };
         let engine = match self.engines.engine(kind) {
             Some(e) if !self.engines.blocked(kind) => Arc::clone(e),
-            _ => return self.cloud_voice_blocked().map(|()| false),
+            _ => {
+                self.restore_source(&job);
+                return self.cloud_voice_blocked().map(|()| false);
+            }
         };
-        let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
-        let emotional = engine.supports_emotion(&voice);
-        let req = self.request(&c, voice, language, seed, emotional);
-        let style = engine.style_key(&req);
-        let profile = match kind {
-            EngineKind::Local => self.model_profile.clone(),
-            EngineKind::Volc => CLOUD_PROFILE_VOLC.to_string(),
-        };
-        let key = render_key(&KeyParts {
-            text_spoken: &c.text_spoken,
-            voice_id: &req.voice_id,
-            voice_version: VOICE_VERSION,
-            language: code,
-            seed,
-            model_profile: &profile,
-            style: style.as_deref(),
-            engine: kind,
-        });
-        if let Some(ms) = self.cache.probe(&key) {
+        let prepared = self.prepare(&c, voice, kind, language, engine.as_ref());
+        // 合并必须早于费用检查，即使剩余预算为零也可以共享已经预留的请求。
+        if let Some(flight) = self.in_flight.get_mut(&prepared.key) {
+            if self.project.mark_rendering(c.id, c.rev)? {
+                flight.jobs.push(job);
+                self.emit(RenderEvent::SegmentStarted {
+                    segment_id: c.id,
+                    chapter_id: c.chapter_id,
+                });
+            }
+            return Ok(false);
+        }
+        if let Some(ms) = self.cache.probe(&prepared.key) {
             let info = ReadyInfo {
-                model_id: self.project.model_for_key(&key)?,
-                model_profile: Some(profile),
-                render_key: Some(key),
+                model_id: self.project.model_for_key(&prepared.key)?,
+                model_profile: Some(prepared.profile),
+                render_key: Some(prepared.key),
                 duration_ms: ms,
             };
             return self
@@ -443,6 +500,7 @@ impl Scheduler {
             // 每次都从库里读上限和已花（界面可能刚改过上限或清零）
             self.refresh_spend()?;
             if self.over_limit(cost) {
+                self.restore_source(&job);
                 self.spend_limit_hit();
                 return Ok(false);
             }
@@ -455,18 +513,75 @@ impl Scheduler {
             segment_id: c.id,
             chapter_id: c.chapter_id,
         });
-        let job = Job {
-            id: c.id,
-            chapter_id: c.chapter_id,
-            rev: c.rev,
-            key,
-            ticket: 0,
-            engine: kind,
-            profile,
-            cost,
-        };
-        self.submit(job, req, engine);
+        self.submit(job, prepared, engine, kind, cost);
         Ok(true)
+    }
+
+    fn submit(
+        &mut self,
+        job: Job,
+        prepared: Prepared,
+        engine: Arc<dyn Synth>,
+        kind: EngineKind,
+        cost: u64,
+    ) {
+        let Prepared { key, profile, req } = prepared;
+        self.next_ticket += 1;
+        let ticket = self.next_ticket;
+        let now = Instant::now();
+        if self.in_flight.is_empty() {
+            self.stall.started(now);
+        }
+        let (abort, registration) = AbortHandle::new_pair();
+        self.reserved_micro = self.reserved_micro.saturating_add(cost);
+        let request = RequestId {
+            key: key.clone(),
+            ticket,
+        };
+        let work = Abortable::new(async move { engine.synthesize(req).await }, registration);
+        self.futures
+            .push(Box::pin(async move { (request, work.await) }));
+        self.in_flight.insert(
+            key,
+            InFlight {
+                jobs: vec![job],
+                profile,
+                ticket,
+                abort,
+                engine: kind,
+                cost,
+                started: now,
+            },
+        );
+    }
+
+    fn prepare(
+        &self,
+        c: &RenderCandidate,
+        voice: String,
+        kind: EngineKind,
+        language: &str,
+        engine: &dyn Synth,
+    ) -> Prepared {
+        let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
+        let emotional = engine.supports_emotion(&voice);
+        let req = self.request(c, voice, language, seed, emotional);
+        let style = engine.style_key(&req);
+        let profile = match kind {
+            EngineKind::Local => self.model_profile.clone(),
+            EngineKind::Volc => CLOUD_PROFILE_VOLC.to_string(),
+        };
+        let key = render_key(&KeyParts {
+            text_spoken: &c.text_spoken,
+            voice_id: &req.voice_id,
+            voice_version: VOICE_VERSION,
+            language: c.lang.as_code(),
+            seed,
+            model_profile: &profile,
+            style: style.as_deref(),
+            engine: kind,
+        });
+        Prepared { key, profile, req }
     }
 
     /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令；单人模式、
@@ -494,35 +609,6 @@ impl Scheduler {
             emotion,
             intensity,
         }
-    }
-
-    fn submit(&mut self, job: Job, req: SynthRequest, engine: Arc<dyn Synth>) {
-        self.next_ticket += 1;
-        let ticket = self.next_ticket;
-        let now = Instant::now();
-        if self.in_flight.is_empty() {
-            self.stall.started(now);
-        }
-        let (abort, registration) = AbortHandle::new_pair();
-        let (id, chapter_id, rev) = (job.id, job.chapter_id, job.rev);
-        let (kind, cost) = (job.engine, job.cost);
-        self.reserved_micro = self.reserved_micro.saturating_add(cost);
-        let job = Job { ticket, ..job };
-        let work = Abortable::new(async move { engine.synthesize(req).await }, registration);
-        self.futures
-            .push(Box::pin(async move { (job, work.await) }));
-        self.in_flight.insert(
-            id,
-            InFlight {
-                chapter_id,
-                rev,
-                ticket,
-                abort,
-                engine: kind,
-                cost,
-                started: now,
-            },
-        );
     }
 
     /// 卡住检测到点：在飞请求还在、这段时间没有句子完成，就通知一次。

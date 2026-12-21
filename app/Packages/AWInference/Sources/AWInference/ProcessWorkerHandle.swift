@@ -35,7 +35,7 @@ final class ProcessWorkerHandle: WorkerHandle, @unchecked Sendable {
     let events: AsyncStream<WorkerEvent>
     private let state: State
     private let stdinPipe: Pipe
-    private let writeLock = NSLock()
+    private let writes = DispatchQueue(label: "org.audiowright.inference.worker.stdin")
 
     let pid: Int32
 
@@ -86,6 +86,11 @@ final class ProcessWorkerHandle: WorkerHandle, @unchecked Sendable {
     }
 
     func send(_ message: SchedulerToWorker) {
+        // 卡死的子进程可能不再读取 stdin。每个进程独立顺序写入，不能堵住调度者的超时检查。
+        writes.async { [self] in write(message) }
+    }
+
+    private func write(_ message: SchedulerToWorker) {
         guard !state.hasExited else { return }
         let data: Data
         do {
@@ -95,7 +100,6 @@ final class ProcessWorkerHandle: WorkerHandle, @unchecked Sendable {
             terminate()
             return
         }
-        writeLock.lock(); defer { writeLock.unlock() }
         do {
             try stdinPipe.fileHandleForWriting.write(contentsOf: data)
         } catch {

@@ -46,13 +46,15 @@ final class ScriptedCastingLlm: LlmEngine, @unchecked Sendable {
         if delay > .zero { try? await Task.sleep(for: delay) }
         let schema = (try? JSONSerialization.jsonObject(with: Data(request.schemaJson.utf8))) as? [String: Any]
         let props = schema?["properties"] as? [String: Any] ?? [:]
-        if props["characters"] != nil { return roster() }
+        if let characters = props["characters"] as? [String: Any] {
+            return roster(limit: characters["maxItems"] as? Int ?? roles.count)
+        }
         if let lines = props["lines"] as? [String: Any] { return verdicts(lines) }
         return #"{"ok":true}"#
     }
 
-    private func roster() -> String {
-        let items = roles.map { r in
+    private func roster(limit: Int) -> String {
+        let items = roles.prefix(limit).map { r in
             ["name": r.name, "aliases": [String](), "gender": r.gender, "age": r.age, "description": r.description]
         }
         return Self.json(["characters": items])
@@ -62,13 +64,15 @@ final class ScriptedCastingLlm: LlmEngine, @unchecked Sendable {
         let count = lines["minItems"] as? Int ?? 0
         let item = lines["items"] as? [String: Any]
         let props = item?["properties"] as? [String: Any]
-        let speakerEnum = (props?["speaker"] as? [String: Any])?["enum"] as? [String] ?? []
+        let short = props?["s"] != nil
+        let speakerEnum = (props?[short ? "s" : "speaker"] as? [String: Any])?["enum"] as? [String] ?? []
         let names = roles.map(\.name)
         let speakers = speakerEnum.filter { names.contains($0) }
         let pool = speakers.isEmpty ? Array(speakerEnum.prefix(1)) : speakers
         let out: [[String: Any]] = (0..<count).map { i in
-            ["speaker": pool.isEmpty ? "" : pool[i % pool.count], "emotion": i % 3 == 2 ? "sad" : "neutral",
-             "intensity": 0.5, "confidence": i % 2 == 0 ? 0.95 : 0.6]
+            [short ? "s" : "speaker": pool.isEmpty ? "" : pool[i % pool.count],
+             short ? "e" : "emotion": i % 3 == 2 ? "sad" : "neutral",
+             short ? "i" : "intensity": 0.5, short ? "c" : "confidence": i % 2 == 0 ? 0.95 : 0.6]
         }
         return Self.json(["lines": out])
     }

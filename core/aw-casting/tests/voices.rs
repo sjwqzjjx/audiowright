@@ -3,7 +3,10 @@
 
 //! 自动分配声音（设计 §3.5）。
 
-use aw_casting::{AssignContext, VoiceEngineKind, VoiceInfo, assign_voices, builtin_voices};
+use aw_casting::{
+    AssignContext, VoiceEngineKind, VoiceInfo, assign_voices, assign_voices_with_relations,
+    builtin_voices,
+};
 use aw_project::{AgeGroup, Gender, VoiceCandidate};
 use aw_text::Lang;
 
@@ -279,6 +282,102 @@ fn minor_prefers_same_gender_assigned_over_other_pool() {
     ];
     let out = assign_voices(&chars, &ctx);
     assert_eq!(voice_of(&out, 2), Some("local:m"), "{out:?}");
+}
+
+#[test]
+fn adjacent_turns_outweigh_scene_frequency_and_existing_voices_stay_fixed() {
+    let catalog = [
+        v("a", VoiceEngineKind::Local, Gender::Female),
+        v("b", VoiceEngineKind::Local, Gender::Female),
+    ];
+    let cx = AssignContext {
+        catalog: &catalog,
+        ..ctx(Lang::Zh, None)
+    };
+    let mut chars: Vec<_> = (1..=3)
+        .map(|id| c(id, Gender::Female, AgeGroup::Adult, 1))
+        .collect();
+    chars[0].voice_id = Some("a".into());
+    chars[1].voice_id = Some("b".into());
+    // 两种音色都有主人，新角色需要复用。宁可与同场的乙共用，也要避开对话的甲。
+    let out = assign_voices_with_relations(&chars, &cx, &[(1, 3, 1, 1), (2, 3, 0, 100)]);
+    assert_eq!(out, [(3, "b".into())]);
+    let out = assign_voices_with_relations(&chars, &cx, &[(1, 3, 2, 2), (2, 3, 3, 3)]);
+    assert_eq!(out, [(3, "a".into())]);
+}
+
+#[test]
+fn collision_does_not_justify_an_unsuitable_voice() {
+    let local = |id| v(id, VoiceEngineKind::Local, Gender::Male);
+    let catalog = [
+        VoiceInfo {
+            age: AgeGroup::Elder,
+            ..local("elder")
+        },
+        VoiceInfo {
+            languages: &["en"],
+            ..local("en")
+        },
+        local("narrator"),
+        v("cloud", VoiceEngineKind::Volc, Gender::Male),
+        v("female", VoiceEngineKind::Local, Gender::Female),
+        VoiceInfo {
+            age: AgeGroup::Young,
+            ..local("young")
+        },
+    ];
+    let cx = AssignContext {
+        catalog: &catalog,
+        narrator_voice: Some("narrator"),
+        local_only: true,
+        lang: Lang::Zh,
+    };
+    let chars = [
+        c(1, Gender::Male, AgeGroup::Young, 1),
+        c(2, Gender::Male, AgeGroup::Young, 1),
+    ];
+    let out = assign_voices_with_relations(&chars, &cx, &[(1, 2, 9, 9)]);
+    assert_eq!(out, [(1, "young".into()), (2, "young".into())]);
+}
+
+#[test]
+fn two_voices_can_alternate_even_when_changing_one_role_only_moves_the_conflict() {
+    let catalog = [
+        v("a", VoiceEngineKind::Local, Gender::Male),
+        v("b", VoiceEngineKind::Local, Gender::Male),
+    ];
+    let cx = AssignContext {
+        catalog: &catalog,
+        ..ctx(Lang::Zh, None)
+    };
+    let chars: Vec<_> = (1..=4)
+        .map(|id| c(id, Gender::Male, AgeGroup::Adult, 1))
+        .collect();
+    // 先处理两端后会得到 a b b a，单独改中间任何一人都无法减少撞音。
+    let turns = [(4, 1, 1, 1), (1, 2, 1, 1), (2, 3, 1, 1)];
+    let out = assign_voices_with_relations(&chars, &cx, &turns);
+    for (a, b, _, _) in turns {
+        assert_ne!(voice_of(&out, a), voice_of(&out, b), "{out:?}");
+    }
+}
+
+#[test]
+fn cooccurrence_separates_minor_roles_and_is_stable_across_input_order() {
+    let cx = ctx(Lang::Zh, Some("qwen3:vivian"));
+    let mut chars: Vec<_> = (1..=4)
+        .map(|id| c(id, Gender::Female, AgeGroup::Young, 2))
+        .collect();
+    let mut relations = [(1, 2, 1, 1), (1, 3, 0, 1), (2, 3, 1, 1)];
+    let baseline = assign_voices(&chars, &cx);
+    assert_eq!(baseline, assign_voices_with_relations(&chars, &cx, &[]));
+    let out = assign_voices_with_relations(&chars, &cx, &relations);
+    assert_ne!(voice_of(&out, 1), voice_of(&out, 2));
+    assert_ne!(voice_of(&out, 2), voice_of(&out, 3));
+    assert_ne!(voice_of(&out, 1), voice_of(&out, 3));
+    assert_eq!(voice_of(&out, 4), voice_of(&baseline, 4));
+    chars.reverse();
+    relations.reverse();
+    assert_eq!(out, assign_voices_with_relations(&chars, &cx, &relations));
 }
 
 /// 设计 §11-8：本机 CustomVoice 都支持情绪；火山只有多情感音色支持。

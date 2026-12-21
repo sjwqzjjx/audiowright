@@ -36,8 +36,16 @@ final class MLXSpeechSynthesizer: SpeechSynthesizer, @unchecked Sendable {
     }
 
     /// 固定种子、按 0.8 秒小块流式解码，拼成整句。有情绪指令时按 CustomVoice 约定拼进 voice。
-    /// 任务取消时抛 CancellationError。
     func synthesize(_ job: WorkerJob) async throws -> [Float] {
+        try Task.checkCancellation()
+        // 上游在独立任务中生成，取消流的消费者只会发出取消信号，不能等待生产者退出。
+        // 让读取任务独立排空流，生成真正结束才归还模型；超过宽限期由调度者回收整个进程。
+        let samples = try await Task { try await self.collectSamples(job) }.value
+        try Task.checkCancellation()
+        return samples
+    }
+
+    private func collectSamples(_ job: WorkerJob) async throws -> [Float] {
         let model = self.model
         let voice = CustomVoicePrompt.voice(speaker: job.voice, instruct: job.instruct)
         return try await withRandomState(MLXRandom.RandomState(seed: job.seed)) {
@@ -46,7 +54,6 @@ final class MLXSpeechSynthesizer: SpeechSynthesizer, @unchecked Sendable {
                 text: job.text, voice: voice, refAudio: nil, refText: nil, language: job.language,
                 generationParameters: model.defaultGenerationParameters,
                 streamingInterval: Self.streamingInterval) {
-                try Task.checkCancellation()
                 if case .audio(let chunk) = event { samples += chunk.asArray(Float.self) }
             }
             return samples

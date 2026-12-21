@@ -6,8 +6,9 @@
 
 use aw_import::est_duration_ms;
 use aw_text::Lang;
-use rusqlite::{Transaction, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
+use crate::casting_store::invalidate_if_affected;
 use crate::create::{insert_segments, now_secs};
 use crate::read::SegmentInfo;
 use crate::segments::{self, NewSegment};
@@ -29,11 +30,12 @@ impl Project {
                 "文字不能为空；不想朗读这一句可以把朗读文本改成空".into(),
             ));
         }
+        // 先取写锁再读旧句，避免与另一连接的审核应用交错，丢失刚保存的人工选择。
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let old = self.segment(id)?;
         let character = old.character_id;
         let new = self.resegment(&old, text)?;
         let n = u32::try_from(new.len()).unwrap_or(u32::MAX);
-        let tx = self.conn.unchecked_transaction()?;
         // 新句的 rev 取删除前全表最大值 + 1：SQLite 可能把删掉的最大 id 复用给新句，
         // rev 不同才能让渲染器认出旧请求的结果已经作废
         let next_rev: i64 =
@@ -41,6 +43,10 @@ impl Project {
                 r.get(0)
             })?;
         tx.execute("DELETE FROM segment WHERE id = ?1", [id])?;
+        // 即便文字相同，删句重建也会改变选角计划引用的句子 ID。
+        if old.kind != SegmentKind::Heading {
+            invalidate_if_affected(&tx, old.chapter_id, false)?;
+        }
         if n > 1 {
             tx.execute(
                 "UPDATE segment SET idx = idx + ?1 WHERE chapter_id = ?2 AND idx > ?3",
@@ -59,9 +65,9 @@ impl Project {
             "UPDATE segment SET rev = ?1 WHERE chapter_id = ?2 AND idx >= ?3 AND idx < ?4",
             params![next_rev, old.chapter_id, old.idx, old.idx + n],
         )?;
-        // 人工锁定、情绪与选角置信度随文字一起继承（否则锁定的说话人之后会被选角覆盖）
+        // 人工锁定、单句声音、情绪与选角置信度随文字一起继承。
         tx.execute(
-            "UPDATE segment SET speaker_locked = ?1, emotion = ?2, intensity = ?3, confidence = ?4 \
+            "UPDATE segment SET speaker_locked = ?1, emotion = ?2, intensity = ?3, confidence = ?4, voice_override = ?8 \
              WHERE chapter_id = ?5 AND idx >= ?6 AND idx < ?7 AND kind IN ('Narration', 'Dialogue')",
             params![
                 old.speaker_locked,
@@ -70,7 +76,8 @@ impl Project {
                 f64::from(old.confidence),
                 old.chapter_id,
                 old.idx,
-                old.idx + n
+                old.idx + n,
+                old.voice_override
             ],
         )?;
         if old.kind == SegmentKind::Heading {
@@ -125,13 +132,20 @@ impl Project {
         Ok(())
     }
 
-    /// 是否朗读只影响渲染和导出，不改句子内容，所以不置 Stale。
+    /// 朗读范围变化使相关选角计划失效，不改句子内容，所以不置 Stale。
     pub fn set_chapter_narrate(&self, chapter_id: i64, narrate: bool) -> Result<(), ProjectError> {
-        let n = self.conn.execute(
-            "UPDATE chapter SET narrate = ?1 WHERE id = ?2 AND book_id = ?3",
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "UPDATE chapter SET narrate = ?1 WHERE id = ?2 AND book_id = ?3 AND narrate <> ?1",
             params![narrate, chapter_id, self.book_id],
         )?;
-        ensure_found(n)
+        if n > 0 {
+            invalidate_if_affected(&tx, chapter_id, true)?;
+        } else if !self.has_chapter(chapter_id)? {
+            return ensure_found(0);
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 

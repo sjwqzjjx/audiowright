@@ -1,0 +1,23 @@
+{
+  "segments": [
+    {"index":0,"kind":"narration","speaker":null},
+    {"index":1,"kind":"dialogue","speaker":"Nora Bell"},
+    {"index":2,"kind":"dialogue","speaker":"Iris Bell"},
+    {"index":3,"kind":"narration","speaker":null},
+    {"index":4,"kind":"dialogue","speaker":"the porter"},
+    {"index":5,"kind":"dialogue","speaker":"Miles Reed"},
+    {"index":6,"kind":"dialogue","speaker":"the porter"},
+    {"index":7,"kind":"dialogue","speaker":"Miles Reed"},
+    {"index":8,"kind":"narration","speaker":null},
+    {"index":9,"kind":"dialogue","speaker":"Iris Bell"},
+    {"index":10,"kind":"dialogue","speaker":"Nora Bell"},
+    {"index":11,"kind":"dialogue","speaker":"Iris Bell"},
+    {"index":12,"kind":"dialogue","speaker":"the porter"}
+  ],
+  "characters": [
+    {"name":"Nora Bell","aliases":["Nora"]},
+    {"name":"Miles Reed","aliases":["Miles"]},
+    {"name":"Iris Bell","aliases":["Iris"]},
+    {"name":"the porter","aliases":[]}
+  ]
+}

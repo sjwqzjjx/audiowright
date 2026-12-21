@@ -28,17 +28,34 @@ pub fn roster_schema(max_characters: usize) -> String {
 
 /// 第 2 步：`n` 句台词按位置对应，speaker 限定在 `speakers` 里。
 pub fn lines_schema(n: usize, speakers: &[String]) -> String {
+    lines_schema_with_keys(n, speakers, false)
+}
+
+fn keys(short: bool) -> [&'static str; 4] {
+    if short {
+        ["s", "e", "i", "c"]
+    } else {
+        ["speaker", "emotion", "intensity", "confidence"]
+    }
+}
+
+pub(crate) fn lines_schema_with_keys(n: usize, speakers: &[String], short: bool) -> String {
+    let [s, e, i, c] = keys(short);
     format!(
         concat!(
             r#"{{"type":"object","additionalProperties":false,"required":["lines"],"#,
             r#""properties":{{"lines":{{"type":"array","minItems":{n},"maxItems":{n},"items":{{"#,
             r#""type":"object","additionalProperties":false,"#,
-            r#""required":["speaker","emotion","intensity","confidence"],"properties":{{"#,
-            r#""speaker":{{"enum":{speakers}}},"emotion":{{"enum":{emotions}}},"#,
-            r#""intensity":{{"type":"number","minimum":0,"maximum":1}},"#,
-            r#""confidence":{{"type":"number","minimum":0,"maximum":1}}}}}}}}}}}}"#
+            r#""required":["{s}","{e}","{i}","{c}"],"properties":{{"#,
+            r#""{s}":{{"enum":{speakers}}},"{e}":{{"enum":{emotions}}},"#,
+            r#""{i}":{{"type":"number","minimum":0,"maximum":1}},"#,
+            r#""{c}":{{"type":"number","minimum":0,"maximum":1}}}}}}}}}}}}"#
         ),
         n = n,
+        s = s,
+        e = e,
+        i = i,
+        c = c,
         speakers = enum_list(speakers.iter().map(String::as_str)),
         emotions = enum_list(Emotion::ALL.iter().map(|e| e.as_str())),
     )
@@ -97,20 +114,35 @@ pub fn parse_roster(json: &str) -> Result<Vec<RosterEntry>, String> {
             if name.is_empty() {
                 return Err(format!("{at}的 name 是空的"));
             }
-            let aliases = item
+            let raw = item
                 .get("aliases")
                 .and_then(Value::as_array)
-                .ok_or_else(|| format!("{at}缺少 aliases 数组"))?
+                .ok_or_else(|| format!("{at}缺少 aliases 数组"))?;
+            if raw.len() > 24 || raw.iter().any(|v| !v.is_string()) {
+                return Err(format!("{at}别名必须是至多 24 个字符串"));
+            }
+            let aliases: Vec<String> = raw
                 .iter()
                 .filter_map(Value::as_str)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty() && *s != name)
                 .collect();
+            if name.chars().count() > 96
+                || name.chars().any(char::is_control)
+                || aliases
+                    .iter()
+                    .any(|a| a.chars().count() > 96 || a.chars().any(char::is_control))
+            {
+                return Err(format!("{at}姓名或别名过长、过多或含控制字符"));
+            }
             let gender = Gender::parse(str_field(item, "gender", &at)?)
                 .map_err(|_| format!("{at}的 gender 不合法"))?;
             let age = AgeGroup::parse(str_field(item, "age", &at)?)
                 .map_err(|_| format!("{at}的 age 不合法"))?;
             let description = str_field(item, "description", &at)?.trim().to_string();
+            if description.chars().count() > 320 || description.chars().any(char::is_control) {
+                return Err(format!("{at}请用一行短语描述身份"));
+            }
             Ok(RosterEntry {
                 name,
                 aliases,
@@ -126,6 +158,16 @@ pub fn parse_roster(json: &str) -> Result<Vec<RosterEntry>, String> {
 
 /// 校验第 2 步输出：长度恰好 `n`、speaker 在列表里、emotion 合法、数值在 0–1。
 pub fn parse_lines(json: &str, n: usize, speakers: &[String]) -> Result<Vec<Verdict>, String> {
+    parse_lines_with_keys(json, n, speakers, false)
+}
+
+pub(crate) fn parse_lines_with_keys(
+    json: &str,
+    n: usize,
+    speakers: &[String],
+    short: bool,
+) -> Result<Vec<Verdict>, String> {
+    let [s, e, i_key, c] = keys(short);
     let root = parse_root(json)?;
     let items = root
         .get("lines")
@@ -142,17 +184,17 @@ pub fn parse_lines(json: &str, n: usize, speakers: &[String]) -> Result<Vec<Verd
         .enumerate()
         .map(|(i, item)| {
             let at = format!("lines 第 {} 项（D{}）", i + 1, i + 1);
-            let speaker = str_field(item, "speaker", &at)?;
+            let speaker = str_field(item, s, &at)?;
             if !speakers.iter().any(|s| s == speaker) {
                 return Err(format!("{at}的 speaker“{speaker}”不在说话人列表里"));
             }
-            let emotion = Emotion::parse(str_field(item, "emotion", &at)?)
+            let emotion = Emotion::parse(str_field(item, e, &at)?)
                 .map_err(|_| format!("{at}的 emotion 不合法"))?;
             Ok(Verdict {
                 speaker: speaker.to_string(),
                 emotion,
-                intensity: unit_field(item, "intensity", &at)?,
-                confidence: unit_field(item, "confidence", &at)?,
+                intensity: unit_field(item, i_key, &at)?,
+                confidence: unit_field(item, c, &at)?,
             })
         })
         .collect()

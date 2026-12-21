@@ -92,7 +92,8 @@ fn switching_mode_marks_ready_dialogue_stale() {
 
 fn drop_columns(conn: &Connection, version: u32) {
     conn.execute_batch(
-        "ALTER TABLE book DROP COLUMN narration_mode;
+        "ALTER TABLE casting_job DROP COLUMN plan_version;
+         ALTER TABLE book DROP COLUMN narration_mode;
          ALTER TABLE book DROP COLUMN casting_consent_host;",
     )
     .unwrap();
@@ -161,10 +162,10 @@ fn snapshot(conn: &Connection) -> Snap {
     (segs, chars, voice)
 }
 
-/// 从 v4、v5、v6、v7 升到 v8：已有数据不丢；没有角色说话的书是单人，已有角色台词的书是多人。
+/// 从 v4、v5、v6、v7 升到当前版本：没有角色说话的书是单人，已有角色台词的书是多人。
 #[test]
 fn migrate_v4_to_v7_into_v8_keep_data() {
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 9);
     for from in [4, 5, 6, 7] {
         for with_cast in [false, true] {
             let (_dir, path) = open_sample();
@@ -191,7 +192,7 @@ fn migrate_v4_to_v7_into_v8_keep_data() {
             let v: u32 = conn
                 .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(v, 8, "从 v{from} 升级");
+            assert_eq!(v, SCHEMA_VERSION, "从 v{from} 升级");
             assert_eq!(snapshot(&conn), before, "从 v{from} 升级不丢数据");
             let want = if with_cast {
                 NarrationMode::Multi

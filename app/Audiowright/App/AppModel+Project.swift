@@ -42,7 +42,7 @@ extension AppModel {
                                           cloud: cloudOptions(spendLimitWritten: spendLimitWritten), secrets: credentials)
         renderer = controller
         controller.queueVisible = showQueue
-        if paused { controller.pause() }
+        if paused { controller.waitForCastingReview() }
         // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
         await controller.start()
     }
@@ -54,10 +54,12 @@ extension AppModel {
         }
         closeExport()
         preview.stop()
-        await casting?.shutdown()
+        let closing = casting
         casting = nil
         castingConsentHost = nil
+        activeCastingEndpoint = nil
         awaitingCastingApply = false
+        await closing?.shutdown()
         costConfirm = nil
         player?.shutdown()
         player = nil

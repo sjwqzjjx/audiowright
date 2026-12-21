@@ -242,6 +242,34 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertNil(player.error)
     }
 
+    /// 短章已完整预取，播放中的旧块仍然有效，结束后的时间线要反映新时长。
+    func testEndRefreshesFullyPrefetchedChapterAfterRegeneration() async throws {
+        let engine = ToneEngine()
+        let (store, controller) = try await open("第一章 开始\n风停了。\n", engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready == $0.total }
+        let (player, base) = try makePlayer(store, HookLog())
+        var driver = base
+        await player.play(chapter: chapter)
+        await player.settle()
+        let old = try XCTUnwrap(player.timeline)
+        XCTAssertTrue(old.complete)
+        XCTAssertEqual(player.deliveredMs, old.durationMs)
+        let id = try XCTUnwrap(old.entries.last?.segmentId)
+        engine.setExtra(seconds: 0.8)
+        await controller.regenerate(id)
+        try await waitUntil("新版本时长写入") {
+            guard let line = try? store.project.chapterTimeline(chapterId: chapter) else { return false }
+            return line.complete && line.durationMs > old.durationMs
+        }
+        try await driver.run { $0.state == .stopped }
+        let fresh = PlaybackTimeline(try await timeline(store, chapter))
+        XCTAssertGreaterThan(fresh.durationMs, old.durationMs)
+        XCTAssertEqual(player.durationMs, fresh.durationMs)
+        XCTAssertEqual(player.timeline, fresh)
+        XCTAssertNil(player.currentSegmentID)
+    }
+
     /// seg4b I4：播放遇到合成失败的句子自动跳过（正常停顿），提示“第 N 句合成失败，已跳过”，后面照常播。
     func testFailedSegmentIsSkippedWithNotice() async throws {
         let engine = ToneEngine()

@@ -4,6 +4,7 @@
 //! 选角任务线程：读章 → 分批 → 逐批两步调用 → 存草稿、推进游标、推进度；
 //! 批失败 / 暂停 → Paused（游标停在这一批）；取消 → 清空；全部完成 → PendingReview。
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use aw_cloud::LlmEngine;
@@ -22,6 +23,12 @@ const RECENT_LINES: usize = 5;
 const RECENT_CHARS: usize = 30;
 /// 一次读一章的句子上限（章再长也一次读完）。
 const MAX_SEGMENTS_PER_CHAPTER: u32 = u32::MAX;
+
+struct ChapterInput {
+    segments: Vec<aw_project::SegmentInfo>,
+    lines: Vec<crate::Line>,
+    batches: Vec<Batch>,
+}
 
 struct ChapterPlan {
     hints: Vec<Option<RuleHint>>,
@@ -95,22 +102,38 @@ impl Worker {
         rx: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Result<(), ProjectError> {
         let lang = self.project.book()?.language;
-        let plans = self.plan(lang)?;
+        let chapters = self.chapter_ids()?;
+        // 按章计算进度，避免将长书的正文、线索和历史窗口全部常驻内存。
+        let mut sizes = Vec::new();
+        for id in &chapters {
+            if let Ok(cmd) = rx.try_recv() {
+                self.command(Some(cmd))?;
+                return Ok(());
+            }
+            sizes.push(self.batches(*id)?.batches.len());
+        }
+        let names: HashMap<_, _> = self
+            .project
+            .characters()?
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
         let job = self
             .project
             .casting_job()?
             .ok_or_else(|| ProjectError::Invalid("选角任务不见了".into()))?;
-        let total: usize = plans.iter().map(|(_, p)| p.batches.len()).sum();
+        let total: usize = sizes.iter().sum();
         let start_chapter = job
             .cursor_chapter
-            .and_then(|c| plans.iter().position(|(id, _)| *id == c))
+            .and_then(|c| chapters.iter().position(|id| *id == c))
             .unwrap_or(0);
-        let mut done: usize = plans[..start_chapter.min(plans.len())]
-            .iter()
-            .map(|(_, p)| p.batches.len())
-            .sum();
+        let mut done: usize = sizes[..start_chapter].iter().sum();
         let mut roster = self.initial_roster()?;
-        for (ci, (chapter_id, plan)) in plans.iter().enumerate().skip(start_chapter) {
+        for (ci, id) in chapters.into_iter().enumerate().skip(start_chapter) {
+            if sizes[ci] == 0 {
+                continue;
+            }
+            let plan = self.plan(id, lang, &names)?;
             let first = if ci == start_chapter {
                 job.cursor_batch as usize
             } else {
@@ -124,11 +147,7 @@ impl Worker {
                     Flow::Continue(r) => r,
                 };
                 done += 1;
-                self.project.update_casting_job(
-                    CastingState::Running,
-                    Some((*chapter_id, batch.no + 1)),
-                    None,
-                )?;
+                // save_casting_batch 已在同一事务内推进游标。
                 self.listener.on_event(CastingEvent::Progress {
                     done_batches: count(done),
                     total_batches: count(total),
@@ -162,9 +181,18 @@ impl Worker {
         hints: &[Option<RuleHint>],
         roster: &mut Roster,
     ) -> Result<Flow, ProjectError> {
-        let mut work = roster.clone();
+        // 长书可能在统计进度或读取下一章时被编辑。失效后不能再发下一批正文。
+        if !self
+            .project
+            .casting_job()?
+            .is_some_and(|job| job.state == CastingState::Running)
+        {
+            return Err(ProjectError::Invalid(
+                "正文或选角范围已变化，请放弃任务并重新选角".into(),
+            ));
+        }
         let result = tokio::select! {
-            r = cast_batch(self.engine.as_ref(), lang, batch, hints, &mut work) => r,
+            r = cast_batch(self.engine.as_ref(), lang, batch, hints, roster) => r,
             cmd = rx.recv() => return self.command(cmd),
         };
         let outcome = match result {
@@ -174,9 +202,12 @@ impl Worker {
                 return Ok(Flow::Stop);
             }
         };
-        *roster = work;
         let lines = draft_lines(batch, hints, &outcome.lines);
-        let chars = draft_characters(roster);
+        let chars = if outcome.found.is_empty() {
+            Vec::new()
+        } else {
+            draft_characters(roster)
+        };
         self.project
             .save_casting_batch(&lines, &chars, (batch.chapter_id, batch.no + 1))?;
         // 批与批之间也看一眼命令（命令到达时恰好一批刚完成）
@@ -209,7 +240,11 @@ impl Worker {
         let chapters = self.project.chapters()?;
         Ok(match &self.scope {
             // 整书只取朗读章：前置 / 后置页（默认不朗读）不发给 LLM，与导入时的台词统计同口径
-            CastingScope::Book => chapters.iter().filter(|c| c.narrate).map(|c| c.id).collect(),
+            CastingScope::Book => chapters
+                .iter()
+                .filter(|c| c.narrate)
+                .map(|c| c.id)
+                .collect(),
             CastingScope::Chapters(ids) => chapters
                 .iter()
                 .map(|c| c.id)
@@ -218,22 +253,79 @@ impl Worker {
         })
     }
 
-    fn plan(&self, lang: Lang) -> Result<Vec<(i64, ChapterPlan)>, ProjectError> {
-        self.chapter_ids()?
-            .into_iter()
-            .map(|id| {
-                let segs = self.project.segments(id, 0, MAX_SEGMENTS_PER_CHAPTER)?;
-                let lines = lines_from_segments(&segs);
-                let hints = rule_hints(&lines, lang);
-                let batches = make_batches(
-                    id,
-                    &lines,
-                    self.config.batch_dialogue,
-                    self.config.context_lines,
-                );
-                Ok((id, ChapterPlan { hints, batches }))
+    fn batches(&self, id: i64) -> Result<ChapterInput, ProjectError> {
+        let segs = self.project.segments(id, 0, MAX_SEGMENTS_PER_CHAPTER)?;
+        let lines = lines_from_segments(&segs);
+        let batches = make_batches(
+            id,
+            &lines,
+            self.config.batch_dialogue,
+            self.config.context_lines,
+        );
+        Ok(ChapterInput {
+            segments: segs,
+            lines,
+            batches,
+        })
+    }
+
+    fn plan(
+        &self,
+        id: i64,
+        lang: Lang,
+        names: &HashMap<i64, String>,
+    ) -> Result<ChapterPlan, ProjectError> {
+        let ChapterInput {
+            segments: segs,
+            lines,
+            mut batches,
+        } = self.batches(id)?;
+        let locks: HashMap<_, _> = segs
+            .iter()
+            .filter(|s| s.speaker_locked)
+            .map(|s| {
+                (
+                    s.id,
+                    s.character_id
+                        .and_then(|c| names.get(&c))
+                        .map_or("?", String::as_str),
+                )
             })
-            .collect()
+            .collect();
+        let mut hints = rule_hints(&lines, lang);
+        // 先分批再过滤，人工锁定不会挪动暂停游标。部分锁定的引号只写未锁句。
+        for batch in &mut batches {
+            for line in batch.context.iter_mut().chain(&mut batch.lines) {
+                if line.kind != LineKind::Dialogue {
+                    continue;
+                }
+                let mut confirmed: Vec<_> = line
+                    .segment_ids
+                    .iter()
+                    .filter_map(|id| locks.get(id).copied())
+                    .collect();
+                if confirmed.is_empty() {
+                    continue;
+                }
+                confirmed.dedup();
+                let label = if lang == Lang::En {
+                    "User-confirmed"
+                } else {
+                    "人工确认"
+                };
+                line.text = format!("[{label} {}] {}", confirmed.join(" / "), line.text);
+                line.segment_ids.retain(|id| !locks.contains_key(id));
+                if line.segment_ids.is_empty() {
+                    line.kind = LineKind::Narration;
+                }
+            }
+            for (index, line) in batch.lines.iter().enumerate() {
+                if line.kind != LineKind::Dialogue {
+                    hints[batch.start + index] = None;
+                }
+            }
+        }
+        Ok(ChapterPlan { hints, batches })
     }
 
     fn initial_roster(&self) -> Result<Roster, ProjectError> {

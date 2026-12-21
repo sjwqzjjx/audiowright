@@ -4,7 +4,7 @@
 import AWCore
 import SwiftUI
 
-/// 首次把选角内容发往某主机前的确认：说明发什么、发到哪（只显示主机名）。
+/// 只展示发起时的来源、模型和范围，避免设置或当前章节变化后弹窗内容跟着变化。
 struct CastingConsentModal: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -16,20 +16,36 @@ struct CastingConsentModal: View {
                 AWIcon("cloud-engine", size: 20).foregroundStyle(p.glyph)
                     .frame(width: 40, height: 40).background(RoundedRectangle(cornerRadius: 10).fill(p.glyphFill))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("把这本书发往 \(host) 选角？").font(.system(size: 15, weight: .semibold))
-                    Text("本书第一次使用这个地址").font(.system(size: 12)).foregroundStyle(p.text3)
+                    Text("确认发送《\(model.castingConsent?.casting.store.summary.title ?? "")》的选角内容？")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(model.castingConsent?.endpoint.origin ?? host)
+                        .font(.system(size: 12)).foregroundStyle(p.text3).textSelection(.enabled)
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                bullet("会发送：书的正文（分批发送，每批一段，含旁白和台词），以及已识别的角色名单。")
+                if let request = model.castingConsent {
+                    if let path = URLComponents(string: request.endpoint.baseURL)?.percentEncodedPath, !path.isEmpty {
+                        bullet("接口路径：\(path)")
+                    }
+                    bullet("模型：\(request.endpoint.model)")
+                    if request.endpoint.origin?.hasPrefix("http://") == true {
+                        Text("此接口使用明文 HTTP，传输内容未加密。").font(.system(size: 12)).foregroundStyle(p.red)
+                    }
+                    bullet("范围：\(request.rangeLabel)。分批发送正文（含旁白和台词）及已识别的角色名单。")
+                }
                 bullet("不会发送：书名、作者、文件路径、你的其他书。")
                 bullet("用途：识别每句台词是谁说的、带什么情绪。服务方如何保存数据以它的条款为准。")
-                bullet("这本书以后发往同一地址不再询问；地址换了会再问一次。")
+                bullet(model.castingConsent?.scope == .book
+                       ? "本机记住这本书的授权。接口地址或模型变化时会重新确认。"
+                       : "仅授权本次发送，不会自动授权全书。")
             }
             HStack {
                 Spacer()
                 Button("取消") { model.declineCastingConsent() }.buttonStyle(GhostButtonStyle())
-                Button("同意并开始") { Task { await model.confirmCastingConsent() } }.buttonStyle(PrimaryButtonStyle())
+                if let request = model.castingConsent {
+                    Button("同意并开始") { Task { await model.confirmCastingConsent(id: request.id) } }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
             }
         }
         .padding(22).frame(width: 480)

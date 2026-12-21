@@ -34,8 +34,8 @@ pub use book_mode::NarrationMode;
 pub use cache::CacheUsage;
 pub use casting::{
     ApplyCastingResult, CastingDecision, CastingError, CastingEvent, CastingJobInfo,
-    CastingJobState, CastingListener, CastingReview, CastingRunner, CastingScope, MergeSuggestion,
-    RecentLine, ReviewCharacter, VoiceAssignOptions,
+    CastingJobState, CastingListener, CastingMetrics, CastingReview, CastingRisk, CastingRunner,
+    CastingScope, MergeSuggestion, RecentLine, ReviewCharacter, VoiceAssignOptions,
 };
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,

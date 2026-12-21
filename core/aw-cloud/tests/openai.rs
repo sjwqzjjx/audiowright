@@ -366,13 +366,17 @@ async fn server_error_honors_retry_after() {
 /// 终审 M-2：其他 4xx 的正文片段先去掉 key 再截短，和火山同样处理。
 #[tokio::test]
 async fn client_error_snippet_hides_key() {
-    let body = format!(r#"{{"error":{{"message":"header Authorization: Bearer {KEY} is malformed"}}}}"#);
+    let body =
+        format!(r#"{{"error":{{"message":"header Authorization: Bearer {KEY} is malformed"}}}}"#);
     let server = FakeServer::start(vec![Reply::json(400, &body)]).await;
     let err = engine(&server).complete_json(request()).await.unwrap_err();
     let text = err.to_string();
     assert!(text.contains("400"), "{text}");
     assert!(!text.contains(KEY), "{text}");
-    assert!(!text.contains("sk-test"), "截短也不能漏出 key 的前缀：{text}");
+    assert!(
+        !text.contains("sk-test"),
+        "截短也不能漏出 key 的前缀：{text}"
+    );
 }
 
 #[tokio::test]
@@ -381,4 +385,39 @@ async fn not_found_snippet_hides_key() {
     let server = FakeServer::start(vec![Reply::json(404, &body)]).await;
     let err = engine(&server).complete_json(request()).await.unwrap_err();
     assert!(!err.to_string().contains(KEY), "{err}");
+}
+
+#[tokio::test]
+async fn unsupported_effort_is_removed_once_without_weakening_schema() {
+    let server = FakeServer::start(vec![
+        Reply::json(422, r#"{"error":"unsupported field reasoning_effort"}"#),
+        Reply::content("{}"),
+        Reply::content("{}"),
+    ])
+    .await;
+    let mut cfg = config(&server.base_url);
+    cfg.reasoning_effort = Some("low".into());
+    let engine = engine_with(cfg);
+    for _ in 0..2 {
+        engine.complete_json(request()).await.unwrap();
+    }
+    let bodies = server.bodies();
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies[0]["reasoning_effort"], "low");
+    for b in &bodies[1..] {
+        assert!(b.get("reasoning_effort").is_none());
+        assert_eq!(b["response_format"]["type"], "json_schema");
+    }
+}
+
+#[tokio::test]
+async fn post_does_not_redirect_book_text() {
+    let other = FakeServer::start(vec![Reply::content("{}")]).await;
+    let from = FakeServer::start(vec![
+        Reply::json(307, "").header("Location", &other.base_url),
+    ])
+    .await;
+    assert!(engine(&from).complete_json(request()).await.is_err());
+    assert_eq!(from.requests().len(), 1);
+    assert!(other.requests().is_empty());
 }

@@ -3,6 +3,7 @@
 
 //! 处理一句的结果：写缓存、改状态、重试、章完成、进度节流。
 
+use std::collections::hash_map::Entry;
 use std::time::{Duration, Instant};
 
 use aw_project::{JobState, ProjectError, ReadyInfo};
@@ -10,7 +11,7 @@ use aw_text::sys_error::{io_message, storage_fault};
 
 use crate::engine::SynthError;
 use crate::events::RenderEvent;
-use crate::scheduler::{Job, Outcome, Scheduler};
+use crate::scheduler::{Job, Outcome, RequestId, Scheduler};
 
 /// 失败自动重试 2 次：第 3 次失败才标 Failed。
 const MAX_ATTEMPTS: u32 = 3;
@@ -18,90 +19,123 @@ const MAX_ATTEMPTS: u32 = 3;
 pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 impl Scheduler {
-    /// 引擎返回（或被中止）的一句。已被取消、换一版替代的旧请求直接丢弃。
-    pub fn complete(&mut self, job: Job, outcome: Outcome) -> Result<(), ProjectError> {
-        let current = self
-            .in_flight
-            .get(&job.id)
-            .is_some_and(|f| f.ticket == job.ticket);
-        if !current {
+    /// 同键只写一份音频、记一笔费用；取消后重新提交的同键任务不接收旧结果。
+    pub fn complete(&mut self, request: RequestId, outcome: Outcome) -> Result<(), ProjectError> {
+        let Entry::Occupied(entry) = self.in_flight.entry(request.key) else {
+            return Ok(());
+        };
+        if entry.get().ticket != request.ticket {
             return Ok(());
         }
+        let (key, flight) = entry.remove_entry();
         self.starved = false;
-        if let Some(f) = self.in_flight.remove(&job.id) {
-            let now = Instant::now();
-            self.stall.completed(now.duration_since(f.started), now);
-        }
-        self.release(job.cost);
-        let charged = matches!(outcome, Ok(Ok(_))).then_some(job.cost);
-        let result = self.apply(job, outcome);
-        // 先写缓存、改状态，再记账：记账失败不会让句子卡在“合成中”、音频也不会丢
-        if let Some(cost) = charged {
-            self.charge(cost);
+        let now = Instant::now();
+        self.stall
+            .completed(now.duration_since(flight.started), now);
+        self.release(flight.cost);
+
+        let charged = matches!(outcome, Ok(Ok(_)));
+        let result = self.apply(key, flight.profile, &flight.jobs, outcome);
+        // 即使某个句子已被编辑或写库失败，云端成功的请求仍要记账。
+        if charged {
+            self.charge(flight.cost);
         }
         result
     }
 
-    fn apply(&mut self, job: Job, outcome: Outcome) -> Result<(), ProjectError> {
-        match outcome {
-            // 中止的请求在取消时已经处理过；走到这里说明是丢失的竞态，按待合成处理
-            Err(_aborted) => self.project.mark_pending(job.id, job.rev).map(drop),
+    fn apply(
+        &mut self,
+        key: String,
+        profile: String,
+        jobs: &[Job],
+        outcome: Outcome,
+    ) -> Result<(), ProjectError> {
+        let error = match outcome {
+            Err(_) => return self.reset_jobs(jobs),
             Ok(Ok(audio)) => {
-                let written = self
-                    .cache
-                    .write(&job.key, audio.sample_rate, &audio.pcm_f32le);
-                let model_id = audio.model_id;
-                // 音频写完立即释放，不留在内存里
+                let written = self.cache.write(&key, audio.sample_rate, &audio.pcm_f32le);
                 drop(audio.pcm_f32le);
                 match written {
                     Ok(ms) => {
-                        self.attempts.remove(&job.id);
                         let info = ReadyInfo {
-                            render_key: Some(job.key),
-                            model_id: Some(model_id),
-                            model_profile: Some(job.profile.clone()),
+                            render_key: Some(key),
+                            model_id: Some(audio.model_id),
+                            model_profile: Some(profile),
                             duration_ms: ms,
                         };
-                        self.ready(job.id, job.chapter_id, job.rev, &info, false)
-                    }
-                    Err(e) => match storage_fault(&e) {
-                        // 磁盘满、外置盘断开：不是这一句的问题，不计次，整体暂停
-                        Some(fault) => {
-                            self.project.mark_pending(job.id, job.rev)?;
-                            self.storage_down(&ProjectError::from(fault));
-                            Ok(())
+                        // 某句写回失败仍处理其余句子，最后向调度循环报告首个错误。
+                        let mut result = Ok(());
+                        for job in jobs {
+                            self.attempts.remove(&job.id);
+                            result = result.and(self.ready(
+                                job.id,
+                                job.chapter_id,
+                                job.rev,
+                                &info,
+                                false,
+                            ));
                         }
-                        None => self.failure(&job, &format!("写缓存失败：{}", io_message(&e))),
-                    },
+                        return result;
+                    }
+                    Err(e) => {
+                        if let Some(fault) = storage_fault(&e) {
+                            let result = self.reset_jobs(jobs);
+                            self.storage_down(&ProjectError::from(fault));
+                            return result;
+                        }
+                        format!("写缓存失败：{}", io_message(&e))
+                    }
                 }
             }
             Ok(Err(SynthError::Unavailable(message))) => {
-                self.project.mark_pending(job.id, job.rev)?;
+                let result = self.reset_jobs(jobs);
                 if !self.engine_down {
                     self.engine_down = true;
                     self.emit(RenderEvent::EngineUnavailable { message });
                 }
-                Ok(())
+                return result;
             }
-            Ok(Err(e @ (SynthError::Failed(_) | SynthError::Cancelled))) => {
-                self.failure(&job, &e.to_string())
-            }
+            Ok(Err(e @ (SynthError::Failed(_) | SynthError::Cancelled))) => e.to_string(),
+        };
+        let mut result = Ok(());
+        for job in jobs.iter().rev() {
+            result = result.and(self.failure(job, &error));
         }
+        result
+    }
+
+    /// 逆序放回队首，保持同一批试听句的先后次序。
+    fn reset_jobs(&mut self, jobs: &[Job]) -> Result<(), ProjectError> {
+        let mut result = Ok(());
+        for job in jobs.iter().rev() {
+            result = result.and(self.reset_job(job).map(drop));
+        }
+        result
+    }
+
+    fn reset_job(&mut self, job: &Job) -> Result<bool, ProjectError> {
+        if !self.project.mark_pending(job.id, job.rev)? {
+            self.attempts.remove(&job.id);
+            return Ok(false);
+        }
+        self.restore_source(job);
+        Ok(true)
     }
 
     /// 计一次失败；不到上限改回待合成（马上会被重新选中），到上限标 Failed。
     fn failure(&mut self, job: &Job, message: &str) -> Result<(), ProjectError> {
-        let n = self.attempts.get(&job.id).copied().unwrap_or(0) + 1;
+        let n = match self.attempts.get(&job.id) {
+            Some(&(rev, count)) if rev == job.rev => count + 1,
+            _ => 1,
+        };
         if n >= MAX_ATTEMPTS {
             self.attempts.remove(&job.id);
             return self.give_up(job.id, job.chapter_id, job.rev, message);
         }
-        if !self.project.mark_pending(job.id, job.rev)? {
-            // 句子已被改过或删掉：这次失败作废，不计次
-            self.attempts.remove(&job.id);
+        if !self.reset_job(job)? {
             return Ok(());
         }
-        self.attempts.insert(job.id, n);
+        self.attempts.insert(job.id, (job.rev, n));
         self.emit(RenderEvent::SegmentFailed {
             segment_id: job.id,
             chapter_id: job.chapter_id,

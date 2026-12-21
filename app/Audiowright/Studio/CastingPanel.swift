@@ -43,6 +43,7 @@ private struct JobCard: View {
     let casting: CastingStore
 
     var body: some View {
+        @Bindable var casting = casting
         let endpoint = model.settings.castingEndpoint
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -55,11 +56,14 @@ private struct JobCard: View {
             case .idle:
                 Text(store.narrationMode == .single
                      ? "现在是单人模式：全书一个声音、不带情绪。选角识别每句台词是谁说的，应用后本书切到多人模式。"
-                     : "选角会读整本书，识别每句台词的说话人与情绪。运行期间暂停合成。")
+                     : "选角会识别台词的说话人与情绪，保留已锁定的分配。")
                     .font(.system(size: 12)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                Toggle("仅选当前章", isOn: $casting.chapterOnly)
+                    .toggleStyle(.checkbox).disabled(store.selectedChapter == nil && !casting.chapterOnly)
                 if endpoint.configured {
                     Button { Task { await model.beginCasting() } } label: { Text("开始选角").frame(maxWidth: .infinity) }
                         .buttonStyle(PrimaryButtonStyle(height: 30))
+                        .disabled(casting.chapterOnly && store.selectedChapter == nil)
                 } else {
                     Text(AppModel.castingNeedsEndpointHint + "；手动指定说话人不受影响。")
                         .font(.system(size: 11.5)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
@@ -81,14 +85,26 @@ private struct JobCard: View {
                 progress
                 if let reason { Text(reason).font(.system(size: 12)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true) }
                 HStack(spacing: 6) {
-                    Button { Task { await model.resumeCasting() } } label: { Text("续跑").frame(maxWidth: .infinity) }
-                        .buttonStyle(PrimaryButtonStyle(height: 28))
+                    if endpoint.configured {
+                        Button { Task { await model.resumeCasting() } } label: { Text("续跑").frame(maxWidth: .infinity) }
+                            .buttonStyle(PrimaryButtonStyle(height: 28))
+                    } else {
+                        Button("去设置") { model.openSettings(.casting) }
+                    }
                     Button { Task { await casting.cancel() } } label: { Text("放弃").frame(maxWidth: .infinity) }
                         .buttonStyle(GhostButtonStyle(height: 28)).help("清空这次选角的草稿")
                 }
             case .review:
-                Text("识别完了：检查下面的新角色和合并建议，取舍后应用。").font(.system(size: 12)).foregroundStyle(p.text2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if casting.review == nil {
+                    HStack {
+                        Button("重新加载审核") { Task { await casting.loadReview() } }
+                        Button("放弃") { Task { await casting.cancel() } }
+                    }
+                } else if let m = casting.metrics {
+                    Text("本次运行 · 角色表 \(m.rosterRequests) 次 / \(Format.duration(ms: m.rosterMs))\n台词判定 \(m.lineRequests) 次 / \(Format.duration(ms: m.lineMs))")
+                        .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(p.text2)
+                        .help("逻辑请求，含格式重试。输入 \(m.inputChars) 字符，输出 \(m.outputChars) 字符。")
+                }
             }
         }
     }
@@ -129,18 +145,25 @@ private struct ReviewPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !casting.risks.isEmpty { RiskPanel(casting: casting) }
             ForEach(review.characters, id: \.name) { c in row(c) }
             if !review.mergeSuggestions.isEmpty {
                 Text("合并建议").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 4)
+                if casting.safeMerges.count < review.mergeSuggestions.count {
+                    Text("全部应用会跳过多目标、循环或影响人工纠正的建议。要指定去向，请逐项选择后点“应用所选”。")
+                        .font(.system(size: 11.5)).foregroundStyle(p.amber)
+                }
                 ForEach(review.mergeSuggestions, id: \.self) { m in
                     Toggle(isOn: Binding(get: { casting.acceptedMerges.contains(m) }, set: { _ in casting.toggleMerge(m) })) {
                         Text("把“\(m.from)”并进“\(m.into)”").font(.system(size: 12))
                     }
                     .toggleStyle(.checkbox)
+                    .disabled(casting.rejected.contains(m.from) || casting.rejected.contains(m.into)
+                              || casting.corrections.values.contains(m.from))
                 }
             }
             if review.unknownLines > 0 {
-                Text("\(review.unknownLines) 句没认出说话人，应用后保持原样。").font(.system(size: 11.5)).foregroundStyle(p.text3)
+                Text("\(review.unknownLines) 句未识别。未纠正的句子保留原说话人和表演。").font(.system(size: 11.5)).foregroundStyle(p.text3)
             }
             HStack(spacing: 6) {
                 Button {
@@ -154,6 +177,7 @@ private struct ReviewPanel: View {
                     .buttonStyle(GhostButtonStyle(height: 28))
             }
         }
+        .disabled(casting.applying)
     }
 
     private func row(_ c: ReviewCharacter) -> some View {
@@ -182,6 +206,51 @@ private struct ReviewPanel: View {
                                                           key: "review-\(c.name)") }
                 }
             }
+        }
+    }
+}
+
+/// 一次只展开一个引号单元，前后文只读。应用时整组纠正和锁定。
+private struct RiskPanel: View {
+    @Environment(\.palette) private var p
+    let casting: CastingStore
+    @State private var index = 0
+
+    var body: some View {
+        let count = casting.risks.count
+        if count > 0 {
+            let position = min(index, count - 1)
+            let risk = casting.risks[position]
+            let correction = risk.segmentIds.first.flatMap { casting.corrections[$0] }
+            let names = casting.availableSpeakers
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("疑点 \(position + 1) / \(count)").bold()
+                    Spacer()
+                    Button("上一处") { index = position - 1 }.disabled(position == 0)
+                    Button("下一处") { index = position + 1 }.disabled(position + 1 == count)
+                }
+                Text(risk.reason).foregroundStyle(p.amber)
+                Button(risk.chapter) { Task { await casting.locate(risk) } }
+                    .buttonStyle(.link).lineLimit(1).help("跳到原文")
+                if !risk.before.isEmpty { Text(risk.before).foregroundStyle(p.text3).lineLimit(3) }
+                Text(risk.text).fontWeight(.medium).textSelection(.enabled).lineLimit(6)
+                if !risk.after.isEmpty { Text(risk.after).foregroundStyle(p.text3).lineLimit(3) }
+                Text("原判断 · \(risk.speaker ?? "未知")")
+                Menu(correction.map { "应用后锁定 · \($0)" } ?? "确认或改选说话人") {
+                    if correction != nil { Button("撤销纠正") { casting.correct(risk, to: nil) } }
+                    ForEach(names, id: \.self) { name in
+                        Button(name) { casting.correct(risk, to: name) }
+                    }
+                }
+                .disabled(names.isEmpty && correction == nil)
+                if names.isEmpty { Text("暂无可选角色，可在应用后手动指定。").foregroundStyle(p.text3) }
+                if let name = risk.suggestion, names.contains(name), name != correction {
+                    Button("按标签改为“\(name)”") { casting.correct(risk, to: name) }
+                }
+            }
+            .font(.system(size: 12)).controlSize(.small)
+            .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(p.field))
         }
     }
 }

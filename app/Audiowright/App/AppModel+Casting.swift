@@ -4,14 +4,23 @@
 import AWCore
 import Foundation
 
+/// 发送前固定本次操作。恢复任务的范围由项目里保存的任务决定，不能用当前复选框重建。
+struct CastingConsent {
+    let id = UUID()
+    let casting: CastingStore
+    let endpoint: CastingEndpoint
+    let scope: CastingScope?
+    let rangeLabel: String
+}
+
 /// 选角、朗读模式、云端费用确认与云端设置的串联。
 extension AppModel {
-    /// 打开书时：建选角状态，选角运行期间暂停渲染器。
+    /// 本机选角才需要等待合成清空。远程请求与本机预热并行。
     func attachCasting(to store: ProjectStore) async {
         let c = CastingStore(store: store)
         c.onActiveChanged = { [weak self] active in self?.castingActiveChanged(active) }
         c.beforeRun = { [weak self, weak c] in
-            guard let renderer = self?.renderer, renderer.store === store else { return }
+            guard let renderer = self?.renderer, renderer.store === store, renderer.isHeldForCasting else { return }
             if await !renderer.holdForCasting() {
                 c?.notice = "等合成中的句子超过 2 分钟，选角已照常开始，这段时间内存占用会偏高"
             }
@@ -24,9 +33,15 @@ extension AppModel {
     private func castingActiveChanged(_ active: Bool) {
         guard let renderer else { return }
         if active {
-            renderer.beginCastingHold()
+            if activeCastingEndpoint?.isLocalService == false {
+                renderer.beginRemoteCasting()
+            } else {
+                voicePreview.stop()
+                renderer.beginCastingHold()
+            }
         } else {
-            renderer.releaseCastingHold()
+            activeCastingEndpoint = nil
+            renderer.releaseCastingHold(keepLocalUntilReview: casting?.phase == .review)
             // 多人导入的自动选角被放弃（或没启动起来）：不再等审核，照常合成
             if awaitingCastingApply, casting?.phase == .idle { abandonAwaitingCasting(Self.castingDiscardedHint) }
         }
@@ -36,7 +51,7 @@ extension AppModel {
     func stopAwaitingCasting() {
         guard awaitingCastingApply else { return }
         awaitingCastingApply = false
-        renderer?.resume()
+        renderer?.finishCastingReview()
     }
 
     static let castingDiscardedHint = "已放弃选角：先用书的声音照常合成，之后可以在“选角”页重新选角"
@@ -58,51 +73,95 @@ extension AppModel {
         stopAwaitingCasting()
     }
 
-    /// 点“开始选角”：OpenAI 兼容接口首次发往某来源（协议、主机、端口任一变了）时先弹确认。
-    /// 接口没配好时没有来源，不问确认，直接走造引擎失败的路径给提示。
+    /// 点击时固定范围；没有选中有效章节时绝不回退到全书。
     func beginCasting() async {
-        guard let store = project, let casting, !casting.isRunning else { return }
-        let endpoint = settings.castingEndpoint
-        if let origin = endpoint.origin, store.castingConsentHost != origin {
-            castingConsentHost = endpoint.host ?? origin
-            return
-        }
-        await runCasting(endpoint)
-    }
-
-    /// 确认发送：记下完整来源（scheme://host:port）再开始。
-    func confirmCastingConsent() async {
-        guard castingConsentHost != nil, let store = project,
-              let origin = settings.castingEndpoint.origin else { return }
-        castingConsentHost = nil
-        await store.writeConsentHost(origin)
-        await beginCasting()
-    }
-
-    func resumeCasting() async {
-        guard let store = project, let casting else { return }
-        let endpoint = settings.castingEndpoint
-        if let origin = endpoint.origin, store.castingConsentHost != origin {
-            castingConsentHost = endpoint.host ?? origin
-            return
-        }
-        do {
-            let engine = try makeCastingEngine(endpoint)
-            await casting.resume(engine: engine, label: endpoint.label, secondsPerBatch: CastingEndpoint.secondsPerBatch)
-        } catch {
-            casting.error = Self.castingStartMessage(error)
-        }
-    }
-
-    private func runCasting(_ endpoint: CastingEndpoint) async {
-        guard let casting else { return }
+        guard let store = project, let casting, casting.store === store, !casting.isRunning else { return }
         if case .paused = casting.phase {
             await resumeCasting()
             return
         }
+        let scope: CastingScope
+        let rangeLabel: String
+        if casting.chapterOnly {
+            guard let chapter = store.selectedChapter else {
+                casting.error = "请先选择要选角的章节"
+                return
+            }
+            scope = .chapters(chapterIds: [chapter.id])
+            rangeLabel = "仅本章「\(chapter.displayTitle)」"
+        } else {
+            scope = .book
+            rangeLabel = "全书所有参与朗读的章节"
+        }
+        await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint,
+                                            scope: scope, rangeLabel: rangeLabel))
+    }
+
+    func resumeCasting() async {
+        guard let casting, case .paused = casting.phase else { return }
+        await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint,
+                                            scope: nil, rangeLabel: casting.resumeRangeLabel))
+    }
+
+    private func requestCasting(_ request: CastingConsent) async {
+        guard let store = project, casting === request.casting, request.casting.store === store,
+              castingConsent == nil else { return }
+        let endpoint = request.endpoint
+        if let origin = endpoint.origin, !request.isApproved(in: settings.defaults) {
+            castingConsent = request
+            castingConsentHost = endpoint.host ?? origin
+            return
+        }
+        await runCasting(endpoint, scope: request.scope)
+    }
+
+    /// 只有明确同意全书选角时才持久化来源。本章和续跑的确认只适用于当前操作。
+    func confirmCastingConsent(id: UUID? = nil) async {
+        guard let request = castingConsent, id == nil || id == request.id,
+              let origin = request.endpoint.origin else { return }
+        castingConsentHost = nil
+        guard let store = project, casting === request.casting, request.casting.store === store else { return }
+        guard validateCastingSettings(request) else { return }
+        if request.scope == .book {
+            await store.writeConsentHost(origin)
+            guard project === store, casting === request.casting, castingConsent == nil else { return }
+            guard validateCastingSettings(request) else { return }
+            if store.castingConsentHost == origin { request.remember(in: settings.defaults) }
+        }
+        await runCasting(request.endpoint, scope: request.scope)
+    }
+
+    /// 保存授权会让出主线程，写入前后都要核对。多人导入更换地址时继续等确认，避免误合成。
+    private func validateCastingSettings(_ request: CastingConsent) -> Bool {
+        let current = settings.castingEndpoint
+        guard current != request.endpoint else { return true }
+        if awaitingCastingApply, let host = current.host, current.configured {
+            castingConsent = CastingConsent(casting: request.casting, endpoint: current,
+                                            scope: request.scope, rangeLabel: request.rangeLabel)
+            castingConsentHost = host
+        } else {
+            request.casting.error = "选角接口或模型已更改，请重新发起选角并确认发送范围"
+            stopAwaitingCasting()
+        }
+        return false
+    }
+
+    private func runCasting(_ endpoint: CastingEndpoint, scope: CastingScope?) async {
+        guard let casting, !casting.isRunning else { return }
         do {
+            if scope != nil {
+                guard casting.phase == .idle else { return }
+            } else {
+                guard case .paused = casting.phase else { return }
+            }
             let engine = try makeCastingEngine(endpoint)
-            await casting.start(engine: engine, label: endpoint.label, secondsPerBatch: CastingEndpoint.secondsPerBatch)
+            activeCastingEndpoint = endpoint
+            if let scope {
+                await casting.start(engine: engine, label: endpoint.label,
+                                    secondsPerBatch: CastingEndpoint.secondsPerBatch, scope: scope)
+            } else {
+                await casting.resume(engine: engine, label: endpoint.label, secondsPerBatch: CastingEndpoint.secondsPerBatch)
+            }
         } catch {
             casting.error = Self.castingStartMessage(error)
             let notConfigured = (error as? CastingEngineFactory.Failure) == .notConfigured
@@ -118,13 +177,13 @@ extension AppModel {
     /// 应用审核结果：书切到多人模式，渲染器重启（只在启动时读模式和角色声音）。
     func applyCasting() async {
         guard let casting, let store = project else { return }
-        guard await casting.apply(localOnly: voicesLocalOnly) else { return }
+        guard await casting.apply(localOnly: voicesLocalOnly), project === store, self.casting === casting else { return }
+        let generateAfterApply = awaitingCastingApply
+        awaitingCastingApply = false
+        renderer?.finishCastingReview(restarting: true)
         await renderer?.restart()
         await store.refreshAfterStaleChange()
-        if awaitingCastingApply {
-            stopAwaitingCasting()
-            await generateBook()
-        }
+        if generateAfterApply, project === store { await generateBook() }
     }
 
     /// 单人 / 多人切换：已合成的台词过时，重启渲染器。

@@ -83,23 +83,30 @@ impl Scheduler {
         Ok(added)
     }
 
-    /// 中止在飞请求（丢弃 future 即通知引擎取消），句子改回待合成。
+    /// 只移除符合条件的句子。最后一句离开时才取消合成并释放费用预留。
     fn abort_where(&mut self, pred: impl Fn(i64, i64) -> bool) -> Result<(), ProjectError> {
-        let ids: Vec<i64> = self
-            .in_flight
-            .iter()
-            .filter(|(id, f)| pred(**id, f.chapter_id))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            if let Some(f) = self.in_flight.remove(&id) {
-                f.abort.abort();
-                self.release(f.cost);
-                // 句子期间被改过或删掉时不动它（改过的已是 Stale）
-                self.project.mark_pending(id, f.rev)?;
+        let mut cancelled = Vec::new();
+        let mut released = 0u64;
+        self.in_flight.retain(|_, flight| {
+            cancelled.extend(
+                flight
+                    .jobs
+                    .extract_if(.., |job| pred(job.id, job.chapter_id)),
+            );
+            if flight.jobs.is_empty() {
+                flight.abort.abort();
+                released = released.saturating_add(flight.cost);
+                return false;
             }
+            true
+        });
+        self.release(released);
+        let mut result = Ok(());
+        for job in cancelled {
+            self.attempts.remove(&job.id);
+            result = result.and(self.project.mark_pending(job.id, job.rev).map(drop));
         }
-        Ok(())
+        result
     }
 
     fn cancel_chapter(&mut self, ch: i64) -> Result<(), ProjectError> {
@@ -113,7 +120,22 @@ impl Scheduler {
             self.hint = None;
         }
         self.regen.retain(|&(_, c)| c != ch);
-        self.abort_where(|_, c| c == ch)
+        self.abort_where(|_, c| c == ch)?;
+        // 暂停时试听句可能已回到队首，继续渲染不能让已取消的章重新启动。
+        let mut i = 0;
+        while let Some(&id) = self.preview.get(i) {
+            if self
+                .project
+                .find_candidate(id)?
+                .is_some_and(|c| c.chapter_id != ch)
+            {
+                i += 1;
+            } else {
+                self.preview.remove(i);
+                self.attempts.remove(&id);
+            }
+        }
+        Ok(())
     }
 
     fn cancel_all(&mut self) -> Result<(), ProjectError> {
@@ -124,6 +146,7 @@ impl Scheduler {
         self.hint = None;
         self.regen.clear();
         self.preview.clear();
+        self.attempts.clear();
         self.abort_where(|_, _| true)
     }
 
