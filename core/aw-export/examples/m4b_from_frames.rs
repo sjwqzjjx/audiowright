@@ -44,11 +44,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let sample_rate: u32 = args[3].parse()?;
     let chapters = parse_chapters(&args[5])?;
-    let cover_jpeg = args.get(8).map(std::fs::read).transpose()?;
+    let cover = args.get(8).map(std::fs::read).transpose()?;
     let meta = M4bMeta {
         title: args[6].clone(),
         author: args[7].clone(),
-        cover_jpeg,
+        cover,
+        ..M4bMeta::default()
     };
     let asc = aac_lc_config(sample_rate, 1)?;
     write_m4b(

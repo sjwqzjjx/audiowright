@@ -4,7 +4,7 @@
 import AWCore
 import SwiftUI
 
-/// 导出面板右侧表单：格式、拆分、范围、提示、音质、字幕、输出位置。
+/// 导出面板右侧表单：格式、拆分、范围、提示、响度、音质、字幕、元数据、输出位置。
 struct ExportForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -30,10 +30,23 @@ struct ExportForm: View {
             }
             splitNote
             warnings
+            LoudnessField(exporter: exporter)
+            HStack(alignment: .top, spacing: 16) {
+                LabeledField(label: "采样率") {
+                    SegmentPicker(options: ExportController.sampleRates, selection: $exporter.settings.sampleRate,
+                                  label: \.title)
+                }
+                LabeledField(label: "声道") {
+                    SegmentPicker(options: ExportController.channelChoices, selection: $exporter.settings.channels,
+                                  label: \.title)
+                }
+            }
+            Text(formatNote).font(.system(size: 11.5)).foregroundStyle(p.text3)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .top, spacing: 16) {
                 LabeledField(label: "音质") {
-                    MenuField(title: "\(exporter.bitrate) kbps", options: ExportController.bitrates.map { "\($0) kbps" }) {
-                        exporter.bitrate = UInt32($0.split(separator: " ").first ?? "64") ?? 64
+                    MenuField(title: "\(exporter.bitrate) kbps", options: exporter.bitrates.map { "\($0) kbps" }) {
+                        exporter.bitrate = UInt32($0.split(separator: " ").first ?? "64") ?? exporter.bitrate
                     }
                     .frame(width: 150)
                 }
@@ -44,6 +57,7 @@ struct ExportForm: View {
                     .toggleStyle(.checkbox).font(.system(size: 12.5)).frame(height: 32)
                 }
             }
+            MetadataFields(exporter: exporter)
             LabeledField(label: "输出位置") {
                 PathRow(path: exporter.directory.path) { url in
                     exporter.directory = url
@@ -51,6 +65,17 @@ struct ExportForm: View {
                 }
             }
         }
+    }
+
+    /// 采样率与声道的说明：24 kHz 是合成音频的原始采样率；立体声是左右相同的双单声道，播客按整个文件测响度。
+    private var formatNote: String {
+        let rate = exporter.settings.sampleRate == .hz24000
+            ? "24 kHz 是合成音频的原始采样率，不重采样。"
+            : "从 24 kHz 高质量重采样到 \(exporter.settings.sampleRate.title)，响度与峰值在输出采样率上核对。"
+        let channels = ExportController.channelNote(channels: exporter.settings.channels,
+                                                    loudness: exporter.settings.loudness)
+        let top = exporter.bitrates.max().map { "，此格式最高 \($0) kbps" } ?? ""
+        return rate + channels + "音质选项按编码器实际支持的码率列出\(top)。"
     }
 
     private var splitNote: some View {

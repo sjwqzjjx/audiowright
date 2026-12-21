@@ -26,12 +26,122 @@ enum ExportSplitChoice: String, CaseIterable, Hashable {
     }
 }
 
+/// 响度预设的界面文案。
+extension LoudnessPreset {
+    var title: String {
+        switch self {
+        case .standard: "标准"
+        case .acx: "ACX"
+        case .podcast: "播客"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .standard: "整章 -18 LUFS，峰值不超过 -3 dBFS。适合自己听或大多数有声书平台。"
+        case .acx: "ACX 要求：RMS -23～-18 dB（目标 -20），峰值不超过 -3 dBFS，底噪不超过 -60 dB。底噪只检测、不降噪，超标时在结果里提示。只影响导出，试听仍按标准响度播放。"
+        case .podcast: "播客常用：-16 LUFS，真峰值不超过 -1 dBTP。只影响导出，试听仍按标准响度播放。"
+        }
+    }
+}
+
+/// 输出采样率的界面文案。
+extension ExportSampleRate {
+    var hz: UInt32 {
+        switch self {
+        case .hz24000: 24_000
+        case .hz44100: 44_100
+        case .hz48000: 48_000
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .hz24000: "24 kHz"
+        case .hz44100: "44.1 kHz"
+        case .hz48000: "48 kHz"
+        }
+    }
+}
+
+/// 输出声道的界面文案。
+extension ExportChannels {
+    var count: UInt32 { self == .mono ? 1 : 2 }
+    var title: String { self == .mono ? "单声道" : "立体声" }
+}
+
+/// 封面来源的界面文案。
+extension ExportCoverChoice {
+    var title: String {
+        switch self {
+        case .imported: "导入时的封面"
+        case .custom: "自选图片"
+        case .noCover: "不嵌入封面"
+        }
+    }
+}
+
 /// 导出面板的状态：选项（拆分、范围、比特率、SRT、输出目录）→ 导出中（分阶段进度，可取消）→ 完成 / 失败。
 /// 导出走 `exportBookCancellable`：取消任务就停下，已写好的文件保留。
 @Observable
 @MainActor
 final class ExportController {
-    static let bitrates: [UInt32] = [48, 64, 96, 128]
+    /// 界面上可选的码率；实际只显示编码器在所选采样率和声道下支持的那些。
+    static let candidateBitrates: [UInt32] = [48, 64, 96, 128, 160, 192, 256]
+    static let loudnessPresets: [LoudnessPreset] = [.standard, .acx, .podcast]
+    static let sampleRates: [ExportSampleRate] = [.hz24000, .hz44100, .hz48000]
+    static let channelChoices: [ExportChannels] = [.mono, .stereo]
+    private static var bitrateCache: [String: [UInt32]] = [:]
+    /// 查编码器在某个采样率、声道数下支持的码率（kbps）；测试里可以换掉。
+    static var bitrateQuery: (Double, Int) -> [UInt32] = AacEncoder.availableBitratesKbps
+    /// 查不到编码器支持的码率时用的码率（所有格式都支持）。
+    static let fallbackBitrate: UInt32 = 64
+
+    /// ACX / 播客的最低码率（与 Rust 导出接口的警告一致）：
+    /// 44.1 / 48 kHz 下 128 kbps——更低时编码噪声让编码后的峰值超出预设要求（ExportCodecPeakTests 实测，压低限幅上限也压不住）；
+    /// 24 kHz 立体声 64 kbps——48 kbps（每声道 24 kbps）编码后响度掉约 1.5 LU；24 kHz 单声道不限。
+    static func minPresetBitrate(sampleRate: ExportSampleRate, channels: ExportChannels) -> UInt32 {
+        if sampleRate != .hz24000 { return 128 }
+        return channels == .stereo ? 64 : 0
+    }
+
+    /// 编码器在某个采样率和声道下可选的码率：候选码率里编码器支持的（例如 24 kHz 单声道只有 48、64）；
+    /// 一个都不在候选里时直接用编码器给的全部码率。按格式缓存，只查一次 AudioToolbox。
+    /// 查询失败（结果为空）时返回 nil，且不缓存，下次再查。
+    static func encoderBitrates(sampleRate: ExportSampleRate, channels: ExportChannels) -> [UInt32]? {
+        let key = "\(sampleRate.hz)-\(channels.count)"
+        if let cached = bitrateCache[key] { return cached }
+        let available = bitrateQuery(Double(sampleRate.hz), Int(channels.count))
+        guard !available.isEmpty else { return nil }
+        let candidates = candidateBitrates.filter(available.contains)
+        let list = candidates.isEmpty ? available : candidates
+        bitrateCache[key] = list
+        return list
+    }
+
+    /// 清掉码率缓存（测试用）。
+    static func resetBitrateCache() { bitrateCache = [:] }
+
+    /// 界面上某个采样率和声道下可选的码率。查不到编码器支持的码率时只给 64 kbps。
+    /// 选了 ACX / 播客时，再去掉低于 ``minPresetBitrate(sampleRate:channels:)`` 的码率。
+    static func bitrates(sampleRate: ExportSampleRate, channels: ExportChannels,
+                         loudness: LoudnessPreset = .standard) -> [UInt32] {
+        let list = encoderBitrates(sampleRate: sampleRate, channels: channels) ?? [fallbackBitrate]
+        guard loudness != .standard else { return list }
+        let min = minPresetBitrate(sampleRate: sampleRate, channels: channels)
+        let strict = list.filter { $0 >= min }
+        return strict.isEmpty ? list : strict
+    }
+
+    /// 声道说明：立体声是左右相同的双单声道；播客按整个立体声文件测响度。单声道时为空。
+    static func channelNote(channels: ExportChannels, loudness: LoudnessPreset) -> String {
+        guard channels == .stereo else { return "" }
+        let loudnessNote = loudness == .podcast
+            ? "播客按整个立体声文件测到 -16 LUFS（平台的通行口径），每个声道比单声道低约 3 dB。"
+            : "每个声道与单声道一样响。"
+        return "立体声为左右相同的双单声道，文件更大；" + loudnessNote
+    }
+
     /// M4B 章节标记上限。
     static let chapterLimit = 255
 
@@ -81,9 +191,29 @@ final class ExportController {
     let store: ProjectStore
     var split: ExportSplitChoice
     var selectedVolumes: Set<Int64>
-    var bitrate: UInt32 = 64
     var srt = false
     var directory: URL
+    /// 按书保存的导出设置（响度预设、元数据、封面来源、码率、采样率、声道）；开始导出和关闭面板时保存。
+    var settings: ExportSettings {
+        didSet {
+            if oldValue.cover != settings.cover { refreshCovers() }
+            if oldValue.sampleRate != settings.sampleRate || oldValue.channels != settings.channels
+                || oldValue.loudness != settings.loudness { fitBitrate() }
+        }
+    }
+    /// AAC 码率（kbps），存在 `settings` 里按书保存。
+    var bitrate: UInt32 {
+        get { settings.bitrateKbps }
+        set { settings.bitrateKbps = newValue }
+    }
+    /// 当前采样率和声道下可选的码率。
+    var bitrates: [UInt32] {
+        Self.bitrates(sampleRate: settings.sampleRate, channels: settings.channels, loudness: settings.loudness)
+    }
+    /// 可选的封面来源（导入时没有封面就不给“导入时的封面”，没选过图片就不给“自选图片”）。缓存，避免每次渲染都查库。
+    private(set) var coverChoices: [ExportCoverChoice] = [.noCover]
+    /// 当前封面来源的图片路径（预览用）；不嵌入或没有图片时为 nil。
+    private(set) var coverPreviewPath: String?
     private(set) var phase: Phase = .form
     /// 导出中最近一次进度（完成后仍保留，界面和测试用）。
     private(set) var lastProgress: Progress?
@@ -97,12 +227,72 @@ final class ExportController {
         self.store = store
         self.directory = directory
         selectedVolumes = Set(store.volumes.map(\.id))
+        do {
+            settings = try store.project.exportSettings()
+        } catch {
+            settings = ExportSettings(
+                loudness: .standard,
+                metadata: ExportMetadata(title: store.summary.title, author: store.summary.author ?? "",
+                                         narrator: "", year: "", genre: "", description: ""),
+                cover: .noCover, bitrateKbps: 64, sampleRate: .hz24000, channels: .mono)
+            notice = "保存过的导出设置没读出来（\(CoreErrorText.message(error))），先用默认值"
+        }
         split = !store.volumes.isEmpty && store.structure == .volumes ? .perVolume : .wholeBook
+        refreshCovers()
+        fitBitrate()
     }
 
     // MARK: - 选项派生
 
     var hasVolumes: Bool { !store.volumes.isEmpty }
+
+    /// 重新查一次封面文件（初始化、选图、换封面来源时）。查不到当作没有这个来源。
+    private func refreshCovers() {
+        let path = { (choice: ExportCoverChoice) in (try? self.store.project.exportCoverPath(choice: choice)) ?? nil }
+        coverChoices = [ExportCoverChoice.imported, .custom, .noCover].filter { $0 == .noCover || path($0) != nil }
+        coverPreviewPath = path(settings.cover)
+    }
+
+    /// 当前码率在所选采样率和声道下编码器不支持时，换成最接近的可用码率并提示（一样近时取低的）。
+    /// 查不到编码器支持的码率时改用 64 kbps 并提示。
+    private func fitBitrate() {
+        let format = "\(settings.sampleRate.title)\(settings.channels.title)"
+        guard Self.encoderBitrates(sampleRate: settings.sampleRate, channels: settings.channels) != nil else {
+            settings.bitrateKbps = Self.fallbackBitrate
+            notice = "查不到编码器在\(format)下支持的码率，先用 \(Self.fallbackBitrate) kbps"
+            return
+        }
+        let list = bitrates
+        let old = settings.bitrateKbps
+        guard !list.contains(old),
+              let nearest = list.min(by: { abs(Int($0) - Int(old)) < abs(Int($1) - Int(old)) }) else { return }
+        settings.bitrateKbps = nearest
+        let why = Self.bitrates(sampleRate: settings.sampleRate, channels: settings.channels).contains(old)
+            ? "选\(settings.loudness.title)响度时，\(format)下码率太低，编码后峰值或响度达不到要求"
+            : "在\(settings.sampleRate.title)\(settings.channels.title)下编码器不支持"
+        notice = "\(old) kbps \(why)，已改用 \(nearest) kbps"
+    }
+
+    /// 关闭面板时保存还没导出的改动。不合法的改动（如书名清空）不保存，保留上次的设置；导出中不保存。
+    func saveDraft() {
+        guard !isRunning else { return }
+        do {
+            settings = try store.project.saveExportSettings(settings: settings)
+        } catch {
+            notice = "导出设置没有保存：\(CoreErrorText.message(error))"
+        }
+    }
+
+    /// 选一张 JPEG / PNG 作为封面（复制进项目包）；只改封面来源，不丢掉还没保存的其他改动。
+    func chooseCover(url: URL) {
+        do {
+            settings.cover = try store.project.setExportCoverImage(path: url.path).cover
+            refreshCovers()
+            notice = nil
+        } catch {
+            notice = "没法使用这张图片：\(CoreErrorText.message(error))"
+        }
+    }
     /// 没有卷的书不显示“每卷”。
     var splits: [ExportSplitChoice] { hasVolumes ? ExportSplitChoice.allCases : [.wholeBook, .perChapter] }
     var allVolumesSelected: Bool { selectedVolumes == Set(store.volumes.map(\.id)) }
@@ -162,6 +352,12 @@ final class ExportController {
     func start() {
         guard canStart else { return }
         notice = nil
+        do {
+            settings = try store.project.saveExportSettings(settings: settings)
+        } catch {
+            phase = .failed(Failure(message: "导出设置有误：\(CoreErrorText.message(error))"))
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {

@@ -78,16 +78,23 @@ pub fn write_wav(path: &Path, samples: &[f32]) {
 
 /// 把一句标为就绪：写缓存 WAV（键里带 `salt`，换 salt 就是换了一版）。停顿句直接就绪。
 pub fn make_ready(path: &Path, segment_id: i64, salt: u32) {
+    make_ready_with(
+        path,
+        segment_id,
+        salt,
+        &tone_for(segment_id + i64::from(salt)),
+    );
+}
+
+/// 同 [`make_ready`]，音频用给定的样本。
+pub fn make_ready_with(path: &Path, segment_id: i64, salt: u32, samples: &[f32]) {
     let p = aw_project::Project::open(path).expect("打开");
     let c = p.candidate(segment_id).expect("句子");
     let key = if c.kind == SegmentKind::Pause {
         None
     } else {
         let key = format!("{:032x}{:032x}", segment_id, salt);
-        write_wav(
-            &cache_file(path, &key),
-            &tone_for(segment_id + i64::from(salt)),
-        );
+        write_wav(&cache_file(path, &key), samples);
         Some(key)
     };
     let info = ReadyInfo {

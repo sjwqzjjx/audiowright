@@ -7,12 +7,17 @@ mod api;
 mod layout;
 mod naming;
 mod run;
+mod settings;
 mod srt;
 
 pub use api::{
     AacEncoderSetup, AacFrameEncoder, EncoderError, ExportError, ExportFileKind, ExportListener,
     ExportOptions, ExportPhase, ExportProgress, ExportedChapter, ExportedFile, UnreadySegment,
     export_book,
+};
+pub use settings::{
+    ExportChannels, ExportCoverChoice, ExportMetadata, ExportSampleRate, ExportSettings,
+    LoudnessPreset,
 };
 
 /// 怎么拆分输出文件。

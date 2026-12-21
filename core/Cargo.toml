@@ -18,3 +18,7 @@ serde_json = "1"
 
 [profile.release]
 lto = true
+
+# 重采样在 debug 下慢几十倍，测试里给它和插值依赖开优化
+[profile.dev.package.rubato]
+opt-level = 3

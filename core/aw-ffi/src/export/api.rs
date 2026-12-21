@@ -249,7 +249,9 @@ pub struct ExportedFile {
     pub duration_ms: u64,
     pub chapters: Vec<ExportedChapter>,
     pub srt_path: Option<String>,
-    /// 非致命的问题（空句、异常样本、封面不是 JPEG 等）。
+    /// 章节表 `<名>.cue.txt`（每行 `HH:MM:SS<TAB>章名`，与 M4B 章节一致）；每章一个文件时为 nil。
+    pub cue_path: Option<String>,
+    /// 非致命的问题（空句、异常样本、封面读不出、ACX 要求没达到等）。
     pub warnings: Vec<String>,
 }
 

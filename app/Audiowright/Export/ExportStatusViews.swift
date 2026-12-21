@@ -44,6 +44,7 @@ struct ExportDoneView: View {
                 }
             }
             .frame(width: 560).frame(maxHeight: 300).fixedSize(horizontal: false, vertical: true)
+            if !warnings.isEmpty { warningList }
             Button("在 Finder 中显示") { reveal() }.buttonStyle(GhostButtonStyle())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -56,6 +57,7 @@ struct ExportDoneView: View {
             Text(URL(fileURLWithPath: file.path).lastPathComponent).font(.system(size: 12.5)).lineLimit(1)
                 .truncationMode(.middle)
             if file.srtPath != nil { Chip(title: "SRT") }
+            if file.cuePath != nil { Chip(title: "CUE") }
             Spacer()
             Text("\(file.chapters.count) 章 · \(Format.clock(seconds: Double(file.durationMs) / 1000)) · \(size(file))")
                 .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(p.text3)
@@ -64,13 +66,36 @@ struct ExportDoneView: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(p.hover))
     }
 
+    /// 所有文件的非致命提示（去重，例如 ACX 要求没达到、封面读不出）。
+    private var warnings: [String] {
+        var seen = Set<String>()
+        return files.flatMap(\.warnings).filter { seen.insert($0).inserted }
+    }
+
+    private static let warningLimit = 6
+
+    private var warningList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(warnings.prefix(Self.warningLimit), id: \.self) { w in
+                HStack(alignment: .top, spacing: 6) {
+                    AWIcon("status-needs-review", size: 12).foregroundStyle(p.amber)
+                    Text(w).font(.system(size: 11.5)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if warnings.count > Self.warningLimit {
+                Text("还有 \(warnings.count - Self.warningLimit) 条提示").font(.system(size: 11)).foregroundStyle(p.text3)
+            }
+        }
+        .frame(width: 560, alignment: .leading)
+    }
+
     private func size(_ file: ExportedFile) -> String {
         let bytes = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private func reveal() {
-        let urls = files.flatMap { f in [f.path] + (f.srtPath.map { [$0] } ?? []) }.map { URL(fileURLWithPath: $0) }
+        let urls = files.flatMap { f in [f.path] + [f.srtPath, f.cuePath].compactMap { $0 } }.map { URL(fileURLWithPath: $0) }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 }

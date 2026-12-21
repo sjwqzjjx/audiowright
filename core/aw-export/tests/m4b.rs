@@ -38,7 +38,8 @@ fn meta() -> M4bMeta {
     M4bMeta {
         title: "测试书名".into(),
         author: "作者甲".into(),
-        cover_jpeg: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9]),
+        cover: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9]),
+        ..M4bMeta::default()
     }
 }
 
@@ -199,7 +200,7 @@ fn metadata_and_cover() {
 #[test]
 fn without_cover_has_no_covr() {
     let m = M4bMeta {
-        cover_jpeg: None,
+        cover: None,
         ..meta()
     };
     let data = write(&frames_for_seconds(5), &chapters(&[0]), &m).unwrap();
