@@ -76,6 +76,8 @@ fn config() -> RendererConfig {
         voice_id_default: "qwen3:Vivian".into(),
         lookahead: 8,
         model_profile: "fake-small".into(),
+        start_paused: false,
+        cloud_paused: false,
     }
 }
 
@@ -196,4 +198,31 @@ fn unavailable_and_gc_and_errors() {
         r.enqueue_chapter(ch),
         Err(RendererError::Stopped { .. })
     ));
+}
+
+/// 带暂停启动：排队后也不合成；只恢复本机后照常渲染；内部重启式停止没有云端时不等待。
+#[test]
+fn start_paused_then_resume_local_through_ffi() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_project(dir.path(), "第一章 开始\n\u{3000}\u{3000}甲。\n");
+    let project = Project::open(path).unwrap();
+    let ch = project.chapters().unwrap()[0].id;
+    let engine = Arc::new(FakeTts::default());
+    let events = Arc::new(Events::default());
+    let paused = RendererConfig {
+        start_paused: true,
+        cloud_paused: true,
+        ..config()
+    };
+    let r = Renderer::start(project.clone(), engine.clone(), events.clone(), paused).unwrap();
+    assert_eq!(r.enqueue_chapter(ch).unwrap(), 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0, "带暂停启动不应合成");
+    r.resume_local();
+    events.wait(|e| e.contains(&CoreEvent::ChapterReady { chapter_id: ch }));
+    let abandoned = futures::executor::block_on(r.shutdown_settling_cloud(5_000));
+    assert_eq!(abandoned, 0);
+    // 停下后项目锁已释放，可以立即重新启动
+    let again = Renderer::start(project, engine, events, config()).unwrap();
+    futures::executor::block_on(again.shutdown());
 }

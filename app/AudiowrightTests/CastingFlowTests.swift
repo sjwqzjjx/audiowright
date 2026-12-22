@@ -130,6 +130,7 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertEqual(m.castingConsentHost, "other.example.org")
     }
 
+    /// 单章发送固定弹窗打开时的章节，且同意本章不自动授权后续请求。
     func testChapterConsentKeepsOriginalChapterAndDoesNotAuthorizeBook() async throws {
         let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
         let (m, store) = try await open(text) { s in
@@ -162,6 +163,36 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertNil(m.castingConsent)
     }
 
+    func testExplicitBookConsentFromChapterKeepsCurrentRequestNarrow() async throws {
+        let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
+        let (m, store) = try await open(text) { s in
+            s.openAIBaseURL = "https://llm.example.com/v1"
+            s.openAIModel = "m"
+        }
+        let casting = try XCTUnwrap(m.casting)
+        let first = try XCTUnwrap(store.selectedChapterID)
+        casting.chapterOnly = true
+        await m.beginCasting()
+        let request = try XCTUnwrap(m.castingConsent)
+        XCTAssertEqual(request.onceTitle, "仅确认本章")
+        await m.confirmCastingConsent(id: request.id, rememberForBook: true)
+        try await waitUntil("本章待审核") { casting.phase == .review }
+        XCTAssertEqual(try store.project.castingJob()?.scope, .chapters(chapterIds: [first]))
+        XCTAssertEqual(store.castingConsentHost, "https://llm.example.com:443")
+        await casting.cancel()
+        casting.chapterOnly = false
+        await m.beginCasting()
+        XCTAssertNil(m.castingConsent, "明确选择整书沿用后才不再询问")
+        try await waitUntil("全书选角已开始") { casting.isRunning || casting.phase == .review }
+        await casting.cancel()
+        try await waitUntil("选角已取消") { casting.phase == .idle }
+        m.settings.openAIModel = "m2"
+        await m.beginCasting()
+        XCTAssertEqual(m.castingConsent?.scope, .book, "换模型要重新确认")
+        m.declineCastingConsent()
+        XCTAssertNil(m.castingConsent)
+    }
+
     func testChapterConsentRejectsMissingChapterAndChangedEndpoint() async throws {
         let (m, store) = try await open { s in
             s.openAIBaseURL = "https://llm.example.com/v1"
@@ -182,6 +213,70 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertNil(store.castingConsentHost)
         XCTAssertNil(m.castingConsent)
         XCTAssertEqual(casting.phase, .idle)
+    }
+
+    /// 补选沿用同一任务，未改章不重发，失效的人工纠正不带到新的草稿。
+    func testRecastBeforeApplyPreservesCleanChapter() async throws {
+        let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
+        let engine = ScriptedCastingLlm()
+        llm = engine
+        let (m, store) = try await open(text)
+        let casting = try XCTUnwrap(m.casting)
+        await m.beginCasting()
+        try await waitUntil("待审核") { casting.phase == .review && casting.review != nil }
+        XCTAssertTrue(casting.redoChapters.isEmpty)
+        XCTAssertNil(casting.redoNotice)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        let first = try XCTUnwrap(casting.risks.first { $0.chapterId == chapter })
+        let other = try XCTUnwrap(casting.risks.first { $0.chapterId != chapter })
+        casting.correct(first, to: "苏晚")
+        casting.correct(other, to: "林舟")
+        let before = engine.callCount
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .narration })
+        let edited = await store.updateText(line.id, "苏晚说。")
+        XCTAssertTrue(edited)
+        await casting.refreshRedoChapters()
+        XCTAssertEqual(casting.redoChapters, [chapter])
+        XCTAssertNotNil(casting.redoNotice)
+        XCTAssertFalse(casting.risks.contains { $0.chapterId == chapter })
+        XCTAssertTrue(first.segmentIds.allSatisfy { casting.corrections[$0] == nil })
+        XCTAssertTrue(other.segmentIds.allSatisfy { casting.corrections[$0] == "林舟" })
+        await m.applyCasting()
+        XCTAssertNil(casting.lastApplied)
+        XCTAssertEqual(store.narrationMode, .single)
+        await m.resumeCasting()
+        try await waitUntil("只补选改过的章") { casting.phase == .review && casting.redoChapters.isEmpty }
+        XCTAssertEqual(engine.callCount - before, 2)
+        XCTAssertEqual(try store.project.castingJob()?.scope, .book)
+        XCTAssertTrue(other.segmentIds.allSatisfy { casting.corrections[$0] == "林舟" })
+        await m.applyCasting()
+        XCTAssertEqual(casting.phase, .idle)
+        XCTAssertEqual(store.narrationMode, .multi)
+        for id in other.segmentIds { XCTAssertTrue(try store.project.segment(id: id).speakerLocked) }
+    }
+
+    /// 另一窗口在面板刷新后改章，补选前须再核对，旧纠正不能按复用的句子 ID 重新落锁。
+    func testRecastDropsCorrectionWhenAnotherChapterChangesAfterRefresh() async throws {
+        let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
+        let (m, store) = try await open(text)
+        let casting = try XCTUnwrap(m.casting)
+        await m.beginCasting()
+        try await waitUntil("待审核") { casting.phase == .review }
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        let other = try XCTUnwrap(casting.risks.first { $0.chapterId != chapter })
+        casting.correct(other, to: "林舟")
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .narration })
+        _ = await store.updateText(line.id, "苏晚说。")
+        await casting.refreshRedoChapters()
+        XCTAssertEqual(casting.redoChapters, [chapter])
+        XCTAssertFalse(casting.corrections.isEmpty)
+        let editor = try Project.open(path: store.url.path)
+        let lines = try editor.segments(chapterId: other.chapterId, offset: 0, limit: 100)
+        let tag = try XCTUnwrap(lines.first { $0.kind == .narration })
+        _ = try editor.updateSegmentText(id: tag.id, newRaw: "苏晚说。")
+        await m.resumeCasting()
+        try await waitUntil("两章都已重选") { casting.phase == .review && casting.redoChapters.isEmpty }
+        XCTAssertTrue(casting.corrections.isEmpty)
     }
 
     // MARK: - 说话人与情绪

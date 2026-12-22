@@ -216,9 +216,29 @@ fn no_voices(_: &[VoiceCandidate]) -> Vec<(i64, String)> {
 #[test]
 fn apply_creates_characters_and_stales() {
     let (_d, p) = open();
-    p.create_casting_job("fake", "{}").unwrap();
+    p.create_casting_job("fake", r#""Book""#).unwrap();
     mark_ready(&p);
     let d = dialogue(&p, 0);
+    // 选角任务只应用有草稿的句子
+    let drafts: Vec<_> = d[..3]
+        .iter()
+        .map(|s| aw_project::DraftLine {
+            segment_id: s.id,
+            speaker_name: None,
+            emotion: Emotion::Neutral,
+            intensity: 0.5,
+            confidence: 0.9,
+            rule_candidate: None,
+            batch_no: 0,
+        })
+        .collect();
+    let ch = d[0].chapter_id;
+    let at = aw_project::BatchTarget {
+        chapter_id: ch,
+        epoch: p.chapter_casting_epoch(ch).unwrap(),
+        next_batch: Some(1),
+    };
+    assert!(p.save_casting_batch(&drafts, &[], at).unwrap());
     let plan = ApplyPlan {
         characters: vec![
             character("林舟", None, Gender::Male),

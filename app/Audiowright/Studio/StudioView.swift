@@ -68,6 +68,8 @@ private struct StudioStatusLine: View {
         switch model.renderer?.state {
         case .running: p.amber
         case .engineUnavailable, .storageUnavailable: p.red
+        // 云端暂停时本机做完了也还有云端句子没做：不显示“完成”的绿色
+        case .idle where model.renderer?.cloudPausedMessage != nil: p.amber
         case .idle: p.green
         default: p.text3
         }
@@ -89,11 +91,15 @@ enum RenderText {
         let chapter = store.selectedChapter?.displayTitle ?? ""
         let failed = renderer.failed > 0 ? "，\(renderer.failed) 句失败可重试" : ""
         if let text = state(renderer.state) { return text }
+        // 云端暂停时本机照常合成：进度照常显示，末尾标一句
+        let cloud = renderer.cloudPausedMessage == nil ? "" : " · 云端已暂停"
         switch renderer.state {
-        case .idle: return "队列已空\(failed)"
+        case .idle where renderer.cloudPausedMessage != nil:
+            return "本机句子已合成完，云端句子未完成（云端已暂停）\(failed)：处理好后点“继续”"
+        case .idle: return "队列已空\(failed)\(cloud)"
         default:
             let eta = store.chapterStatus[store.selectedChapterID ?? -1].map { "，\(Format.duration(ms: $0.estRemainingMs))" } ?? ""
-            return "合成中：\(chapter) \(Format.percent(chapterFraction(store)))\(eta)\(failed)"
+            return "合成中：\(chapter) \(Format.percent(chapterFraction(store)))\(eta)\(failed)\(cloud)"
         }
     }
 

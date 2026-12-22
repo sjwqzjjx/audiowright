@@ -32,6 +32,7 @@ final class ProjectStore {
     var isLoadingPage = false
 
     var failureReasons: [Int64: String] = [:]
+    @ObservationIgnored var onChapterReady: ((Int64) -> Void)?
     var chapterStatus: [Int64: RenderStatus] = [:]
     var bookStatus: RenderStatus?
     var banner: String?
@@ -158,6 +159,9 @@ final class ProjectStore {
             let fresh = try await Task.detached { try project.updateSegmentText(id: id, newRaw: text) }.value
             if let i = segmentIndex[id] {
                 segments = Array(segments[..<i]) + fresh + Array(segments[(i + 1)...])
+                if selectedSegmentID == id { selectedSegmentID = fresh.first?.id }
+                if expandedSegmentID == id { expandedSegmentID = fresh.first?.id }
+                if fresh.count > 1 { await reloadLoadedSegments() }
             }
             failureReasons[id] = nil
             editingSegmentID = nil

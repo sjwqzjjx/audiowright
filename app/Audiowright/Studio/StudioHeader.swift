@@ -9,6 +9,7 @@ struct StudioHeader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let store: ProjectStore
+    @State private var refining = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -18,6 +19,12 @@ struct StudioHeader: View {
             Text(crumb).font(.system(size: 15, weight: .bold)).lineLimit(1)
             Text(countLabel).font(.system(size: 12)).foregroundStyle(p.text3).padding(.leading, 4).padding(.top, 2)
             Spacer(minLength: 12)
+            Button { refining = true } label: {
+                Label("精修", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(QuietButtonStyle()).keyboardShortcut("e", modifiers: [.command, .option])
+            .help("编辑历史、场景、词典和表演（⌥⌘E）")
+            .sheet(isPresented: $refining) { EditingWorkspace(store: store).environment(model) }
             Button { model.beginImport() } label: {
                 HStack(spacing: 5) { AWIcon("import-book", size: 14); Text("导入") }
             }

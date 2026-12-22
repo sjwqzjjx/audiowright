@@ -100,10 +100,17 @@ struct WorkerLoopTests {
     @Test func cancellationWaitsForUncooperativeSynthesizer() async throws {
         struct SlowExit: SpeechSynthesizer {
             let sampleRate = 24000
+            let active = Observed(0)
+            let peak = Observed(0)
             let started = Observed(false)
             let release = Observed(false)
 
-            func synthesize(_ job: WorkerJob) async throws -> [Float] {
+            func synthesize(_ job: WorkerJob, firstAudio: @escaping FirstAudio) async throws -> [Float] {
+                active.update { $0 += 1 }
+                defer { active.update { $0 -= 1 } }
+                peak.update { $0 = max($0, active.current) }
+                await firstAudio()
+                await firstAudio()
                 if job.id == "a" {
                     started.update { $0 = true }
                     // 即使收到取消，仍要等测试允许退出才返回成功。
@@ -133,6 +140,8 @@ struct WorkerLoopTests {
         _ = try #require(await h.out.wait { if case .result("c", _) = $0 { true } else { false } })
         h.pipe.finish()
         #expect(await h.task.value == 0)
+        #expect(synth.peak.current == 1)
+        #expect(h.out.messages.filter { $0 == .firstAudio(id: "a") }.count == 1)
         #expect(h.out.messages.filter { if case .failed("a", _) = $0 { true } else { false } }.count == 1)
         #expect(!h.out.messages.contains { if case .result("a", _) = $0 { true } else { false } })
     }
@@ -165,7 +174,7 @@ struct WorkerLoopTests {
     @Test func unencodableResultBecomesFailure() async throws {
         struct NaNSynth: SpeechSynthesizer {
             var sampleRate: Int { 0 }  // audioSeconds = inf/NaN，JSON 编码会失败
-            func synthesize(_ job: WorkerJob) async throws -> [Float] { [] }
+            func synthesize(_ job: WorkerJob, firstAudio: @escaping FirstAudio) async throws -> [Float] { [] }
         }
         let h = try Harness(loader: { _, _ in NaNSynth() }); defer { h.cleanup() }
         try h.load()

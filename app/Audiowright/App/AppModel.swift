@@ -91,6 +91,8 @@ final class AppModel {
         self.client = client
         self.makeEngine = makeEngine
         voicePreview = VoicePreview(makeEngine: makeEngine)
+        // 判断选角接口是否在本机要用本机名；完整名单会查 DNS，放到后台先取好
+        LocalMachineNames.prefetch()
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
         nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
         voicePreview.blockedReason = { [weak self] in

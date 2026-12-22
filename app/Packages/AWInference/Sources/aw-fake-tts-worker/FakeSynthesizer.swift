@@ -17,13 +17,14 @@ struct FakeSynthesizer: SpeechSynthesizer {
     var perCharDelay: Duration = .milliseconds(1)
     var crashOn: String?
 
-    func synthesize(_ job: WorkerJob) async throws -> [Float] {
+    func synthesize(_ job: WorkerJob, firstAudio: @escaping FirstAudio) async throws -> [Float] {
         if let crashOn, !crashOn.isEmpty, job.text.contains(crashOn) { abort() }
         if job.text.contains("FAIL") { throw Failure() }
         for _ in job.text {
             try Task.checkCancellation()
             try await Task.sleep(for: perCharDelay)
         }
+        await firstAudio()
         return [Float](repeating: 0.25, count: job.text.count * samplesPerChar)
     }
 }

@@ -74,6 +74,7 @@ private actor WorkerCore {
         let job: WorkerJob
         let token: UUID
         let task: Task<Void, Never>
+        var reportedFirstAudio = false
     }
 
     private let output: @Sendable (Data) -> Void
@@ -121,6 +122,8 @@ private actor WorkerCore {
             // 取消是协作式的，合成器真正返回前仍占着模型，不能提前确认或接收下一句。
             if running?.job.id == id { running?.task.cancel() }
             return nil
+        case .transcribe:
+            return ExitCode.protocolError
         case .shutdown:
             return ExitCode.ok
         }
@@ -153,13 +156,26 @@ private actor WorkerCore {
         let start = clock.now
         let task = Task { [clock] in
             let outcome: Result<[Float], Error>
-            do { outcome = .success(try await synthesizer.synthesize(job)) } catch { outcome = .failure(error) }
+            do {
+                outcome = .success(try await synthesizer.synthesize(job) {
+                    await self.reportFirstAudio(token: token)
+                })
+            } catch {
+                outcome = .failure(error)
+            }
             let elapsed = clock.now - start
             self.finish(job: job, token: token, sampleRate: synthesizer.sampleRate,
                               outcome: outcome, elapsed: elapsed)
         }
         running = Running(job: job, token: token, task: task)
         return nil
+    }
+
+    private func reportFirstAudio(token: UUID) {
+        guard !closed, let current = running, current.token == token,
+              !current.task.isCancelled, !current.reportedFirstAudio else { return }
+        running?.reportedFirstAudio = true
+        _ = send(.firstAudio(id: current.job.id))
     }
 
     private func finish(job: WorkerJob, token: UUID, sampleRate: Int,

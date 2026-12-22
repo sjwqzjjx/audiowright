@@ -3,17 +3,20 @@
 
 //! 章计划：逐句读一次，定下裁剪范围、句增益、停顿和时间线。之后的两遍都照着计划走。
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::DspError;
 use crate::loudness::{MIN_MEASURE_MS, measure_lufs, median_gain_db, segment_gain_db};
 use crate::pause::{PauseRules, SegmentKind};
-use crate::resample::resample_linear;
+use crate::sinc_resample::{SincResampler, resampled_len};
 use crate::source::{SegmentAudio, SegmentSource, read_all};
 use crate::trim::{ms_to_samples, trim_range};
 
 /// 全是停顿、没有任何有声句时用的采样率（Qwen3-TTS 的输出采样率）。
 pub const DEFAULT_SAMPLE_RATE: u32 = 24_000;
+/// 工程帧时钟。全章都是 24 kHz 人声时，处理一帧恰好对应两帧工程时间。
+pub const PROJECT_RATE: u32 = 48_000;
 /// 空句（整句低于静音阈值）用这么长的静音代替。
 pub const EMPTY_SEGMENT_MS: u32 = 200;
 /// 未就绪报错时最多列出多少句。
@@ -29,10 +32,12 @@ pub struct Segment<S> {
     pub source: Option<S>,
 }
 
-/// 一句在章内的起止（毫秒，向下取整）。
+/// 章内工程帧区间，左闭右开。毫秒仅供显示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimelineEntry {
     pub segment_id: i64,
+    pub start_frame: u64,
+    pub end_frame: u64,
     pub start_ms: u64,
     pub end_ms: u64,
 }
@@ -51,9 +56,28 @@ pub struct AudioPlan {
     pub source_fingerprint: u64,
 }
 
-/// 计划里的一个有声句：先插 `lead_silence` 个样本的停顿，再放 `audio_len` 个样本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelLayout {
+    Mono,
+    Stereo,
+}
+
+/// 一条人声素材的项目引用。缓存键与实际读取路径分离，导出时路径可以指向快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackRef {
+    pub character_id: Option<i64>,
+    pub text_uid: String,
+    pub para_uid: String,
+    pub text_version: i64,
+    pub rev: i64,
+    pub cache_key: String,
+    pub layout: ChannelLayout,
+}
+
+/// 先插入前导停顿，再按 audio 的裁剪范围和增益播放素材。长度以处理采样率计。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanItem {
+    pub track: Option<TrackRef>,
     pub segment_index: usize,
     pub lead_silence: u64,
     pub audio_len: u64,
@@ -62,7 +86,9 @@ pub struct PlanItem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChapterPlan {
+    /// 实际处理采样率，工程时间线始终使用 PROJECT_RATE。
     pub sample_rate: u32,
+    pub total_frames: u64,
     pub items: Vec<PlanItem>,
     pub tail_silence: u64,
     pub total_samples: u64,
@@ -78,7 +104,16 @@ pub(crate) fn load_segment<S: SegmentSource>(
 ) -> Result<(SegmentAudio, usize), DspError> {
     let audio = read_all(src)?;
     let source_len = audio.samples.len();
-    let samples = resample_linear(&audio.samples, audio.sample_rate, chapter_rate);
+    if audio.sample_rate == chapter_rate || source_len == 0 {
+        return Ok((audio, source_len));
+    }
+    let target = resampled_len(source_len as u64, audio.sample_rate, chapter_rate) as usize;
+    let mut converter = SincResampler::new(audio.sample_rate, chapter_rate)?;
+    let mut samples = converter.process(&audio.samples)?;
+    while samples.len() < target {
+        samples.extend(converter.flush()?);
+    }
+    samples.truncate(target);
     Ok((SegmentAudio { samples, ..audio }, source_len))
 }
 
@@ -164,19 +199,21 @@ pub fn analyze_segment<S: SegmentSource>(
     })
 }
 
-/// 章采样率：第一句有声句的采样率（只读文件头）；没有有声句时用 [`DEFAULT_SAMPLE_RATE`]。
+/// 全章均为原生 24 kHz 人声时保留轻量路径，其他来源和混合素材使用工程时钟。
 pub fn chapter_rate<S: SegmentSource>(segments: &[Segment<S>]) -> Result<u32, DspError> {
-    let rate = match audible(segments).next() {
-        Some((i, src)) => src
+    for (i, src) in audible(segments) {
+        let rate = src
             .open()
             .map_err(|e| e.in_segment(segments[i].id))?
-            .sample_rate(),
-        None => DEFAULT_SAMPLE_RATE,
-    };
-    if rate == 0 {
-        return Err(DspError::InvalidSampleRate(rate));
+            .sample_rate();
+        if rate == 0 {
+            return Err(DspError::InvalidSampleRate(rate).in_segment(segments[i].id));
+        }
+        if rate != DEFAULT_SAMPLE_RATE {
+            return Ok(PROJECT_RATE);
+        }
     }
-    Ok(rate)
+    Ok(DEFAULT_SAMPLE_RATE)
 }
 
 /// 逐句分析（用调用方给的分析函数，可以带缓存），并生成警告。
@@ -217,11 +254,14 @@ impl Layout {
     }
 
     fn place(&mut self, id: i64, len: u64) {
+        let start_frame = resampled_len(self.cursor, self.rate, PROJECT_RATE);
         let start_ms = self.ms(self.cursor);
         self.cursor += len;
         let end_ms = self.ms(self.cursor);
         self.timeline.push(TimelineEntry {
             segment_id: id,
+            start_frame,
+            end_frame: resampled_len(self.cursor, self.rate, PROJECT_RATE),
             start_ms,
             end_ms,
         });
@@ -250,15 +290,36 @@ pub fn plan_chapter<S: SegmentSource>(
     })
 }
 
-/// 同 [`plan_chapter`]，但每句的分析交给 `analyzer`（调用方可以按缓存文件缓存
-/// [`SegmentAnalysis`]，这样重做计划时只读新的句子，其余是 O(句数) 的内存运算）。
+/// 同 [`plan_chapter`]，每句的分析交给 `analyzer`，调用方可按素材和处理采样率缓存。
 pub fn plan_chapter_with<S: SegmentSource>(
     segments: &[Segment<S>],
     rules: &PauseRules,
     analyzer: &mut Analyzer<'_, S>,
 ) -> Result<ChapterPlan, DspError> {
     check_ready(segments)?;
-    let rate = chapter_rate(segments)?;
+    build_plan(segments, rules, chapter_rate(segments)?, analyzer)
+}
+
+/// 增量拼接可以从已有分析中确定处理采样率，避免每次追加都重新打开整个前缀。
+pub fn plan_chapter_at_rate_with<S: SegmentSource>(
+    segments: &[Segment<S>],
+    rules: &PauseRules,
+    rate: u32,
+    analyzer: &mut Analyzer<'_, S>,
+) -> Result<ChapterPlan, DspError> {
+    if !matches!(rate, DEFAULT_SAMPLE_RATE | PROJECT_RATE) {
+        return Err(DspError::InvalidSampleRate(rate));
+    }
+    check_ready(segments)?;
+    build_plan(segments, rules, rate, analyzer)
+}
+
+fn build_plan<S>(
+    segments: &[Segment<S>],
+    rules: &PauseRules,
+    rate: u32,
+    analyzer: &mut Analyzer<'_, S>,
+) -> Result<ChapterPlan, DspError> {
     let mut warnings = Vec::new();
     let mut analyzed = analyze(segments, rate, analyzer, &mut warnings)?;
     let measured: Vec<f64> = analyzed
@@ -280,6 +341,7 @@ pub fn plan_chapter_with<S: SegmentSource>(
         timeline: Vec::new(),
     };
     let mut items = Vec::new();
+    let mut source_totals = HashMap::<u32, u64>::new();
     let mut pauses: Vec<(i64, u32)> = Vec::new();
     let mut prev: Option<(SegmentKind, u32)> = None;
     for (i, seg) in segments.iter().enumerate() {
@@ -294,10 +356,23 @@ pub fn plan_chapter_with<S: SegmentSource>(
         let audio_len = if audio.empty {
             ms_to_samples(EMPTY_SEGMENT_MS, rate) as u64
         } else {
-            audio.trim.len() as u64
+            // 44.1 kHz 等非整倍数素材，保留到文件末尾时按累计源帧取整。
+            // 若尾部已裁掉，裁剪点本身就在处理帧网格上，不再补偿。
+            let from = audio.source_rate;
+            let n = audio.source_len as u64;
+            let mut len = audio.trim.len() as u64;
+            if !rate.is_multiple_of(from) && audio.trim.end as u64 == resampled_len(n, from, rate) {
+                let prior = source_totals.entry(from).or_default();
+                let frames =
+                    resampled_len(*prior + n, from, rate) - resampled_len(*prior, from, rate);
+                *prior += n;
+                len = frames.saturating_sub(audio.trim.start as u64);
+            }
+            len
         };
         layout.place(seg.id, audio_len);
         items.push(PlanItem {
+            track: None,
             segment_index: i,
             lead_silence,
             audio_len,
@@ -313,6 +388,7 @@ pub fn plan_chapter_with<S: SegmentSource>(
     let tail_silence = layout.gap(&mut pauses, end_ms);
     Ok(ChapterPlan {
         sample_rate: rate,
+        total_frames: resampled_len(layout.cursor, rate, PROJECT_RATE),
         items,
         tail_silence,
         total_samples: layout.cursor,

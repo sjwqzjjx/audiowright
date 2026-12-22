@@ -5,15 +5,14 @@
 //! Apple 的播放器读后者，很多第三方播放器读前者，所以两种都写。
 
 use crate::mp4::{
-    MOVIE_TIMESCALE, atom, container, dinf, full_atom, hdlr, mdhd, single_chunk_tables, stts, tkhd,
-    u32_len,
+    atom, container, dinf, full_atom, hdlr, mdhd, single_chunk_tables, stts, tkhd, u32_len,
 };
 
 /// chpl 里章节数和标题长度都只占 1 个字节。
 pub(crate) const MAX_CHAPTERS: usize = 255;
 const MAX_TITLE_BYTES: usize = 255;
 /// chpl 的时间单位是 100 纳秒。
-const CHPL_UNITS_PER_MS: u64 = 10_000;
+const CHPL_UNITS_PER_SECOND: u128 = 10_000_000;
 
 /// 截断到不超过 255 字节，并且不切断 UTF-8 字符。
 pub(crate) fn truncate_title(title: &str) -> &str {
@@ -27,18 +26,21 @@ pub(crate) fn truncate_title(title: &str) -> &str {
     &title[..end]
 }
 
-/// 已校验过的章节：标题已截断，`duration_ms` 已算好。
+/// 章节文本轨使用 PCM 帧时钟。旧毫秒接口仍用 1000 Hz。
 pub(crate) struct ChapterSpan<'a> {
     pub title: &'a str,
-    pub start_ms: u64,
-    pub duration_ms: u32,
+    pub timescale: u32,
+    pub start: u64,
+    pub duration: u32,
 }
 
 pub(crate) fn chpl(spans: &[ChapterSpan]) -> Vec<u8> {
     let mut b = vec![0; 4]; // 保留
     b.push(u8::try_from(spans.len()).expect("章节数已校验 <= 255"));
     for s in spans {
-        b.extend_from_slice(&(s.start_ms * CHPL_UNITS_PER_MS).to_be_bytes());
+        let scale = u128::from(s.timescale);
+        let ticks = (u128::from(s.start) * CHPL_UNITS_PER_SECOND + scale / 2) / scale;
+        b.extend_from_slice(&(ticks as u64).to_be_bytes());
         b.push(u8::try_from(s.title.len()).expect("标题已截断到 255 字节"));
         b.extend_from_slice(s.title.as_bytes());
     }
@@ -68,14 +70,15 @@ pub(crate) fn text_trak(
     data_offset: u32,
     duration_ms: u32,
 ) -> Vec<u8> {
-    let durations: Vec<u32> = spans.iter().map(|s| s.duration_ms).collect();
+    let durations: Vec<u32> = spans.iter().map(|s| s.duration).collect();
+    let duration = durations.iter().copied().map(u64::from).sum();
     let mut stbl = vec![text_stsd(), stts(&durations)];
     stbl.extend(single_chunk_tables(sample_sizes, data_offset));
     let minf = container(b"minf", &[gmhd(), dinf(), container(b"stbl", &stbl)]);
     let mdia = container(
         b"mdia",
         &[
-            mdhd(MOVIE_TIMESCALE, u64::from(duration_ms)),
+            mdhd(spans[0].timescale, duration),
             hdlr(b"text", "SubtitleHandler"),
             minf,
         ],

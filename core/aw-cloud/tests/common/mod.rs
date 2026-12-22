@@ -18,6 +18,7 @@ pub struct Reply {
     pub body: String,
     pub headers: Vec<(String, String)>,
     pub delay: Duration,
+    disconnect: bool,
 }
 
 impl Reply {
@@ -27,6 +28,7 @@ impl Reply {
             body: body.to_string(),
             headers: Vec::new(),
             delay: Duration::ZERO,
+            disconnect: false,
         }
     }
 
@@ -45,6 +47,14 @@ impl Reply {
         self
     }
 
+    /// 已读完整请求，未发送响应即断开。
+    pub fn disconnect() -> Self {
+        Self {
+            disconnect: true,
+            ..Self::json(200, "")
+        }
+    }
+
     pub fn delayed(mut self, d: Duration) -> Self {
         self.delay = d;
         self
@@ -58,6 +68,7 @@ pub struct FakeServer {
 
 #[derive(Debug, Clone)]
 pub struct Recorded {
+    pub received: std::time::Instant,
     pub head: String,
     pub body: String,
 }
@@ -88,6 +99,9 @@ impl FakeServer {
                         .next()
                         .unwrap_or_else(|| Reply::json(500, "{\"error\":\"脚本用完了\"}"));
                     tokio::time::sleep(reply.delay).await;
+                    if reply.disconnect {
+                        return;
+                    }
                     let mut out = format!(
                         "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
                         reply.status,
@@ -152,5 +166,9 @@ async fn read_request(sock: &mut tokio::net::TcpStream) -> Option<Recorded> {
         buf.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
-    Some(Recorded { head, body })
+    Some(Recorded {
+        received: std::time::Instant::now(),
+        head,
+        body,
+    })
 }

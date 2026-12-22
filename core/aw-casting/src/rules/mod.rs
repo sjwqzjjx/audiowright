@@ -50,78 +50,187 @@ pub(crate) enum Tag {
 
 /// 与 `lines` 等长；旁白为 None，台词总有一个 RuleHint（可能没有候选）。
 pub fn rule_hints(lines: &[Line], lang: Lang) -> Vec<Option<RuleHint>> {
-    let mut hints: Vec<Option<RuleHint>> = lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (l.kind == LineKind::Dialogue).then(|| tag_hint(lines, i, lang)))
-        .collect();
-    inherit_in_paragraph(lines, &mut hints);
-    hints
+    rule_hints_with_boundaries(lines, lang, &[])
 }
 
-fn tag_hint(lines: &[Line], i: usize, lang: Lang) -> RuleHint {
-    let para = lines[i].para;
-    let neighbor = |j: Option<usize>| {
-        j.and_then(|j| lines.get(j))
-            .filter(|l| l.kind == LineKind::Narration && l.para == para)
-    };
-    let (before, after) = match lang {
-        Lang::En => (
-            neighbor(i.checked_sub(1)).map_or(Tag::None, |l| en::tag_before(&l.text)),
-            neighbor(Some(i + 1)).map_or(Tag::None, |l| en::tag_after(&l.text)),
-        ),
-        _ => (
-            neighbor(i.checked_sub(1)).map_or(Tag::None, |l| zh::tag_before(&l.text)),
-            neighbor(Some(i + 1)).map_or(Tag::None, |l| zh::tag_after(&l.text)),
-        ),
-    };
-    let mut hint = RuleHint {
-        candidate: None,
-        source: None,
-        pronoun: None,
-        strength: 0.0,
-    };
-    for (tag, source) in [
-        (after, HintSource::TagAfter),
-        (before, HintSource::TagBefore),
-    ] {
-        match tag {
-            Tag::Name(n) if hint.candidate.is_none() => {
-                hint.candidate = Some(n);
-                hint.source = Some(source);
-                hint.strength = TAG_STRENGTH;
-            }
-            Tag::Pronoun(g) if hint.pronoun.is_none() => hint.pronoun = Some(g),
-            _ => {}
+pub(crate) fn rule_hints_with_boundaries(
+    lines: &[Line],
+    lang: Lang,
+    boundaries: &[i64],
+) -> Vec<Option<RuleHint>> {
+    let mut out = Vec::with_capacity(lines.len());
+    for scene in crate::batch::scene_ranges(lines, boundaries) {
+        let part = &lines[scene];
+        let mut start = 0;
+        while start < part.len() {
+            let end = (start + 1..part.len())
+                .find(|&i| part[i].para != part[start].para)
+                .unwrap_or(part.len());
+            paragraph(&part[start..end], lang, &mut out);
+            start = end;
         }
     }
-    hint
+    out
 }
 
-/// 同段只有一个明确候选时，段内其余没有候选的台词继承它。
-fn inherit_in_paragraph(lines: &[Line], hints: &mut [Option<RuleHint>]) {
-    let mut start = 0;
-    while start < lines.len() {
-        let para = lines[start].para;
-        let end = (start..lines.len())
-            .find(|&j| lines[j].para != para)
-            .unwrap_or(lines.len());
-        let mut names: Vec<&str> = hints[start..end]
-            .iter()
-            .flatten()
-            .filter_map(|h| h.candidate.as_deref())
-            .collect();
-        names.dedup();
-        if let [only] = names.as_slice() {
-            let only = only.to_string();
-            for h in hints[start..end].iter_mut().flatten() {
-                if h.candidate.is_none() {
-                    h.candidate = Some(only.clone());
-                    h.source = Some(HintSource::ParagraphInherit);
-                    h.strength = INHERIT_STRENGTH;
+pub(crate) fn addresses(text: &str, name: &str) -> bool {
+    let bare = text
+        .trim_start()
+        .trim_start_matches(['“', '「', '『', '‘', '"', '\''])
+        .trim();
+    let first = bare
+        .split([',', '，', '!', '！', '?', '？', '。', '”', '」', '"'])
+        .next()
+        .unwrap_or("");
+    let first = first.trim().strip_prefix("My dear ").unwrap_or(first);
+    !first.is_empty() && crate::normalize_name(first) == crate::normalize_name(name)
+}
+
+pub(crate) fn cast_change(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "走进",
+        "走進",
+        "走来",
+        "走來",
+        "推门",
+        "推門",
+        "插話",
+        "闯入",
+        "闖入",
+        "突然",
+        "陌生",
+        "插话",
+        "进来",
+        "進來",
+        "挤了",
+        "有人",
+        "离开",
+        "離開",
+        "退下",
+        "走出",
+        "走了出去",
+        "出场",
+        "離場",
+        "只剩",
+        "打断",
+        "打斷",
+        "传来",
+        "傳來",
+        "entered",
+        "stranger",
+        "arrived",
+        "interrupted",
+        "came in",
+        "cut in",
+        "went out",
+        "walked out",
+        "left the",
+        "departed",
+        "exited",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+}
+
+pub(crate) fn pick(text: &str, lang: Lang, after: bool) -> Tag {
+    let zh = || {
+        if after {
+            zh::tag_after(text)
+        } else {
+            zh::tag_before(text)
+        }
+    };
+    let en = || {
+        if after {
+            en::tag_after(text)
+        } else {
+            en::tag_before(text)
+        }
+    };
+    match lang {
+        Lang::En => match en() {
+            Tag::None => zh(),
+            t => t,
+        },
+        _ => match zh() {
+            Tag::None => en(),
+            t => t,
+        },
+    }
+}
+
+fn paragraph(lines: &[Line], lang: Lang, out: &mut Vec<Option<RuleHint>>) {
+    let offset = out.len();
+    let mut block = false;
+    for (i, line) in lines.iter().enumerate() {
+        if line.kind == LineKind::Narration {
+            block |=
+                cast_change(&line.text) || (i > 0 && line.text.trim_end().ends_with(['：', ':']));
+            out.push(None);
+            continue;
+        }
+        let mut hint = RuleHint {
+            candidate: None,
+            source: None,
+            pronoun: None,
+            strength: 0.0,
+        };
+        let after = lines
+            .get(i + 1)
+            .filter(|l| l.kind == LineKind::Narration)
+            .filter(|l| !l.text.trim_end().ends_with(['：', ':']));
+        let before = i
+            .checked_sub(1)
+            .and_then(|j| lines.get(j))
+            .filter(|l| l.kind == LineKind::Narration);
+        for (neighbor, source) in [
+            (after, HintSource::TagAfter),
+            (before, HintSource::TagBefore),
+        ] {
+            let Some(n) = neighbor else { continue };
+            match pick(&n.text, lang, source == HintSource::TagAfter) {
+                Tag::Name(name)
+                    if !addresses(&line.text, &name) && !crate::roster::is_contextual(&name) =>
+                {
+                    hint.candidate = Some(name);
+                    hint.source = Some(source);
+                    hint.strength = TAG_STRENGTH;
+                    break;
                 }
+                Tag::Pronoun(g) => {
+                    hint.pronoun = Some(g);
+                    block = true;
+                    break;
+                }
+                Tag::Name(_) | Tag::Described => {
+                    block = true;
+                    break;
+                }
+                Tag::None => {}
             }
         }
-        start = end;
+        out.push(Some(hint));
+    }
+    if block {
+        return;
+    }
+    let hints = &mut out[offset..];
+    let mut names = hints.iter().flatten().filter_map(|h| h.candidate.as_ref());
+    let Some(name) = names.next().cloned() else {
+        return;
+    };
+    if names.any(|other| *other != name) {
+        return;
+    }
+    for (line, hint) in lines.iter().zip(hints) {
+        if let Some(h) = hint
+            && h.candidate.is_none()
+            && !addresses(&line.text, &name)
+        {
+            h.candidate = Some(name.clone());
+            h.source = Some(HintSource::ParagraphInherit);
+            h.strength = INHERIT_STRENGTH;
+        }
     }
 }

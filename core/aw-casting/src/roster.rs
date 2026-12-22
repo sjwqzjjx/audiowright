@@ -6,6 +6,9 @@
 
 use aw_project::{AgeGroup, Gender};
 
+mod identity;
+pub use identity::IdentityEvidence;
+
 /// 一个角色。`existing_id` 是项目里已有角色的 id（新发现的为空）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterEntry {
@@ -42,6 +45,13 @@ pub fn normalize_name(s: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct Roster {
     entries: Vec<RosterEntry>,
+    evidence: Vec<IdentityEvidence>,
+    /// 章 → 该章证据在 `evidence` 里的下标（按加入顺序），避免每批扫描全书证据。
+    evidence_by_chapter: std::collections::HashMap<i64, Vec<usize>>,
+    pub(crate) last_review: Option<(i64, u32, usize)>,
+    /// 上次复核因临时故障（超时、限流、断线、服务不可用、取消）没有结果：同一批重跑时还能再自动复核一次。
+    pub(crate) review_transient: bool,
+    pub(crate) review_records: Vec<crate::scene::LocalReview>,
     /// 按句子 ID 保存前一批有依据的判断。续跑没有前文时回到完整两步。
     pub(crate) previous: Vec<(i64, String)>,
     /// LLM 给出的互为别名（from, into）。
@@ -100,15 +110,45 @@ impl Roster {
 
     fn merge_one(&mut self, mut f: RosterEntry) {
         // 亲属称呼和职务随场景改变，不能作为跨场自动合并的证据。
-        f.aliases.retain(|a| !is_contextual(a));
+        let recall = crate::scene::recall_key(&f.name);
+        f.aliases
+            .retain(|a| !is_contextual(a) && crate::scene::recall_key(a) != recall);
         let keys: Vec<String> = f.keys().collect();
         let fname = normalize_name(&f.name);
+        // 局部称呼指向已有本名时仅保留人工合并建议，不把称呼写进任一身份。
+        if is_contextual(&f.name) {
+            for e in &self.entries {
+                if keys.iter().skip(1).any(|k| *k == normalize_name(&e.name)) {
+                    let pair = (f.name.clone(), e.name.clone());
+                    if !self.mutual.contains(&pair) {
+                        self.mutual.push(pair);
+                    }
+                }
+            }
+            f.aliases.clear();
+        }
         let hits: Vec<usize> = (0..self.entries.len())
             .filter(|&i| {
                 let e = &self.entries[i];
-                e.keys().any(|k| k == fname) || keys.contains(&normalize_name(&e.name))
+                if let (Some(a), Some(b)) = (e.existing_id, f.existing_id) {
+                    return a == b;
+                }
+                let ename = normalize_name(&e.name);
+                ename == fname
+                    || (!is_contextual(&f.name)
+                        && !is_contextual(&e.name)
+                        && (e.keys().any(|k| k == fname) || keys.contains(&ename)))
             })
             .collect();
+        // 两个永久身份共享同名，文本名称不足以选定其中一个。
+        if hits
+            .iter()
+            .filter(|&&i| normalize_name(&self.entries[i].name) == fname)
+            .count()
+            > 1
+        {
+            return;
+        }
         if hits.len() > 1
             && !hits
                 .iter()
@@ -175,8 +215,9 @@ impl Roster {
         if k.is_empty() {
             return None;
         }
-        if let Some(e) = self.entries.iter().find(|e| normalize_name(&e.name) == k) {
-            return Some(e);
+        let mut exact = self.entries.iter().filter(|e| normalize_name(&e.name) == k);
+        if let Some(e) = exact.next() {
+            return exact.next().is_none().then_some(e);
         }
         // 别名只在唯一对应一个角色时才算
         let mut hits = self.entries.iter().filter(|e| e.keys().any(|x| x == k));
@@ -197,7 +238,12 @@ impl Roster {
         for a in &self.entries {
             for b in &self.entries {
                 let (ka, kb) = (normalize_name(&a.name), normalize_name(&b.name));
-                if ka != kb && ka.chars().count() >= 2 && kb.contains(&ka) {
+                if ka != kb
+                    && ka.chars().count() >= 2
+                    && kb.contains(&ka)
+                    && !is_contextual(&a.name)
+                    && !is_contextual(&b.name)
+                {
                     let pair = (a.name.clone(), b.name.clone());
                     if !out.contains(&pair) {
                         out.push(pair);
@@ -209,9 +255,38 @@ impl Roster {
     }
 }
 
+/// 局部称谓的内部区分键带“〔章-批〕”后缀；界面和工程里只显示称谓本身。
+pub fn display_name(key: &str) -> &str {
+    key.split_once('〔')
+        .filter(|(name, rest)| rest.ends_with('〕') && is_contextual(name))
+        .map_or(key, |(name, _)| name)
+}
+
 pub(crate) fn is_contextual(s: &str) -> bool {
+    let key = normalize_name(s);
+    let label = key.split_once("〔").map_or(key.as_str(), |(name, _)| name);
+    let stem = label.trim_end_matches(|c: char| {
+        c.is_ascii_digit() || "#一二三四五六七八九十甲乙丙丁".contains(c)
+    });
+    if [
+        "匿名",
+        "无名",
+        "無名",
+        "陌生人",
+        "匿名者",
+        "说话人",
+        "說話人",
+        "speaker",
+        "anonymous",
+        "stranger",
+        "unnamed",
+    ]
+    .contains(&stem)
+    {
+        return true;
+    }
     matches!(
-        normalize_name(s).as_str(),
+        label,
         "他" | "她"
             | "我"
             | "你"
@@ -251,5 +326,28 @@ pub(crate) fn is_contextual(s: &str) -> bool {
             | "sister"
             | "brother"
             | "sir"
+            | "师傅"
+            | "師傅"
+            | "父王"
+            | "师兄"
+            | "師兄"
+            | "师弟"
+            | "師弟"
+            | "师姐"
+            | "師姐"
+            | "掌柜"
+            | "掌櫃"
+            | "爸"
+            | "妈"
+            | "媽"
+            | "妈妈"
+            | "媽媽"
+            | "爸爸"
+            | "husband"
+            | "wife"
+            | "mywife"
+            | "myhusband"
+            | "theking"
+            | "master"
     )
 }

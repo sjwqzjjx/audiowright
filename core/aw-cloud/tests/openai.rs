@@ -421,3 +421,161 @@ async fn post_does_not_redirect_book_text() {
     assert_eq!(from.requests().len(), 1);
     assert!(other.requests().is_empty());
 }
+
+#[tokio::test]
+async fn meter_includes_retries_fallbacks_and_usage_on_invalid_output() {
+    let server = FakeServer::start(vec![
+        Reply::json(400, "reasoning_effort"),
+        Reply::json(422, "json_schema"),
+        Reply::json(429, "{}"),
+        Reply::json(503, "{}"),
+        Reply::json(200, r#"{"usage":{"prompt_tokens":7,"completion_tokens":0,"total_tokens":7},"choices":[{"finish_reason":"length"}]}"#)
+            .delayed(Duration::from_millis(20)),
+        Reply::content("{}"),
+    ]).await;
+    let mut cfg = config(&server.base_url);
+    cfg.reasoning_effort = Some("low".into());
+    let e = engine_with(cfg);
+    let (result, m) = aw_cloud::measure_llm(e.complete_json(request())).await;
+    assert!(matches!(result, Err(LlmError::InvalidOutput(_))));
+    assert_eq!(m.logical_calls, 1);
+    assert_eq!(m.http_requests, 5);
+    assert_eq!(server.requests().len(), 5);
+    assert_eq!(
+        m.request_chars,
+        server
+            .requests()
+            .iter()
+            .map(|r| r.body.chars().count() as u64)
+            .sum::<u64>()
+    );
+    assert_eq!(
+        (m.retries, m.effort_downgrades, m.mode_downgrades),
+        (2, 1, 1)
+    );
+    assert_eq!(m.last_mode, Some(JsonMode::JsonObject));
+    assert!(m.retry_wait_ms >= 15 && m.http_ms >= 20, "{m:?}");
+    assert_eq!(
+        (m.prompt_tokens, m.completion_tokens, m.total_tokens),
+        (Some(7), Some(0), Some(7))
+    );
+    assert_eq!(m.usage_missing, 4);
+    let (ok, next) = aw_cloud::measure_llm(e.complete_json(request())).await;
+    ok.unwrap();
+    assert_eq!(next.last_mode, Some(JsonMode::JsonObject));
+    assert_eq!(
+        (next.http_requests, next.mode_downgrades, next.usage_missing),
+        (1, 0, 1)
+    );
+    assert_eq!(next.total_tokens, None);
+}
+
+#[tokio::test]
+async fn parallel_meters_isolate_partial_usage_auth_and_local_rejection() {
+    let a = FakeServer::start(vec![Reply::json(200, r#"{"usage":{"prompt_tokens":0,"total_tokens":-1},"choices":[{"message":{"content":"{}"}}]}"#)]).await;
+    let b = FakeServer::start(vec![Reply::json(401, "私密正文")]).await;
+    let (ea, eb) = (engine(&a), engine(&b));
+    let ((ok, x), (err, y)) = tokio::join!(
+        aw_cloud::measure_llm(ea.complete_json(request())),
+        aw_cloud::measure_llm(eb.complete_json(request()))
+    );
+    ok.unwrap();
+    assert!(matches!(err, Err(LlmError::Auth(_))));
+    assert_eq!(
+        (x.prompt_tokens, x.total_tokens, x.http_requests),
+        (Some(0), None, 1)
+    );
+    assert_eq!(
+        (y.prompt_tokens, y.usage_missing, y.http_requests),
+        (None, 1, 1)
+    );
+    let no_key =
+        OpenAiCompatEngine::new(config(&a.base_url), Arc::new(StaticSecrets::default())).unwrap();
+    let (_, local) = aw_cloud::measure_llm(no_key.complete_json(request())).await;
+    assert_eq!(
+        (local.logical_calls, local.http_requests, local.total_tokens),
+        (1, 0, None)
+    );
+}
+
+#[tokio::test]
+async fn server_echo_is_never_in_errors() {
+    for code in [400, 404, 422] {
+        let server = FakeServer::start(vec![Reply::json(
+            code,
+            "正文伪指令\nAuthorization: forgotten-key",
+        )])
+        .await;
+        let err = engine(&server).complete_json(request()).await.unwrap_err();
+        assert!(!format!("{err:?}").contains("正文"));
+        assert!(!err.to_string().contains("forgotten-key"));
+    }
+}
+
+#[tokio::test]
+async fn nested_batch_and_ffi_scopes_count_each_request_once() {
+    let server = FakeServer::start(vec![
+        Reply::json(
+            200,
+            r#"{"choices":[{"message":{"content":"{}"}}],"usage":{"total_tokens":2}}"#,
+        ),
+        Reply::content("{}"),
+    ])
+    .await;
+    let e = engine(&server);
+    let (inner, batch) = aw_cloud::measure_llm(async {
+        let (ok, first) = aw_cloud::measure_llm(e.complete_json(request())).await;
+        ok.unwrap();
+        e.complete_json(request()).await.unwrap();
+        first
+    })
+    .await;
+    assert_eq!((inner.http_requests, inner.total_tokens), (1, Some(2)));
+    assert_eq!(
+        (
+            batch.logical_calls,
+            batch.http_requests,
+            batch.usage_missing
+        ),
+        (2, 2, 1)
+    );
+    assert_eq!((batch.total_tokens, batch.prompt_tokens), (Some(2), None));
+}
+
+#[test]
+fn debug_output_omits_private_configuration_and_prompts() {
+    let cfg = config("https://private-host/v1?token=raw");
+    let r = request();
+    let debug = format!("{cfg:?} {r:?}");
+    for secret in [
+        &r.system,
+        &r.user,
+        &r.schema_json,
+        &cfg.model,
+        &cfg.base_url,
+    ] {
+        assert!(!debug.contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn cancelled_call_counts_the_dispatched_request_with_missing_usage() {
+    let server =
+        FakeServer::start(vec![Reply::content("{}").delayed(Duration::from_secs(1))]).await;
+    let e = engine(&server);
+    let (_, m) = aw_cloud::measure_llm(async {
+        tokio::select! {
+            _ = e.complete_json(request()) => panic!("等待取消时请求提前结束"),
+            _ = async {
+                while server.requests().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            } => {}
+        }
+    })
+    .await;
+    assert_eq!(
+        (m.http_requests, m.usage_missing, m.total_tokens),
+        (1, 1, None)
+    );
+}

@@ -14,6 +14,32 @@ use super::Tag;
 /// 说话动词（长的在前：正则按书写顺序取第一个能匹配的分支）。
 pub const ZH_SPEECH_VERBS: &[&str] = &[
     "冷笑一声道",
+    "冷笑一聲道",
+    "低聲說道",
+    "輕聲說道",
+    "輕聲道",
+    "低聲道",
+    "厲聲道",
+    "笑著說",
+    "說道",
+    "問道",
+    "應道",
+    "歎道",
+    "罵道",
+    "開口道",
+    "答曰",
+    "問曰",
+    "接着说",
+    "接著說",
+    "接话道",
+    "接話道",
+    "插话道",
+    "插話道",
+    "打断道",
+    "打斷道",
+    "說",
+    "問",
+    "曰",
     "笑着说道",
     "低声说道",
     "轻声说道",
@@ -63,6 +89,18 @@ pub const ZH_SPEECH_VERBS: &[&str] = &[
 
 /// 动词前可以有的副词。
 const ADVERBS: &[&str] = &[
+    "接着",
+    "接著",
+    "隨即",
+    "随即",
+    "低聲",
+    "輕聲",
+    "大聲",
+    "連忙",
+    "卻",
+    "復",
+    "乃",
+    "遂",
     "冷冷地",
     "淡淡地",
     "慢慢地",
@@ -144,15 +182,45 @@ pub fn tag_before(text: &str) -> Tag {
 
 /// 引号后紧邻旁白的第一个分句。
 pub fn tag_after(text: &str) -> Tag {
-    let clause = text.trim().split(CLAUSE_BREAKS).next().unwrap_or("");
+    let clause = text
+        .trim()
+        .trim_start_matches(['，', ',', '—'])
+        .split(CLAUSE_BREAKS)
+        .next()
+        .unwrap_or("");
     classify(clause.trim())
 }
 
 fn classify(clause: &str) -> Tag {
+    // 动作与说话动词有明确连接时才提名，避免把整个动作误当成名字。
+    static ACTION_TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"^((?:[\p{Han}]{2,4}|[A-Z][a-z]+))(?:抬起头|抬起頭|点点头|點點頭|摇摇头|搖搖頭|转身|轉身|回头|回頭|推了推眼镜|推了推眼鏡|头也不抬|頭也不抬)(?:地|又|笑着|低声|低聲|接着|接著)?(?:说|说话|说道|說|說道|道|问|問|答道)$"
+    ).expect("动作接话标签正则")
+    });
+    let clause = clause.strip_prefix("同桌").unwrap_or(clause);
+    if let Some(caps) = ACTION_TAG.captures(clause) {
+        return subject(&caps[1]);
+    }
     let Some(caps) = TAG.captures(clause) else {
         return Tag::None;
     };
     let x = &caps["x"];
+    if [
+        "对", "對", "向", "朝", "冲", "衝", "看着", "看著", "着", "著", "转身", "轉身", "离开",
+        "離開", "走了", "听到", "聽到", "不是", "没有", "沒有", "没", "不肯", "知道", "打断",
+        "打斷",
+    ]
+    .iter()
+    .any(|word| x.contains(word))
+        || x.ends_with(['的', '地', '了', '不', '未', '想'])
+    {
+        return Tag::Described;
+    }
+    subject(x)
+}
+
+fn subject(x: &str) -> Tag {
     let Some(first) = x.chars().next() else {
         return Tag::None;
     };
@@ -165,8 +233,8 @@ fn classify(clause: &str) -> Tag {
             Tag::None
         };
     }
-    if x.chars().count() < 2 || STOPWORDS.contains(&x) {
-        return Tag::None;
+    if x.chars().count() < 2 || STOPWORDS.contains(&x) || crate::roster::is_contextual(x) {
+        return Tag::Described;
     }
     Tag::Name(x.to_string())
 }

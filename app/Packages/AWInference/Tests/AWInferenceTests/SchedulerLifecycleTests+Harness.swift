@@ -62,13 +62,15 @@ extension SchedulerLifecycleTests {
     }
 
     func makeHarness(models: [ModelID], limitMB: Int, loadTimeout: Duration = .seconds(120),
-                     synthesisTimeout: Duration = .seconds(300)) async throws -> Harness {
+                     synthesisTimeout: Duration = .seconds(300), firstAudioTimeout: Duration = .seconds(60),
+                     pressureRecovery: Duration = .seconds(300)) async throws -> Harness {
         let root = try TestModels.makeRoot()
         for id in models { try TestModels.install(id, in: root) }
         let launcher = FakeLauncher()
         let clock = FakeClock()
         let scheduler = Scheduler(launcher: launcher, now: { clock.now },
-                                  loadTimeout: loadTimeout, synthesisTimeout: synthesisTimeout)
+                                  pressureRecovery: pressureRecovery, loadTimeout: loadTimeout,
+                                  synthesisTimeout: synthesisTimeout, firstAudioTimeout: firstAudioTimeout)
         let harness = Harness(scheduler: scheduler, launcher: launcher, clock: clock, recorder: OnceRecorder(), root: root)
         _ = await harness.configure(limitMB)
         return harness

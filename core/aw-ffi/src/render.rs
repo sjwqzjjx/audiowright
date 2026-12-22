@@ -25,7 +25,9 @@ impl From<EngineError> for RenderError {
         match e {
             EngineError::Cancelled => Self::Cancelled,
             EngineError::Unavailable { message } => Self::Unavailable { message },
-            EngineError::Failed { message } => Self::Failed { message },
+            EngineError::Failed { message } | EngineError::TimedOut { message } => {
+                Self::Failed { message }
+            }
         }
     }
 }

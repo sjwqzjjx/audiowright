@@ -7,9 +7,10 @@
 
 mod body;
 
+use crate::metrics::Meter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 
@@ -19,10 +20,8 @@ pub use body::{TRUNCATED_MESSAGE, extract_json};
 
 /// 服务端建议的等待时间最多认这么久。
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
-/// 错误信息里最多附这么多字的响应正文。
-const SNIPPET_CHARS: usize = 200;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct OpenAiConfig {
     /// 例如 `https://api.example.com/v1`（不含 `/chat/completions`）。
     pub base_url: String,
@@ -39,6 +38,12 @@ pub struct OpenAiConfig {
     pub reasoning_effort: Option<String>,
     /// 传 `chat_template_kwargs.enable_thinking = false`（Qwen 系列等）。不认这个参数的接口可能报错，默认关。
     pub disable_thinking: bool,
+}
+
+impl std::fmt::Debug for OpenAiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiConfig").finish_non_exhaustive()
+    }
 }
 
 impl OpenAiConfig {
@@ -96,7 +101,7 @@ struct Inner {
 /// 一次 HTTP 往返（含重试）的失败。
 enum SendError {
     /// 400 / 422 且正文明确说不认 response_format / json_schema：换下一档重发。
-    Unsupported(u16, String),
+    Unsupported(u16),
     UnsupportedEffort(u16),
     Llm(LlmError),
 }
@@ -115,9 +120,10 @@ impl OpenAiCompatEngine {
         let client = reqwest::Client::builder()
             // 307/308 会重发包含正文的 POST。地址变更必须由用户重新确认。
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(cfg.timeout)
             .build()
-            .map_err(|e| LlmError::Other(format!("网络客户端初始化失败：{e}")))?;
+            .map_err(|_| LlmError::Other("网络客户端初始化失败".into()))?;
         let url = format!("{base}/chat/completions");
         Ok(Self(Arc::new(Inner {
             cfg,
@@ -138,12 +144,14 @@ impl OpenAiCompatEngine {
 impl LlmEngine for OpenAiCompatEngine {
     async fn complete_json(&self, req: LlmJsonRequest) -> Result<String, LlmError> {
         let inner = Arc::clone(&self.0);
-        runtime::spawn(async move { inner.complete(req).await })?.await?
+        let meter = Meter::current();
+        meter.update(|m| m.logical_calls += 1);
+        runtime::spawn(async move { inner.complete(req, meter).await })?.await?
     }
 }
 
 impl Inner {
-    async fn complete(&self, req: LlmJsonRequest) -> Result<String, LlmError> {
+    async fn complete(&self, req: LlmJsonRequest, meter: Meter) -> Result<String, LlmError> {
         let key = self.api_key()?;
         let start = JsonMode::from_u8(self.mode.load(Ordering::Relaxed));
         let mut mode = start;
@@ -153,7 +161,8 @@ impl Inner {
         }
         loop {
             let body = body::request_body(&cfg, mode, &req)?;
-            match self.send(&body, key.as_deref()).await {
+            meter.update(|m| m.last_mode = Some(mode));
+            match self.send(&body, key.as_deref(), &meter).await {
                 Ok(text) => {
                     // 降级后的档位只有成功过才记住（同一个引擎实例内有效）
                     if mode != start {
@@ -170,13 +179,15 @@ impl Inner {
                             "接口拒绝了推理强度参数（HTTP {status}）"
                         )));
                     }
+                    meter.update(|m| m.effort_downgrades += 1);
                 }
-                Err(SendError::Unsupported(status, snippet)) => match mode.next() {
-                    Some(next) => mode = next,
+                Err(SendError::Unsupported(status)) => match mode.next() {
+                    Some(next) => {
+                        mode = next;
+                        meter.update(|m| m.mode_downgrades += 1);
+                    }
                     None => {
-                        return Err(LlmError::Other(format!(
-                            "接口拒绝了请求（HTTP {status}）：{snippet}"
-                        )));
+                        return Err(LlmError::Other(format!("接口拒绝了请求（HTTP {status}）")));
                     }
                 },
                 Err(SendError::Llm(e)) => return Err(e),
@@ -197,26 +208,45 @@ impl Inner {
     }
 
     /// 发一次请求，429 / 5xx / 连接失败按指数退避重试。
-    async fn send(&self, body: &str, key: Option<&str>) -> Result<String, SendError> {
+    async fn send(
+        &self,
+        body: &str,
+        key: Option<&str>,
+        meter: &Meter,
+    ) -> Result<String, SendError> {
         let mut attempt = 0u32;
         loop {
-            let retry_after = match self.send_once(body, key).await {
+            let retry_after = match self.send_once(body, key, meter).await {
                 Ok(text) => return Ok(text),
                 Err(Attempt::Retry { after, last }) => {
-                    if attempt >= self.cfg.max_retries {
+                    if attempt >= self.cfg.max_retries || after.is_some_and(|d| d > MAX_RETRY_AFTER)
+                    {
                         return Err(SendError::Llm(last));
                     }
                     after
                 }
                 Err(Attempt::Fatal(e)) => return Err(e),
             };
-            let backoff = self.cfg.backoff_base * 2u32.saturating_pow(attempt);
+            let backoff = self
+                .cfg
+                .backoff_base
+                .saturating_mul(2u32.saturating_pow(attempt));
+            let start = Instant::now();
             tokio::time::sleep(retry_after.unwrap_or(backoff).min(MAX_RETRY_AFTER)).await;
+            meter.update(|m| {
+                m.retries += 1;
+                m.retry_wait_ms += start.elapsed().as_millis() as u64;
+            });
             attempt += 1;
         }
     }
 
-    async fn send_once(&self, body: &str, key: Option<&str>) -> Result<String, Attempt> {
+    async fn send_once(
+        &self,
+        body: &str,
+        key: Option<&str>,
+        meter: &Meter,
+    ) -> Result<String, Attempt> {
         let mut rb = self
             .client
             .post(&self.url)
@@ -225,11 +255,31 @@ impl Inner {
         if let Some(k) = key {
             rb = rb.bearer_auth(k);
         }
-        let resp = rb.send().await.map_err(network_error)?;
-        let status = resp.status();
-        let retry_after = retry_after(&resp);
-        let text = resp.text().await.map_err(network_error)?;
-        classify(status, retry_after, text, key)
+        let request = rb.build().map_err(|_| {
+            Attempt::Fatal(SendError::Llm(LlmError::Other(
+                "请检查接口地址和凭据格式".into(),
+            )))
+        })?;
+        meter.update(|m| {
+            m.http_requests += 1;
+            // 调用方可能在等待应答时取消，只有收到有效用量才撤销缺失标记。
+            m.usage_missing += 1;
+            m.request_chars += body.chars().count() as u64;
+        });
+        let start = Instant::now();
+        let result = async {
+            let resp = self.client.execute(request).await?;
+            let status = resp.status();
+            let after = crate::retry_after(&resp);
+            resp.text().await.map(|text| (status, after, text))
+        }
+        .await;
+        meter.response(
+            start.elapsed(),
+            result.as_ref().ok().map(|(_, _, s)| s.as_str()),
+        );
+        let (status, after, text) = result.map_err(network_error)?;
+        classify(status, after, text)
     }
 }
 
@@ -241,16 +291,10 @@ enum Attempt {
     Fatal(SendError),
 }
 
-fn classify(
-    status: StatusCode,
-    after: Option<Duration>,
-    text: String,
-    key: Option<&str>,
-) -> Result<String, Attempt> {
+fn classify(status: StatusCode, after: Option<Duration>, text: String) -> Result<String, Attempt> {
     if status.is_success() {
         return Ok(text);
     }
-    let snippet = snippet(&text, key);
     let code = status.as_u16();
     Err(match code {
         401 | 403 => Attempt::Fatal(SendError::Llm(LlmError::Auth(format!(
@@ -273,22 +317,9 @@ fn classify(
         400 | 422 if text.to_ascii_lowercase().contains("reasoning_effort") => {
             Attempt::Fatal(SendError::UnsupportedEffort(code))
         }
-        400 | 422 if mentions_json_mode(&text) => {
-            Attempt::Fatal(SendError::Unsupported(code, snippet))
-        }
-        _ => Attempt::Fatal(SendError::Llm(LlmError::Other(client_error(
-            code, &text, &snippet,
-        )))),
+        400 | 422 if mentions_json_mode(&text) => Attempt::Fatal(SendError::Unsupported(code)),
+        _ => Attempt::Fatal(SendError::Llm(LlmError::Other(client_error(code, &text)))),
     })
-}
-
-/// 错误正文片段：先去掉 key（以防服务端回显），再截短。先截再替换会漏出跨过截断处的 key 前缀。
-fn snippet(text: &str, key: Option<&str>) -> String {
-    let mut s = text.to_string();
-    if let Some(k) = key.filter(|k| !k.trim().is_empty()) {
-        s = s.replace(k, "***");
-    }
-    s.chars().take(SNIPPET_CHARS).collect()
 }
 
 /// 正文是否在说“不认 response_format / json_schema”（只有这种 4xx 才降级）。
@@ -305,7 +336,7 @@ fn mentions_json_mode(text: &str) -> bool {
     .any(|k| t.contains(k))
 }
 
-fn client_error(code: u16, text: &str, snippet: &str) -> String {
+fn client_error(code: u16, text: &str) -> String {
     let t = text.to_lowercase();
     let too_long = [
         "context length",
@@ -318,36 +349,24 @@ fn client_error(code: u16, text: &str, snippet: &str) -> String {
     .any(|k| t.contains(k));
     match code {
         _ if too_long => format!("请求超出模型上下文长度（HTTP {code}），请换上下文更长的模型"),
-        404 => format!("接口地址或模型名不对（HTTP 404）：{snippet}"),
+        404 => "接口地址或模型名不对（HTTP 404）".into(),
         413 => "请求太大，接口拒收（HTTP 413）".to_string(),
-        _ => format!("接口拒绝了请求（HTTP {code}）：{snippet}"),
+        _ => format!("接口拒绝了请求（HTTP {code}）"),
     }
 }
 
-fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
-    let secs: u64 = resp
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(Duration::from_secs(secs))
-}
-
-/// 超时不重试（已经等了很久）；连接失败等可重试。
+/// 只重试明确未连上的请求，提交后断线可能已经计费。
 fn network_error(e: reqwest::Error) -> Attempt {
     if e.is_timeout() {
         return Attempt::Fatal(SendError::Llm(LlmError::Network("请求超时".into())));
     }
-    let message = if e.is_connect() {
-        "连不上接口地址".to_string()
-    } else {
-        "请求失败".to_string()
-    };
+    if !e.is_connect() {
+        return Attempt::Fatal(SendError::Llm(LlmError::Network(
+            "请求中断，计费结果不明，请核对服务账单".into(),
+        )));
+    }
     Attempt::Retry {
         after: None,
-        last: LlmError::Network(message),
+        last: LlmError::Network("连不上接口地址".into()),
     }
 }

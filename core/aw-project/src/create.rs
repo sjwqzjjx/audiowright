@@ -359,8 +359,8 @@ pub fn insert_segments(
 ) -> Result<(), ProjectError> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO segment (chapter_id, idx, para_idx, kind, text_raw, text_spoken, lang, \
-         character_id, pause_ms, status, normalizer_version) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         character_id, pause_ms, status, normalizer_version, text_uid, para_uid) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, lower(hex(randomblob(16))), printf('%d/%d',?1,?3))",
     )?;
     for (i, s) in segs.iter().enumerate() {
         let idx = first_idx.saturating_add(u32::try_from(i).unwrap_or(u32::MAX));

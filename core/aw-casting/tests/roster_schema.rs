@@ -153,6 +153,7 @@ fn line(kind: LineKind, i: usize) -> Line {
         para: i as u32,
         text: format!("第{i}行"),
         segment_ids: vec![i as i64],
+        note: None,
     }
 }
 

@@ -60,7 +60,9 @@ private struct CacheCleanupView: View {
                             .font(.system(size: 12.5)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Button("取消") { cleanup.cancelConfirm() }.buttonStyle(GhostButtonStyle(height: 28))
-                        Button("确认清理") { Task { await cleanup.clean(store: store, renderer: model.renderer) } }
+                        Button("确认清理") { Task {
+                            await cleanup.clean(store: store, renderer: model.renderer)
+                        } }
                             .buttonStyle(PrimaryButtonStyle(height: 28))
                     }
                     .padding(10)

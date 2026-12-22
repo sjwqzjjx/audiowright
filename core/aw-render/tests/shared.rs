@@ -45,6 +45,7 @@ fn start_cloud(path: &Path, ids: &[i64], cloud: &Arc<FakeEngine>, rec: &Arc<Reco
         concurrency: 4,
         local_only: false,
         price_micro_per_10k_chars: 10_000,
+        ..Default::default()
     };
     Renderer::start_with_cloud(
         path,
@@ -233,15 +234,15 @@ fn paused_preview_resumes_only_uncancelled_chapters() {
     let (path, ids) = repeated(dir.path(), 2);
     let cloud = Arc::new(FakeEngine::with(
         1,
-        Box::new(|_, n| (n == 1).then(|| SynthError::Unavailable("限流".into()))),
+        Box::new(|_, n| (n == 1).then(|| SynthError::Unavailable("服务不可用".into()))),
     ));
     let rec = Arc::new(Recorder::default());
     let r = start_cloud(&path, &ids, &cloud, &rec);
     r.enqueue_preview(ids.clone());
-    rec.wait("限流暂停", |events| {
+    rec.wait("云端暂停", |events| {
         events
             .iter()
-            .any(|e| matches!(e, RenderEvent::EngineUnavailable { .. }))
+            .any(|e| matches!(e, RenderEvent::CloudPaused { .. }))
     });
     assert_eq!(cloud.calls(), 1);
     r.cancel_chapter(common::chapter_ids(&path)[1]);

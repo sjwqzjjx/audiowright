@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 /// 一次要求输出 JSON 的请求。`schema_json` 是固定字段顺序的原样字符串，
 /// 实现方不得解析后重新序列化（约束解码按书写顺序生成，见 M0 ④）。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LlmJsonRequest {
     pub system: String,
     pub user: String,
@@ -18,6 +18,16 @@ pub struct LlmJsonRequest {
     pub max_tokens: u32,
     pub temperature: f32,
     pub seed: Option<u64>,
+}
+
+impl std::fmt::Debug for LlmJsonRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmJsonRequest")
+            .field("system_chars", &self.system.chars().count())
+            .field("user_chars", &self.user.chars().count())
+            .field("schema_json_chars", &self.schema_json.chars().count())
+            .finish_non_exhaustive()
+    }
 }
 
 /// LLM 调用失败。文案是中文，可以直接显示；不含 API Key。

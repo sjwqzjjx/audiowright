@@ -27,6 +27,11 @@ pub fn cache_file(project_dir: &Path, key: &str) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssemblySegment {
     pub id: i64,
+    pub character_id: Option<i64>,
+    pub text_uid: String,
+    pub para_uid: String,
+    pub text_version: i64,
+    pub text_raw: String,
     pub idx: u32,
     pub kind: SegmentKind,
     pub para_idx: u32,
@@ -60,8 +65,9 @@ impl AssemblyDigest {
     }
 }
 
-const ASSEMBLY_COLUMNS: &str =
-    "id, idx, kind, para_idx, pause_ms, status, text_spoken, render_key, rev";
+const ASSEMBLY_COLUMNS: &str = "id, idx, kind, para_idx, pause_ms, status, text_spoken, render_key, rev, \
+     character_id, text_uid, para_uid, text_version, text_raw, \
+     EXISTS(SELECT 1 FROM ready_check WHERE ready_check.segment_id = segment.id)";
 /// 增量读时每批读多少句。
 const ASSEMBLY_CHUNK: u32 = 64;
 
@@ -115,6 +121,20 @@ const STATUS_BY_CHAPTER: &str = "SELECT COUNT(s.id), \
      FROM chapter c LEFT JOIN segment s ON s.chapter_id = c.id";
 
 impl Project {
+    /// 短读事务内冻结修订、章列表、导出设置与字幕。提交后才开始耗时的编码。
+    pub fn read_export_snapshot<T, E: From<ProjectError>>(
+        &self,
+        read: impl FnOnce(i64) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(ProjectError::from)?;
+        let result = read(self.edit_revision()?)?;
+        tx.commit().map_err(ProjectError::from)?;
+        Ok(result)
+    }
+
     fn aggregate_status(&self, cond: &str, param: i64) -> Result<RenderStatus, ProjectError> {
         let sql = format!("{STATUS_BY_CHAPTER} WHERE {cond} GROUP BY c.id");
         let mut stmt = self.conn.prepare_cached(&sql)?;
@@ -315,16 +335,29 @@ impl Project {
         let spoken: String = r.get(6)?;
         let key: Option<String> = r.get(7)?;
         let rev: i64 = r.get(8)?;
+        let character_id = r.get(9)?;
+        let text_uid = r.get(10)?;
+        let para_uid = r.get(11)?;
+        let text_version = r.get(12)?;
+        let text_raw = r.get(13)?;
+        // 撤销恢复出的就绪还没按当前配置复核（见 ready_check.rs）：旧音频可能是旧声音、旧档位的，
+        // 复核前不拿来播放和导出
+        let unchecked: bool = r.get(14)?;
         Ok((|| {
             let status = SegmentStatus::parse(&status)?;
             let audio_path = match key {
-                Some(k) if status == SegmentStatus::Ready => {
+                Some(k) if status == SegmentStatus::Ready && !unchecked => {
                     Some(cache_file(&self.path, &k)).filter(|p| p.is_file())
                 }
                 _ => None,
             };
             Ok(AssemblySegment {
                 id,
+                character_id,
+                text_uid,
+                para_uid,
+                text_version,
+                text_raw,
                 idx,
                 kind: SegmentKind::parse(&kind)?,
                 para_idx,

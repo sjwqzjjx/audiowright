@@ -13,9 +13,21 @@ use aw_project::{
 use aw_text::Lang;
 
 fn pending(p: &Project, lines: &[DraftLine], roles: &[DraftCharacter]) {
-    p.create_casting_job("本地测试", "{}").unwrap();
-    p.save_casting_batch(lines, roles, (p.chapters().unwrap()[0].id, 1))
-        .unwrap();
+    p.create_casting_job("本地测试", r#""Book""#).unwrap();
+    // 每批只写本章的句子：按章分开存
+    for ch in p.chapters().unwrap() {
+        let mine: Vec<_> = lines
+            .iter()
+            .filter(|l| p.segment(l.segment_id).unwrap().chapter_id == ch.id)
+            .cloned()
+            .collect();
+        let at = aw_project::BatchTarget {
+            chapter_id: ch.id,
+            epoch: p.chapter_casting_epoch(ch.id).unwrap(),
+            next_batch: Some(1),
+        };
+        assert!(p.save_casting_batch(&mine, roles, at).unwrap());
+    }
     p.update_casting_job(CastingState::PendingReview, None, None)
         .unwrap();
 }
@@ -209,4 +221,78 @@ fn locked_dialogue_counts_once_per_turn_and_never_bridges_chapters() {
     };
     assert_eq!(voice(a), Some("qwen3:eric"));
     assert_eq!(voice(b), Some("qwen3:dylan"));
+}
+
+#[test]
+fn manual_scene_boundaries_split_the_voice_relation_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_book(dir.path(), 1, 3);
+    let p = Project::open(&path).unwrap();
+    let ch = p.chapters().unwrap()[0].id;
+    let roles = ["千里眼", "玉帝", "顺风耳"].map(|name| {
+        p.add_character(name, Gender::Male, AgeGroup::Adult)
+            .unwrap()
+    });
+    let lines: Vec<_> = p
+        .segments(ch, 0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.kind == SegmentKind::Dialogue)
+        .collect();
+    for (line, id) in lines.iter().zip(roles) {
+        p.set_segment_speaker(line.id, id).unwrap();
+    }
+    p.save_scene(lines[1].id, "大殿", "", "", true).unwrap();
+    pending(&p, &[], &[]);
+    p.apply_casting_with_corrections(
+        &ApplyPlan::default(),
+        &|_, relations| {
+            assert_eq!(relations, &[(roles[1], roles[2], 1, 1)]);
+            vec![]
+        },
+        &Default::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn two_speaker_scenes_compare_adjacent_and_same_scene_collisions() {
+    use aw_casting::{assign_voices, assign_voices_with_relations};
+    use aw_project::VoiceCandidate;
+    for (names, lang, gender) in [
+        (["千里眼", "玉帝"], Lang::Zh, Gender::Male),
+        (["Kitty", "Lydia"], Lang::En, Gender::Female),
+    ] {
+        let ctx = AssignContext {
+            lang,
+            local_only: true,
+            catalog: voice_catalog(),
+            narrator_voice: None,
+        };
+        let roles = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| VoiceCandidate {
+                id: i as i64 + 1,
+                name: n.to_string(),
+                gender,
+                age: AgeGroup::Adult,
+                line_count: 2,
+                voice_id: None,
+            })
+            .collect::<Vec<_>>();
+        let before = assign_voices(&roles, &ctx);
+        let after = assign_voices_with_relations(&roles, &ctx, &[(1, 2, 3, 3)]);
+        let clashes = |results: &[(i64, String)]| {
+            assert_eq!(results.len(), 2);
+            let same = u32::from(results[0].1 == results[1].1);
+            (same * 3, same)
+        };
+        eprintln!(
+            "{names:?} 相邻(共3)、同场(共1) 撞音 {:?} → {:?}",
+            clashes(&before),
+            clashes(&after)
+        );
+        assert_eq!(clashes(&after), (0, 0));
+    }
 }

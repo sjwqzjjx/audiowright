@@ -11,6 +11,12 @@ struct CastingConsent {
     let endpoint: CastingEndpoint
     let scope: CastingScope?
     let rangeLabel: String
+    var rerunChapter: Int64? = nil
+
+    var onceTitle: String {
+        if case .chapters(let ids) = scope, ids.count == 1 { return "仅确认本章" }
+        return "仅确认本次"
+    }
 }
 
 /// 选角、朗读模式、云端费用确认与云端设置的串联。
@@ -67,10 +73,11 @@ extension AppModel {
         banner = hint
     }
 
-    /// 发送确认里点“取消”：不发送，多人导入时不再等选角。
+    /// 取消首次发送会放开导入限制，取消续跑仍保留原任务。
     func declineCastingConsent() {
         castingConsentHost = nil
-        stopAwaitingCasting()
+        // 补选 / 续跑取消发送时仍保留原任务和审核前的渲染限制。
+        if casting?.phase == .idle { stopAwaitingCasting() }
     }
 
     /// 点击时固定范围；没有选中有效章节时绝不回退到全书。
@@ -97,10 +104,17 @@ extension AppModel {
                                             scope: scope, rangeLabel: rangeLabel))
     }
 
+    func rerunCastingChapter() async {
+        guard let casting, let chapter = project?.selectedChapter, casting.canRerun(chapter.id) else { return }
+        await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint, scope: nil,
+            rangeLabel: "重选「\(chapter.displayTitle)」，并在\(casting.originalRange)内重算输入变化的批次",
+            rerunChapter: chapter.id))
+    }
+
     func resumeCasting() async {
-        guard let casting, case .paused = casting.phase else { return }
+        guard let casting, casting.canResume else { return }
         await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint,
-                                            scope: nil, rangeLabel: casting.resumeRangeLabel))
+                                            scope: nil, rangeLabel: casting.resumeRangeLabel + "。输入变化时会在\(casting.originalRange)内重新核对并重算受影响批次"))
     }
 
     private func requestCasting(_ request: CastingConsent) async {
@@ -112,23 +126,23 @@ extension AppModel {
             castingConsentHost = endpoint.host ?? origin
             return
         }
-        await runCasting(endpoint, scope: request.scope)
+        await runCasting(endpoint, scope: request.scope, rerun: request.rerunChapter)
     }
 
-    /// 只有明确同意全书选角时才持久化来源。本章和续跑的确认只适用于当前操作。
-    func confirmCastingConsent(id: UUID? = nil) async {
+    /// “整书沿用”只决定后续是否再问。本次始终按弹窗打开时的范围发送。
+    func confirmCastingConsent(id: UUID? = nil, rememberForBook: Bool = false) async {
         guard let request = castingConsent, id == nil || id == request.id,
               let origin = request.endpoint.origin else { return }
         castingConsentHost = nil
         guard let store = project, casting === request.casting, request.casting.store === store else { return }
         guard validateCastingSettings(request) else { return }
-        if request.scope == .book {
+        if request.scope == .book || rememberForBook {
             await store.writeConsentHost(origin)
             guard project === store, casting === request.casting, castingConsent == nil else { return }
             guard validateCastingSettings(request) else { return }
             if store.castingConsentHost == origin { request.remember(in: settings.defaults) }
         }
-        await runCasting(request.endpoint, scope: request.scope)
+        await runCasting(request.endpoint, scope: request.scope, rerun: request.rerunChapter)
     }
 
     /// 保存授权会让出主线程，写入前后都要核对。多人导入更换地址时继续等确认，避免误合成。
@@ -137,35 +151,41 @@ extension AppModel {
         guard current != request.endpoint else { return true }
         if awaitingCastingApply, let host = current.host, current.configured {
             castingConsent = CastingConsent(casting: request.casting, endpoint: current,
-                                            scope: request.scope, rangeLabel: request.rangeLabel)
+                                            scope: request.scope, rangeLabel: request.rangeLabel, rerunChapter: request.rerunChapter)
             castingConsentHost = host
         } else {
             request.casting.error = "选角接口或模型已更改，请重新发起选角并确认发送范围"
-            stopAwaitingCasting()
+            if request.casting.phase == .idle { stopAwaitingCasting() }
         }
         return false
     }
 
-    private func runCasting(_ endpoint: CastingEndpoint, scope: CastingScope?) async {
+    private func runCasting(_ endpoint: CastingEndpoint, scope: CastingScope?, rerun: Int64?) async {
         guard let casting, !casting.isRunning else { return }
         do {
             if scope != nil {
                 guard casting.phase == .idle else { return }
+            } else if let rerun {
+                guard casting.canRerun(rerun) else { return }
             } else {
-                guard case .paused = casting.phase else { return }
+                guard casting.canResume else { return }
             }
             let engine = try makeCastingEngine(endpoint)
             activeCastingEndpoint = endpoint
-            if let scope {
-                await casting.start(engine: engine, label: endpoint.label,
+            if let rerun {
+                await casting.rerun(rerun, engine: engine, label: endpoint.planLabel)
+            } else if let scope {
+                await casting.start(engine: engine, label: endpoint.planLabel,
                                     secondsPerBatch: CastingEndpoint.secondsPerBatch, scope: scope)
             } else {
-                await casting.resume(engine: engine, label: endpoint.label, secondsPerBatch: CastingEndpoint.secondsPerBatch)
+                await casting.resume(engine: engine, label: endpoint.planLabel, secondsPerBatch: CastingEndpoint.secondsPerBatch)
             }
         } catch {
             casting.error = Self.castingStartMessage(error)
             let notConfigured = (error as? CastingEngineFactory.Failure) == .notConfigured
-            abandonAwaitingCasting(notConfigured ? Self.castingNeedsEndpointBanner : Self.castingFailedHint)
+            if casting.phase == .idle {
+                abandonAwaitingCasting(notConfigured ? Self.castingNeedsEndpointBanner : Self.castingFailedHint)
+            }
         }
     }
 
@@ -182,8 +202,11 @@ extension AppModel {
         awaitingCastingApply = false
         renderer?.finishCastingReview(restarting: true)
         await renderer?.restart()
+        guard project === store, self.casting === casting else { return }
         await store.refreshAfterStaleChange()
-        if generateAfterApply, project === store { await generateBook() }
+        if generateAfterApply, project === store, self.casting === casting, casting.phase == .idle {
+            await generateBook()
+        }
     }
 
     /// 单人 / 多人切换：已合成的台词过时，重启渲染器。

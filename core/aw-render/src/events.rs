@@ -3,6 +3,15 @@
 
 //! 渲染器推送的事件（设计 §3.4）。
 
+/// 云端暂停的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudPauseReason {
+    /// 凭据错、服务不可用、连不上等。
+    Unavailable,
+    /// 持续限流，超出限流预算（被限流的请求数或累计退避时长）。
+    RateLimited,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenderEvent {
     SegmentStarted {
@@ -31,9 +40,17 @@ pub enum RenderEvent {
         ready_segments: u32,
         failed_segments: u32,
     },
-    /// 循环已暂停，等 `resume()`。
+    /// 本机引擎不可用（或项目读写失败）：循环已暂停，等 `resume()`。
     EngineUnavailable {
         message: String,
+    },
+    /// 只暂停了云端句子（云端不可用或持续限流超出预算），本机句子照常合成；只通知一次。
+    /// `detail` 是引擎给的中文原因；`limited_requests` 是本轮被限流的请求数（不可用时为 0）。
+    /// 处理好后调 `resume()` 继续。
+    CloudPaused {
+        reason: CloudPauseReason,
+        detail: String,
+        limited_requests: u32,
     },
     /// 存放位置不可用（磁盘满、外置盘断开、只读）：循环已暂停，句子改回待合成、不计重试次数，
     /// 用户处理后调 `resume()` 继续。`message` 是可以直接显示的中文。

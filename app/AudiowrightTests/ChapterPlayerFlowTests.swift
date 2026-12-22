@@ -238,6 +238,8 @@ final class ChapterPlayerFlowTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         try await driver.run { $0.state == .stopped }
         let fresh = PlaybackTimeline(try await timeline(store, chapter))
+        // 停下时刷新时间线的查询可能还在飞：等条件成立，不在 stopped 的瞬间断言
+        try await waitUntil("播放器换上新时间线") { player.timeline == fresh }
         XCTAssertEqual(player.timeline, fresh, "播放器还拿着换一版之前的时间线")
         XCTAssertNil(player.error)
     }
@@ -248,7 +250,9 @@ final class ChapterPlayerFlowTests: XCTestCase {
         let (store, controller) = try await open("第一章 开始\n风停了。\n", engine: engine)
         let chapter = try XCTUnwrap(store.selectedChapterID)
         try await waitChapter(store, chapter) { $0.ready == $0.total }
-        let (player, base) = try makePlayer(store, HookLog())
+        let log = HookLog()
+        defer { withExtendedLifetime(log) {} }
+        let (player, base) = try makePlayer(store, log)
         var driver = base
         await player.play(chapter: chapter)
         await player.settle()
@@ -265,6 +269,8 @@ final class ChapterPlayerFlowTests: XCTestCase {
         try await driver.run { $0.state == .stopped }
         let fresh = PlaybackTimeline(try await timeline(store, chapter))
         XCTAssertGreaterThan(fresh.durationMs, old.durationMs)
+        // 章末的 refreshTimeline 是异步查询，driver 看到 stopped 就返回了：等它落地再断言
+        try await waitUntil("章末刷新时间线") { player.timeline == fresh && player.durationMs == fresh.durationMs }
         XCTAssertEqual(player.durationMs, fresh.durationMs)
         XCTAssertEqual(player.timeline, fresh)
         XCTAssertNil(player.currentSegmentID)
@@ -328,6 +334,164 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(player.positionMs, start, "从点的那一句开始播")
         XCTAssertEqual(player.currentSegmentID, target.id)
         XCTAssertEqual(driver.highlights, [target.id])
+    }
+
+    /// 选角期间不会合成的台词：播到它就停在这里并说明原因，不无限转圈；原因解除后点播放接着播。
+    func testBlockedSegmentPausesWithReasonInsteadOfSpinning() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 2)  // 标题和第一句放行，第二句正文起等
+        let (store, _) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 2 }
+        let blocked = store.segments[2]
+        let reason = "这句台词要等选角确认后再合成"
+        let log = HookLog()
+        log.blocked = { $0 == blocked.id ? reason : nil }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.run { $0.state == .paused && $0.blockedNotice != nil }
+        XCTAssertEqual(player.blockedNotice, reason)
+        XCTAssertNil(player.waitingFor, "不显示“等待合成”")
+        XCTAssertFalse(log.hints.contains(blocked.id), "不去提示一句不会合成的台词")
+        try await driver.advance(30)
+        XCTAssertEqual(player.state, .paused, "停下后不会自己回到缓冲转圈")
+
+        log.blocked = { _ in nil }
+        engine.release()
+        player.resume()
+        XCTAssertNil(player.blockedNotice)
+        try await driver.run { $0.state == .stopped }
+        XCTAssertTrue(driver.highlights.contains(blocked.id), "解除后从停下的那句接着播")
+        XCTAssertEqual(driver.highlights.last, store.segments.last?.id)
+        XCTAssertNil(player.error)
+    }
+
+    /// 取块时这句还被拦着，但已排的音频播完前选角就确认了：不能再按旧原因停下，要接着等它合成并播下去。
+    func testBlockLiftedBeforeUnderrunKeepsPlaying() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 2)
+        let (store, _) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 2 }
+        let blocked = store.segments[2]
+        let log = HookLog()
+        log.blocked = { $0 == blocked.id ? "这句台词要等选角确认后再合成" : nil }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(chapter: chapter)
+        try await driver.run { $0.heldBackAt == blocked.id }
+        XCTAssertNil(player.blockedNotice, "已排的音频还没播完，不该先停下")
+        log.blocked = { _ in nil }  // 选角确认了
+        engine.release()
+        try await driver.run { $0.blockedNotice != nil || $0.state == .stopped }
+        XCTAssertNil(player.blockedNotice, "原因已经解除，还按缓存的原因停下了")
+        XCTAssertEqual(player.state, .stopped)
+        XCTAssertEqual(driver.highlights.last, store.segments.last?.id)
+    }
+
+    /// 点一句选角期间不会合成的台词：直接停在它上面并说明原因，不进入等待。
+    func testPlayBlockedSegmentStopsWithReason() async throws {
+        let engine = ToneEngine()
+        engine.gate(after: 2)
+        let (store, _) = try await open(Self.chapterText, engine: engine)
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try await waitChapter(store, chapter) { $0.ready >= 2 }
+        let target = try XCTUnwrap(store.segments.last)
+        let log = HookLog()
+        log.blocked = { $0 == target.id ? "这句台词要等选角确认后再合成" : nil }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(segment: target.id, chapter: chapter)
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertNil(player.pendingTarget)
+        XCTAssertEqual(player.currentSegmentID, target.id)
+        XCTAssertEqual(player.blockedNotice, "这句台词要等选角确认后再合成")
+        try await driver.advance(10)
+        XCTAssertTrue(log.hints.isEmpty)
+        XCTAssertEqual(player.state, .paused)
+        engine.release()
+    }
+
+    /// 远程选角允许旁白预热。即使点中的旁白已有缓存，前面的未确认台词仍挡住时间线。
+    func testCachedTargetBehindCastingBlockResumesAtOriginalTarget() async throws {
+        let store = try await ProjectStore.open(url: try await tmp.createProject(Self.chapterText))
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        let dialogue = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        let target = try XCTUnwrap(store.segments.last)
+        let renderer = RenderController(store: store, engine: ToneEngine(),
+                                        profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
+        controller = renderer
+        renderer.beginRemoteCasting()
+        _ = await renderer.start()
+        try await waitUntil("后面的旁白已预热") { store.segment(target.id)?.status == .ready }
+        XCTAssertEqual(try store.project.chapterTimeline(chapterId: chapter).firstUnreadyId, dialogue.id)
+        let log = HookLog()
+        log.blocked = { renderer.playbackBlockedReason($0) }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(segment: target.id, chapter: chapter)
+        XCTAssertEqual(player.state, .paused)
+        XCTAssertTrue(player.blockedNotice?.contains("前面") == true)
+        XCTAssertTrue(player.blockedNotice?.contains("选角") == true)
+        XCTAssertNil(player.pendingTarget)
+        XCTAssertTrue(log.hints.isEmpty)
+
+        renderer.finishCastingReview()
+        try await waitUntil("台词已合成") { store.segment(dialogue.id)?.status == .ready }
+        player.resume()
+        try await driver.run(steps: 150) { $0.state == .playing }
+        XCTAssertEqual(player.currentSegmentID, target.id)
+        XCTAssertEqual(driver.highlights, [target.id])
+    }
+
+    /// 已缓存的目标不用重新合成。前面第一处缺口补齐后，要改查下一处缺口的选角限制。
+    func testPendingCachedTargetFollowsMovingFrontier() async throws {
+        let (store, renderer) = try await open(Self.chapterText, engine: ToneEngine())
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        let first = try XCTUnwrap(store.segments.first { $0.kind == .narration })
+        let dialogue = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        let target = try XCTUnwrap(store.segments.last)
+        try await waitUntil("首次合成完成") { store.segments.allSatisfy { $0.status == .ready } }
+        renderer.beginRemoteCasting()
+        _ = await store.setSpokenText(first.id, "修改过的旁白。")
+        _ = await store.setSpokenText(dialogue.id, "修改过的台词。")
+        let log = HookLog()
+        log.blocked = { id in id == target.id ? "目标已有缓存，不需要云端合成" : renderer.playbackBlockedReason(id) }
+        let (player, base) = try makePlayer(store, log)
+        var driver = base
+        await player.play(segment: target.id, chapter: chapter)
+        XCTAssertEqual(player.pendingTarget, target.id)
+        XCTAssertEqual(log.hints, [first.id])
+        renderer.hintPlayback(first.id)
+        try await driver.run(steps: 150) { $0.state == .paused }
+        XCTAssertEqual(player.timeline?.firstUnreadyID, dialogue.id)
+        XCTAssertTrue(player.blockedNotice?.contains("选角") == true)
+        XCTAssertNil(player.pendingTarget)
+        XCTAssertEqual(log.hints, [first.id])
+    }
+
+    /// 等待中前面或目标自己变成不可合成，下一轮就要停下并清掉等待，不能再发送提示。
+    func testPendingPlaybackRechecksFrontierAndTarget() async throws {
+        let store = try await ProjectStore.open(url: try await tmp.createProject(Self.chapterText))
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        let first = try XCTUnwrap(store.segments.first)
+        let target = try XCTUnwrap(store.segments.last)
+        for blocked in [first, target] {
+            let log = HookLog()
+            let (player, base) = try makePlayer(store, log)
+            var driver = base
+            await player.play(segment: target.id, chapter: chapter)
+            XCTAssertEqual(player.pendingTarget, target.id)
+            log.blocked = { $0 == blocked.id ? "云端已暂停" : nil }
+            try await driver.run(steps: 100) { $0.state == .paused }
+            XCTAssertTrue(player.blockedNotice?.contains("云端已暂停") == true)
+            XCTAssertNil(player.pendingTarget)
+            XCTAssertNil(player.waitingFor)
+            XCTAssertEqual(player.currentSegmentID, target.id)
+            XCTAssertEqual(log.hints, [target.id])
+            player.stop()
+        }
     }
 
     /// 等某句合成时用户换了位置：不再等它。

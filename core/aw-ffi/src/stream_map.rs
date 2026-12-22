@@ -46,17 +46,18 @@ fn anchor(planned: &Planned, pos: u64) -> Option<Anchor> {
 
 /// `pos` 在 `old` 里对应的句子，在 `new` 里的位置。那一句不在新计划里时位置不变。
 pub(crate) fn remap(old: &Planned, new: &Planned, pos: u64) -> u64 {
+    let convert = |n| aw_dsp::resampled_len(n, old.sample_rate(), new.sample_rate());
     let Some(a) = anchor(old, pos) else {
-        return pos;
+        return convert(pos);
     };
     let id = match a {
         Anchor::Within { id, .. } | Anchor::After { id, .. } => id,
     };
     let Some((_, start, end)) = spans(new).find(|&(sid, _, _)| sid == id) else {
-        return pos;
+        return convert(pos);
     };
     match a {
-        Anchor::Within { offset, .. } => start + offset.min(end - start),
-        Anchor::After { past, .. } => end + past,
+        Anchor::Within { offset, .. } => start + convert(offset).min(end - start),
+        Anchor::After { past, .. } => end + convert(past),
     }
 }

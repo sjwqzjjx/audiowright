@@ -28,6 +28,14 @@ pub struct RendererConfig {
     /// "qwen3-tts-1.7b-customvoice-8bit"）。进缓存键；换档位时先调
     /// `Project.mark_stale_unless_profile`，再用新档位重新 `start`。
     pub model_profile: String,
+    /// 启动时就处于暂停（手动暂停、选角、回听占用、云端提示）：在第一次取句之前生效，
+    /// 不会先派发请求或拉起合成进程。`resume()` / `resume_local()` 后才取句。
+    #[uniffi(default = false)]
+    pub start_paused: bool,
+    /// 启动时云端就处于暂停（App 侧仍显示“云端已暂停”）：第一次取句之前生效，本机照常；
+    /// 不推送 CloudPaused。`resume()` 解除。
+    #[uniffi(default = false)]
+    pub cloud_paused: bool,
 }
 
 impl From<RendererConfig> for aw_render::RendererConfig {
@@ -38,6 +46,8 @@ impl From<RendererConfig> for aw_render::RendererConfig {
             lookahead: c.lookahead,
             model_profile: c.model_profile,
             stall: aw_render::StallPolicy::default(),
+            start_paused: c.start_paused,
+            cloud_paused: c.cloud_paused,
         }
     }
 }
@@ -46,6 +56,8 @@ impl From<RendererConfig> for aw_render::RendererConfig {
 pub struct CacheGcStats {
     pub removed_files: u32,
     pub removed_bytes: u64,
+    /// 导出正在进行（持有清理锁），本轮跳过；可能来自其他窗口或进程。
+    pub skipped: bool,
 }
 
 /// 渲染器方法的错误。每个变体带中文 `message`。
@@ -97,12 +109,41 @@ impl aw_render::Synth for EngineAdapter {
                 model_id: a.model_id,
                 pcm_f32le: a.pcm_f32le,
             }),
-            Err(EngineError::Unavailable { message }) => {
-                Err(aw_render::SynthError::Unavailable(message))
-            }
-            Err(EngineError::Failed { message }) => Err(aw_render::SynthError::Failed(message)),
-            Err(EngineError::Cancelled) => Err(aw_render::SynthError::Cancelled),
+            Err(e) => Err(synth_error(e)),
         }
+    }
+}
+
+/// 本机引擎错误 → 渲染器错误。超时单独分出来，渲染器不再重试（推理服务已重试过一次）。
+fn synth_error(e: EngineError) -> aw_render::SynthError {
+    match e {
+        EngineError::Unavailable { message } => aw_render::SynthError::Unavailable(message),
+        EngineError::Failed { message } => aw_render::SynthError::Failed(message),
+        EngineError::TimedOut { message } => aw_render::SynthError::TimedOut(message),
+        EngineError::Cancelled => aw_render::SynthError::Cancelled,
+    }
+}
+
+#[cfg(test)]
+mod synth_error_tests {
+    use super::*;
+
+    #[test]
+    fn local_timeout_maps_to_timed_out() {
+        let e = synth_error(EngineError::TimedOut {
+            message: "合成超时，工作进程已回收".into(),
+        });
+        assert_eq!(
+            e,
+            aw_render::SynthError::TimedOut("合成超时，工作进程已回收".into())
+        );
+        // 按类别而不是文案识别：Failed 里写着“合成超时”也照普通失败处理
+        assert_eq!(
+            synth_error(EngineError::Failed {
+                message: "合成超时，工作进程已回收".into()
+            }),
+            aw_render::SynthError::Failed("合成超时，工作进程已回收".into())
+        );
     }
 }
 
@@ -152,6 +193,15 @@ impl aw_render::RenderListener for ListenerAdapter {
                 failed_segments,
             },
             E::EngineUnavailable { message } => CoreEvent::EngineUnavailable { message },
+            E::CloudPaused {
+                reason,
+                detail,
+                limited_requests,
+            } => CoreEvent::CloudPaused {
+                reason: reason.into(),
+                detail,
+                limited_requests,
+            },
             E::StorageUnavailable { message } => CoreEvent::StorageUnavailable { message },
             E::CloudSpendLimitReached {
                 spent_micro,
@@ -177,6 +227,7 @@ impl aw_render::RenderListener for ListenerAdapter {
 #[derive(uniffi::Object)]
 pub struct Renderer {
     pub(crate) inner: aw_render::Renderer,
+    pub(crate) volc: Option<Arc<crate::cloud::VolcSynth>>,
 }
 
 #[uniffi::export]
@@ -205,7 +256,7 @@ impl Renderer {
             Arc::new(ListenerAdapter(listener)),
             config.into(),
         )?;
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self { inner, volc: None }))
     }
 
     /// 把一章加入队列，返回新入队的章数（已在排队时为 0）。阻塞到渲染线程确认，请在后台线程调用。
@@ -233,7 +284,8 @@ impl Renderer {
         self.inner.focus_chapter(chapter_id);
     }
 
-    /// 取消一章：任务置 Cancelled，在飞请求取消，结果丢弃。
+    /// 取消一章：任务置 Cancelled，在飞请求取消，结果丢弃。已经发出的云端请求直接放弃，
+    /// 不留待核账记录，费用按已发出计入花费（取消全部、换一版、`shutdown` 同此）。
     pub fn cancel_chapter(&self, chapter_id: i64) {
         self.inner.cancel_chapter(chapter_id);
     }
@@ -247,9 +299,22 @@ impl Renderer {
         self.inner.pause();
     }
 
-    /// 从暂停或 EngineUnavailable 中恢复。
+    /// 只暂停云端句子：不再派发云端请求（在飞的做完），本机句照常渲染；不发 CloudPaused 事件
+    /// （调用方自己发起，已知道状态）。内部重启渲染器后调用它可以保留“云端已暂停”。
+    /// `resume()` 同时解除云端暂停。
+    pub fn pause_cloud(&self) {
+        self.inner.pause_cloud();
+    }
+
+    /// 从暂停或 EngineUnavailable 中恢复（也解除云端暂停）。
     pub fn resume(&self) {
         self.inner.resume();
+    }
+
+    /// 只恢复本机取句（从暂停或 EngineUnavailable 中恢复），云端暂停保持。
+    /// 选角、回听结束后的自动继续用它：一条命令完成，中间没有云端先被放开的空档。
+    pub fn resume_local(&self) {
+        self.inner.resume_local();
     }
 
     /// 换一版：nonce + 1，最高优先级重做。阻塞，请在后台线程调用。
@@ -263,11 +328,22 @@ impl Renderer {
         Ok(CacheGcStats {
             removed_files: s.removed_files,
             removed_bytes: s.removed_bytes,
+            skipped: s.skipped,
         })
     }
 
     /// 取消在飞请求、把它们改回待合成，渲染循环退出后返回。
     pub async fn shutdown(&self) {
         self.inner.shutdown().await;
+    }
+
+    /// 内部重启（撤销、换声音、换档位、应用选角）用的停止：不再取新句，本机在飞的直接取消，
+    /// 已发出的云端请求等它自然做完（照常写缓存、记花费），最多等 `timeout_ms` 毫秒；
+    /// 到时还没回来的按已发出放弃、计入花费（同 `shutdown`）。返回放弃的云端请求数，
+    /// 大于 0 时界面应提示“已按已发出计入 N 句”。返回后可以立即重新 `start`。
+    pub async fn shutdown_settling_cloud(&self, timeout_ms: u64) -> u32 {
+        self.inner
+            .shutdown_settling_cloud(std::time::Duration::from_millis(timeout_ms))
+            .await
     }
 }

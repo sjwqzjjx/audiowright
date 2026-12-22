@@ -65,10 +65,12 @@ impl Project {
         if old.as_deref() == voice {
             return Ok(0);
         }
-        let n = self.conn.execute(
+        let tx = self.edit("更换单句声音")?;
+        let n = tx.execute(
             &format!("UPDATE segment SET voice_override = ?1, {STALE_SET} WHERE id = ?2"),
             params![voice, id],
         )?;
+        tx.commit()?;
         Ok(count(n))
     }
 

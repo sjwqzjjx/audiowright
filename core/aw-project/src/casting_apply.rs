@@ -7,9 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::casting_store::{EXPIRED, PLAN_VERSION, aliases_from_json, aliases_to_json};
+use crate::casting_store::{
+    EXPIRED, PLAN_VERSION, aliases_from_json, aliases_to_json, clear_casting,
+};
 use crate::characters::{STALE_SET, count, opt_age, opt_gender, refresh_line_counts};
 use crate::{AgeGroup, Emotion, Gender, Project, ProjectError, intensity_tier};
 
@@ -71,7 +73,7 @@ impl Project {
         plan: &ApplyPlan,
         assign: &AssignVoices<'_>,
     ) -> Result<ApplyStats, ProjectError> {
-        self.apply_plan(plan, &|chars, _| assign(chars), None)
+        self.apply_plan(plan, &|chars, _| assign(chars), None, None)
     }
 
     /// 审核层已把人工指定的角色写入计划；这里在同一事务内校验草稿、保存并锁定。
@@ -81,7 +83,17 @@ impl Project {
         assign: &AssignWithRelations<'_>,
         corrected: &HashSet<i64>,
     ) -> Result<ApplyStats, ProjectError> {
-        self.apply_plan(plan, assign, Some(corrected))
+        self.apply_plan(plan, assign, Some(corrected), None)
+    }
+
+    pub fn apply_checked_review(
+        &self,
+        plan: &ApplyPlan,
+        assign: &AssignWithRelations<'_>,
+        corrected: &HashSet<i64>,
+        version: i64,
+    ) -> Result<ApplyStats, ProjectError> {
+        self.apply_plan(plan, assign, Some(corrected), Some(version))
     }
 
     fn apply_plan(
@@ -89,8 +101,16 @@ impl Project {
         plan: &ApplyPlan,
         assign: &AssignWithRelations<'_>,
         review: Option<&HashSet<i64>>,
+        expected: Option<i64>,
     ) -> Result<ApplyStats, ProjectError> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let tx = self.edit("应用选角")?;
+        if let Some(expected) = expected
+            && self.review_version()? != expected
+        {
+            return Err(ProjectError::Invalid(
+                "选角草稿或工程已变化，请重新核对".into(),
+            ));
+        }
         // 计划在事务外生成，必须取得写锁后再检查，防止审核期间原文或锁定状态变化。
         let version = tx
             .query_row(
@@ -99,12 +119,27 @@ impl Project {
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?;
+        let drafted = version.is_some();
+        // 编辑可能刚好发生在计划构建与提交之间。在写锁内检查，避免清掉补跑标记。
+        if drafted
+            && tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM casting_redo_chapter)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(ProjectError::Invalid(
+                "正文或朗读范围已变更，请先重新选角受影响的章节，再应用审核结果".into(),
+            ));
+        }
         match version {
             None if review.is_none() => {}
             Some((PLAN_VERSION, state)) if review.is_none() || state == "PendingReview" => {}
             _ => return Err(ProjectError::Invalid(EXPIRED.into())),
         }
-        let used = writable_roles(&tx, plan)?;
+        // 应用选角任务时只写仍有草稿的句子：审核期间改过的句子草稿已随句删除，
+        // 新句可能复用了旧 ID，计划里的旧答案不能写上去。
+        let used = writable_roles(&tx, plan, drafted)?;
         let mut stats = ApplyStats::default();
         let mut ids: HashMap<&str, i64> = HashMap::new();
         for c in &plan.characters {
@@ -125,7 +160,7 @@ impl Project {
         for l in &plan.lines {
             let target = l.character_key.as_deref().and_then(|k| ids.get(k).copied());
             let manual = review.is_some_and(|set| set.contains(&l.segment_id));
-            if write_line(&tx, l, target, manual)? {
+            if write_line(&tx, l, target, manual, drafted)? {
                 stats.updated_segments += 1;
             }
             locked += usize::from(manual);
@@ -156,9 +191,15 @@ impl Project {
                 [self.book_id],
             )?;
         }
-        tx.execute("DELETE FROM casting_job WHERE book_id = ?1", [self.book_id])?;
-        tx.execute("DELETE FROM casting_draft", [])?;
-        tx.execute("DELETE FROM casting_draft_character", [])?;
+        self.refresh_readings(
+            &tx,
+            &plan
+                .lines
+                .iter()
+                .map(|line| line.segment_id)
+                .collect::<Vec<_>>(),
+        )?;
+        clear_casting(&tx, self.book_id)?;
         stats.voices_assigned = assign_voices(&tx, self.book_id, assign, review.is_some())?;
         tx.commit()?;
         Ok(stats)
@@ -169,10 +210,14 @@ impl Project {
 fn writable_roles<'a>(
     tx: &Transaction<'_>,
     plan: &'a ApplyPlan,
+    drafted: bool,
 ) -> Result<HashSet<&'a str>, ProjectError> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT 1 FROM segment WHERE id = ?1 AND kind = 'Dialogue' AND speaker_locked = 0",
-    )?;
+    let mut stmt = tx.prepare_cached(if drafted {
+        "SELECT 1 FROM segment s JOIN casting_draft d ON d.segment_id = s.id \
+         WHERE s.id = ?1 AND s.kind = 'Dialogue' AND s.speaker_locked = 0"
+    } else {
+        "SELECT 1 FROM segment WHERE id = ?1 AND kind = 'Dialogue' AND speaker_locked = 0"
+    })?;
     let mut used = HashSet::new();
     for line in &plan.lines {
         if let Some(key) = line.character_key.as_deref()
@@ -257,12 +302,14 @@ fn merge_into_existing(
     Ok(())
 }
 
-/// 写一句；返回内容（说话人、情绪、强度档位）是否变了。锁定或已删除的句子跳过。
+/// 写一句；返回内容（说话人、情绪、强度档位）是否变了。锁定或已删除的句子跳过；
+/// `drafted` 时没有草稿的句子（审核期间改过正文）也跳过。
 fn write_line(
     tx: &Transaction<'_>,
     l: &PlanLine,
     target: Option<i64>,
     manual: bool,
+    drafted: bool,
 ) -> Result<bool, ProjectError> {
     let row: Option<SegmentRow> = tx
         .query_row(
@@ -279,15 +326,17 @@ fn write_line(
         }
         return Ok(false);
     };
-    if manual
-        && (target.is_none()
-            || !tx
-                .prepare_cached("SELECT 1 FROM casting_draft WHERE segment_id = ?1")?
-                .exists([l.segment_id])?)
-    {
+    let has_draft = (manual || drafted)
+        && tx
+            .prepare_cached("SELECT 1 FROM casting_draft WHERE segment_id = ?1")?
+            .exists([l.segment_id])?;
+    if manual && (target.is_none() || !has_draft) {
         return Err(ProjectError::Invalid(
             "纠正的角色或台词草稿不存在，请重新核对".into(),
         ));
+    }
+    if drafted && !has_draft {
+        return Ok(false);
     }
     let Some(new_char) = target else {
         tx.execute(
@@ -296,9 +345,16 @@ fn write_line(
         )?;
         return Ok(false);
     };
+    let (locked, mode): (bool, String) = tx.query_row(
+        "SELECT emotion_locked,performance FROM segment WHERE id=?1",
+        [l.segment_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let intensity = crate::refine::effective(&mode, l.intensity);
     let changed = Some(new_char) != old_char
-        || old_e.as_deref() != Some(l.emotion.as_str())
-        || old_i.is_none_or(|v| intensity_tier(v as f32) != intensity_tier(l.intensity));
+        || !locked
+            && (old_e.as_deref() != Some(l.emotion.as_str())
+                || old_i.is_none_or(|v| intensity_tier(v as f32) != intensity_tier(intensity)));
     let stale = if changed {
         format!(", {STALE_SET}")
     } else {
@@ -306,16 +362,20 @@ fn write_line(
     };
     tx.execute(
         &format!(
-            "UPDATE segment SET character_id = ?1, emotion = ?2, intensity = ?3, confidence = ?4, \
+            "UPDATE segment SET character_id = ?1, emotion = CASE WHEN emotion_locked THEN emotion ELSE ?2 END,
+             intensity = CASE WHEN emotion_locked THEN intensity ELSE ?3 END, confidence = ?4,
+             base_intensity=CASE WHEN emotion_locked THEN base_intensity ELSE ?7 END,
+             emotion_source=CASE WHEN emotion_locked THEN emotion_source ELSE 'casting' END,
+             speaker_source=CASE WHEN ?5 THEN 'manual' ELSE 'casting' END, \
              speaker_locked = ?5{stale} WHERE id = ?6"
         ),
         params![
             new_char,
             l.emotion.as_str(),
-            f64::from(l.intensity),
+            f64::from(intensity),
             if manual { 1.0 } else { f64::from(l.confidence) },
             manual,
-            l.segment_id
+            l.segment_id,l.intensity
         ],
     )?;
     Ok(changed)
@@ -341,7 +401,8 @@ fn voice_relations(
     let mut stmt = tx.prepare(
         "SELECT s.chapter_id, s.idx, CASE WHEN s.kind = 'Dialogue' AND s.voice_override IS NULL \
          THEN s.character_id END, CASE WHEN s.kind = 'Narration' THEN s.text_raw END, \
-         s.para_idx, s.lang = 'en' FROM chapter ch JOIN segment s ON s.chapter_id = ch.id \
+         s.para_idx, s.lang = 'en', EXISTS(SELECT 1 FROM scene b WHERE b.start_uid=s.text_uid) \
+         FROM chapter ch JOIN segment s ON s.chapter_id = ch.id \
          WHERE ch.book_id = ?1 AND s.kind IN ('Dialogue', 'Heading', 'Narration') \
          ORDER BY ch.idx, ch.id, s.idx",
     )?;
@@ -349,7 +410,7 @@ fn voice_relations(
     while let Some(row) = rows.next()? {
         let ch = row.get::<_, i64>(0)?;
         let idx = row.get::<_, i64>(1)?;
-        if chapter != Some(ch) {
+        if chapter != Some(ch) || row.get::<_, bool>(6)? {
             recent.clear();
             narration.clear();
             paragraph = None;

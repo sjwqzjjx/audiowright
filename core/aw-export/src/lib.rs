@@ -185,37 +185,42 @@ fn audio_duration_ms(frames: u64, sample_rate: u32) -> Result<u32, ExportError> 
 }
 
 /// 校验章节并算出每章时长。没有章节时返回空列表（不写章节轨和 chpl）。
-fn chapter_spans(chapters: &[Chapter], total_ms: u32) -> Result<Vec<ChapterSpan<'_>>, ExportError> {
+fn chapter_spans<'a>(
+    chapters: &[(&'a str, u64)],
+    total: u64,
+    timescale: u32,
+) -> Result<Vec<ChapterSpan<'a>>, ExportError> {
     if chapters.len() > MAX_CHAPTERS {
         return Err(ExportError::TooManyChapters {
             count: chapters.len(),
         });
     }
-    if chapters.first().is_some_and(|c| c.start_ms != 0) {
+    if chapters.first().is_some_and(|c| c.1 != 0) {
         return Err(ExportError::FirstChapterNotAtZero);
     }
-    if chapters.windows(2).any(|w| w[1].start_ms <= w[0].start_ms) {
+    if chapters.windows(2).any(|w| w[1].1 <= w[0].1) {
         return Err(ExportError::ChaptersNotSorted);
     }
-    let total = u64::from(total_ms);
-    if let Some(index) = chapters.iter().position(|c| c.start_ms >= total) {
+    if let Some(index) = chapters.iter().position(|c| c.1 >= total) {
         return Err(ExportError::ChapterOutOfRange { index });
     }
     let ends = chapters
         .iter()
         .skip(1)
-        .map(|c| c.start_ms)
+        .map(|c| c.1)
         .chain(std::iter::once(total));
-    Ok(chapters
+    chapters
         .iter()
         .zip(ends)
-        .map(|(c, end)| ChapterSpan {
-            title: chapters::truncate_title(&c.title),
-            start_ms: c.start_ms,
-            // 起点都已小于 total_ms（u32），差值不会超过 u32
-            duration_ms: u32::try_from(end - c.start_ms).unwrap_or(u32::MAX),
+        .map(|(&(title, start), end)| {
+            Ok(ChapterSpan {
+                title: chapters::truncate_title(title),
+                timescale,
+                start,
+                duration: u32::try_from(end - start).map_err(|_| ExportError::TooLarge)?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// 计算好的样本大小和 mdat 长度；偏移量要等 moov 长度确定后才能算。

@@ -18,6 +18,8 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct GcStats {
     pub removed_files: u32,
     pub removed_bytes: u64,
+    /// 本轮没有清理（导出正持有清理锁），与“没有可删的文件”区分开。
+    pub skipped: bool,
 }
 
 /// 缓存占用：全部文件，和其中不被任何句子引用、可以清理掉的部分（含写了一半的临时文件）。

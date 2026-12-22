@@ -5,6 +5,9 @@
 //! 状态机：Pending/Stale → Rendering → Ready | Failed。
 
 use std::collections::HashSet;
+use std::fs::{self, File, TryLockError};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aw_text::Lang;
@@ -119,7 +122,7 @@ fn ensure_found(rows: usize) -> Result<(), ProjectError> {
 }
 
 impl Project {
-    fn query_candidates(
+    pub(crate) fn query_candidates(
         &self,
         where_order: &str,
         params: impl rusqlite::Params,
@@ -368,12 +371,150 @@ impl Project {
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
-    /// 被任何句子引用的缓存键（包括 Stale 句的旧键，改回原文时还能命中）。
-    pub fn referenced_render_keys(&self) -> Result<HashSet<String>, ProjectError> {
-        let mut stmt = self
+    /// 清理从取键到删除、导出从读修订到固定素材，都持有这把跨进程锁。
+    /// 编码期间只锁各自的快照，其他导出与清理可以继续。
+    pub fn lock_cache_cleanup(&self) -> Result<File, ProjectError> {
+        let lock = self.open_cleanup_lock()?;
+        lock.lock()?;
+        self.sweep_exports()?;
+        Ok(lock)
+    }
+
+    /// 不等待的版本：导出正持有锁时返回 None。渲染循环里的清理用它，免得在调度任务里
+    /// 阻塞等待导出准备素材、把渲染停住。
+    pub fn try_lock_cache_cleanup(&self) -> Result<Option<File>, ProjectError> {
+        let lock = self.open_cleanup_lock()?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        self.sweep_exports()?;
+        Ok(Some(lock))
+    }
+
+    fn open_cleanup_lock(&self) -> Result<File, ProjectError> {
+        let root = self.path.join("cache/exports");
+        fs::create_dir_all(&root)?;
+        Ok(File::options()
+            .create(true)
+            .append(true)
+            .open(root.join("gc.lock"))?)
+    }
+
+    /// 异常退出后内核释放锁；下次清理或导出一并回收遗留的硬链接。
+    fn sweep_exports(&self) -> Result<(), ProjectError> {
+        let root = self.path.join("cache/exports");
+        for dir in export_dirs(&root)? {
+            let file = match File::open(dir.join("active")) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    remove_snapshot(&dir)?;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            match file.try_lock() {
+                Ok(()) => remove_snapshot(&dir)?,
+                Err(TryLockError::WouldBlock) => (),
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// 渲染器通过改名原子替换 WAV。每键只建一次硬链接，固定替换前的文件；
+    /// 不支持硬链接的文件系统回退到复制。返回值应保留到最后一个文件完成。
+    pub fn freeze_export_audio(
+        &self,
+        paths: &mut dyn Iterator<Item = &mut PathBuf>,
+    ) -> Result<impl Drop + use<>, ProjectError> {
+        let root = self.path.join("cache/exports");
+        let token: String = self
             .conn
-            .prepare("SELECT DISTINCT render_key FROM segment WHERE render_key IS NOT NULL")?;
+            .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+        let dir = root.join(format!("snapshot-{token}"));
+        fs::create_dir(&dir)?;
+        let active = File::create(dir.join("active"))?;
+        let lease = ExportLease {
+            dir,
+            _active: active,
+        };
+        lease._active.lock()?;
+        let mut seen = HashSet::new();
+        for path in paths {
+            let name = path
+                .file_name()
+                .ok_or_else(|| ProjectError::Invalid("音频路径无效".into()))?;
+            let dest = lease.dir.join(name);
+            if seen.insert(name.to_owned()) && fs::hard_link(&*path, &dest).is_err() {
+                fs::copy(&*path, &dest)?;
+            }
+            *path = dest;
+        }
+        Ok(lease)
+    }
+
+    /// 当前句（含过期版本）、可撤销的历史，以及仍在编码的所有快照。
+    pub fn referenced_render_keys(&self) -> Result<HashSet<String>, ProjectError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT render_key FROM segment WHERE render_key IS NOT NULL \
+                      UNION SELECT cache_key FROM history_audio WHERE cache_key IS NOT NULL",
+        )?;
         let rows = stmt.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut keys = rows.collect::<Result<HashSet<String>, _>>()?;
+        for dir in export_dirs(&self.path.join("cache/exports"))? {
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for entry in entries {
+                if let Some(key) = entry?.file_name().to_string_lossy().strip_suffix(".wav") {
+                    keys.insert(key.to_owned());
+                }
+            }
+        }
+        Ok(keys)
+    }
+}
+
+struct ExportLease {
+    dir: PathBuf,
+    _active: File,
+}
+
+impl Drop for ExportLease {
+    fn drop(&mut self) {
+        let _ = remove_snapshot(&self.dir);
+    }
+}
+
+fn export_dirs(root: &std::path::Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir()
+            && name
+                .to_string_lossy()
+                .strip_prefix("snapshot-")
+                .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            dirs.push(entry.path());
+        }
+    }
+    Ok(dirs)
+}
+
+fn remove_snapshot(dir: &std::path::Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }

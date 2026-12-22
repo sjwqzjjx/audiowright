@@ -20,19 +20,22 @@ mod events;
 mod lock;
 mod outcome;
 mod progress;
+mod recheck;
 mod renderer;
 mod routing;
 mod scheduler;
 mod spend;
 mod stall;
+mod throttle;
 
 pub use engine::{Synth, SynthAudio, SynthError, SynthRequest};
-pub use events::{RenderEvent, RenderListener};
+pub use events::{CloudPauseReason, RenderEvent, RenderListener};
 pub use lock::LOCK_FILE;
 pub use renderer::{RenderError, Renderer, RendererConfig};
 pub use routing::{
     CloudEstimate, CloudOptions, DEFAULT_CLOUD_CONCURRENCY, EstimateOptions, billable_chars,
     cloud_cost_micro, estimate_cloud_cost,
 };
-pub use spend::format_yuan;
+pub use spend::{CloudMetrics, format_yuan};
 pub use stall::{StallPolicy, stall_threshold};
+pub use throttle::RateLimitPolicy;

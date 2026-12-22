@@ -115,8 +115,31 @@ impl M4bWriter {
     }
 
     /// 写 `ftyp + moov`，拷入帧数据，改名为最终文件。失败时不留任何文件。
-    pub fn finish(mut self, chapters: &[Chapter], meta: &M4bMeta) -> Result<(), ExportError> {
-        let result = self.write_final(chapters, meta);
+    pub fn finish(self, chapters: &[Chapter], meta: &M4bMeta) -> Result<(), ExportError> {
+        let marks: Vec<_> = chapters
+            .iter()
+            .map(|c| (c.title.as_str(), c.start_ms))
+            .collect();
+        self.finish_at(&marks, meta, MOVIE_TIMESCALE)
+    }
+
+    /// 章节起点使用输出 PCM 帧，排除 AAC 前导。文本轨和 chpl 不经过毫秒取整。
+    pub fn finish_frames(
+        self,
+        chapters: &[(&str, u64)],
+        meta: &M4bMeta,
+    ) -> Result<(), ExportError> {
+        let rate = self.sample_rate;
+        self.finish_at(chapters, meta, rate)
+    }
+
+    fn finish_at(
+        mut self,
+        chapters: &[(&str, u64)],
+        meta: &M4bMeta,
+        timescale: u32,
+    ) -> Result<(), ExportError> {
+        let result = self.write_final(chapters, meta, timescale);
         if result.is_err() {
             let _ = std::fs::remove_file(&self.partial);
         }
@@ -128,7 +151,12 @@ impl M4bWriter {
     /// 放弃写入，删掉临时文件（丢弃时也会自动做）。
     pub fn abort(self) {}
 
-    fn write_final(&mut self, chapters: &[Chapter], meta: &M4bMeta) -> Result<(), ExportError> {
+    fn write_final(
+        &mut self,
+        chapters: &[(&str, u64)],
+        meta: &M4bMeta,
+        timescale: u32,
+    ) -> Result<(), ExportError> {
         if self.frame_sizes.is_empty() {
             return Err(ExportError::EmptyAudio);
         }
@@ -139,7 +167,17 @@ impl M4bWriter {
             Some(g) => gapless_duration_ms(g, self.frame_count(), self.sample_rate)?,
             None => audio_duration_ms(self.frame_count(), self.sample_rate)?,
         };
-        let spans = chapter_spans(chapters, duration_ms)?;
+        let total = if timescale == MOVIE_TIMESCALE {
+            u64::from(duration_ms)
+        } else {
+            self.gapless.map_or_else(
+                || self.frame_count() * u64::from(SAMPLES_PER_AAC_FRAME),
+                |g| g.valid_samples,
+            )
+        };
+        let (chapters, total, timescale) =
+            fit_timescale(chapters, total, timescale, u64::from(duration_ms));
+        let spans = chapter_spans(&chapters, total, timescale)?;
         let text_samples = chapters::text_samples(&spans);
         let layout = Layout::new(
             std::mem::take(&mut self.frame_sizes),
@@ -180,5 +218,57 @@ impl Drop for M4bWriter {
             self.cleanup_mdat();
             let _ = std::fs::remove_file(&self.partial);
         }
+    }
+}
+
+/// 章节文本轨每个样本的时长是 u32：按 48 kHz 计时，单章超过约 24.8 小时就放不下。
+/// 这时整条章节轨退回 1000 Hz（毫秒）计时，章节位置精度降到毫秒，播放器照样能跳章。
+fn fit_timescale<'a>(
+    chapters: &[(&'a str, u64)],
+    total: u64,
+    timescale: u32,
+    total_ms: u64,
+) -> (Vec<(&'a str, u64)>, u64, u32) {
+    let longest = chapters
+        .iter()
+        .map(|c| c.1)
+        .skip(1)
+        .chain(std::iter::once(total))
+        .zip(chapters.iter().map(|c| c.1))
+        .map(|(end, start)| end.saturating_sub(start))
+        .max()
+        .unwrap_or(0);
+    if timescale == MOVIE_TIMESCALE || longest <= u64::from(u32::MAX) {
+        return (chapters.to_vec(), total, timescale);
+    }
+    let scale = u128::from(timescale.max(1));
+    let to_ms = |t: u64| ((u128::from(t) * u128::from(MOVIE_TIMESCALE) + scale / 2) / scale) as u64;
+    let converted = chapters
+        .iter()
+        .map(|&(title, start)| (title, to_ms(start)))
+        .collect();
+    (converted, total_ms, MOVIE_TIMESCALE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_chapter_falls_back_to_milliseconds() {
+        let rate = 48_000u32;
+        let hour = u64::from(rate) * 3600;
+        let chapters = [("一", 0), ("二", hour)];
+        // 第二章 25 小时：按采样率计时放不下
+        let total = hour * 26;
+        let (fitted, total2, scale) = fit_timescale(&chapters, total, rate, 26 * 3_600_000);
+        assert_eq!(scale, MOVIE_TIMESCALE);
+        assert_eq!(fitted, [("一", 0), ("二", 3_600_000)]);
+        assert_eq!(total2, 26 * 3_600_000);
+        assert!(crate::chapter_spans(&fitted, total2, scale).is_ok());
+        // 正常长度保持采样率计时
+        let (same, t, s) = fit_timescale(&chapters, hour * 3, rate, 3 * 3_600_000);
+        assert_eq!((same.as_slice(), t, s), (&chapters[..], hour * 3, rate));
+        assert!(crate::chapter_spans(&chapters, hour * 26, rate).is_err());
     }
 }

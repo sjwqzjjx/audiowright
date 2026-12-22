@@ -17,7 +17,7 @@ struct FakeSynthesizer: SpeechSynthesizer {
     var delay: Duration = .milliseconds(10)
     var samplesPerChar: Int = 240
 
-    func synthesize(_ job: WorkerJob) async throws -> [Float] {
+    func synthesize(_ job: WorkerJob, firstAudio: @escaping FirstAudio) async throws -> [Float] {
         if job.text.contains("FAIL") { throw Failure() }
         let total = job.text.contains("SLOW") ? delay * 50 : delay
         let tick = Duration.milliseconds(10)
@@ -28,6 +28,7 @@ struct FakeSynthesizer: SpeechSynthesizer {
             waited += tick
         }
         try Task.checkCancellation()
+        await firstAudio()
         return [Float](repeating: 0.25, count: job.text.count * samplesPerChar)
     }
 }
@@ -218,6 +219,10 @@ final class FakeWorker: WorkerHandle, @unchecked Sendable {
 
     func waitForTermination() async -> Bool {
         await terminations.wait { $0 >= 1 }
+    }
+
+    func emit(_ message: WorkerToScheduler) {
+        continuation.yield(.message(message, payload: Data()))
     }
 
     func emitReady(voices: [String] = ["ryan", "vivian"], languages: [String] = ["chinese", "english"]) {

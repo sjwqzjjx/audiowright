@@ -76,11 +76,14 @@ impl Project {
         if self.characters()?.iter().any(|c| c.name == name) {
             return Err(ProjectError::Invalid(format!("已经有叫“{name}”的角色")));
         }
-        self.conn.execute(
+        let tx = self.edit("新增角色")?;
+        tx.execute(
             "INSERT INTO character (book_id, name, aliases_json, gender, age) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![self.book_id, name, aliases_to_json(&[]), gender.as_str(), age.as_str()],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
     }
 }
 
@@ -112,7 +115,7 @@ impl Project {
         if old.as_deref() == voice {
             return Ok(0);
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.edit("更换角色声音")?;
         tx.execute(
             "UPDATE character SET voice_id = ?1 WHERE id = ?2",
             params![voice, id],
@@ -132,7 +135,7 @@ impl Project {
         character_id: i64,
     ) -> Result<u32, ProjectError> {
         self.ensure_character(character_id)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.edit("指定说话人")?;
         let n = tx.execute(
             &format!(
                 "UPDATE segment SET character_id = ?1, {STALE_SET} WHERE id = ?2 \
@@ -141,7 +144,7 @@ impl Project {
             params![character_id, segment_id],
         )?;
         let found = tx.execute(
-            "UPDATE segment SET speaker_locked = 1 WHERE id = ?1 AND kind IN ('Narration', 'Dialogue')",
+            "UPDATE segment SET speaker_locked = 1, speaker_source = 'manual' WHERE id = ?1 AND kind IN ('Narration', 'Dialogue')",
             [segment_id],
         )?;
         if found == 0 {
@@ -149,6 +152,7 @@ impl Project {
                 "找不到这一句，或这一句不能设置说话人".into(),
             ));
         }
+        self.refresh_readings(&tx, &[segment_id])?;
         refresh_line_counts(&tx, self.book_id)?;
         tx.commit()?;
         Ok(count(n))
@@ -179,11 +183,11 @@ impl Project {
     /// 把这些台词句的说话人改成 `to`（跳过锁定句和非台词句），改完的句子锁定。返回改了几句。
     pub fn set_speaker_for_segments(&self, ids: &[i64], to: i64) -> Result<u32, ProjectError> {
         self.ensure_character(to)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.edit("批量改角")?;
         let mut changed = 0;
         {
             let mut stmt = tx.prepare_cached(&format!(
-                "UPDATE segment SET character_id = ?1, speaker_locked = 1, {STALE_SET} \
+                "UPDATE segment SET character_id = ?1, speaker_locked = 1, speaker_source = 'manual', {STALE_SET} \
                  WHERE id = ?2 AND kind = 'Dialogue' AND speaker_locked = 0 \
                  AND chapter_id IN (SELECT id FROM chapter WHERE book_id = ?3)"
             ))?;
@@ -191,6 +195,7 @@ impl Project {
                 changed += stmt.execute(params![to, id, self.book_id])?;
             }
         }
+        self.refresh_readings(&tx, ids)?;
         refresh_line_counts(&tx, self.book_id)?;
         tx.commit()?;
         Ok(count(changed))
@@ -207,6 +212,9 @@ impl Project {
         if !(0.0..=1.0).contains(&intensity) {
             return Err(ProjectError::Invalid("情绪强度要在 0 到 1 之间".into()));
         }
+        let tx = self.edit("调整情绪")?;
+        let base = intensity;
+        let intensity = crate::refine::effective(&self.text_identity(id)?.performance, base);
         let row: Option<(String, Option<String>, Option<f64>)> = self
             .conn
             .query_row(
@@ -229,10 +237,11 @@ impl Project {
             });
         let stale = if same { "" } else { STALE_SET };
         let sep = if same { "" } else { ", " };
-        self.conn.execute(
-            &format!("UPDATE segment SET emotion = ?1, intensity = ?2{sep}{stale} WHERE id = ?3"),
-            params![emotion.as_str(), f64::from(intensity), id],
+        tx.execute(
+            &format!("UPDATE segment SET emotion_locked=1,emotion_source='manual',base_intensity=?4,emotion = ?1, intensity = ?2{sep}{stale} WHERE id = ?3"),
+            params![emotion.as_str(), f64::from(intensity), id, base],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }

@@ -12,6 +12,7 @@ mod casting;
 mod casting_types;
 mod characters;
 mod cloud;
+mod editing;
 mod engine;
 mod errors;
 mod events;
@@ -33,18 +34,20 @@ pub use audio_errors::AudioError;
 pub use book_mode::NarrationMode;
 pub use cache::CacheUsage;
 pub use casting::{
-    ApplyCastingResult, CastingDecision, CastingError, CastingEvent, CastingJobInfo,
-    CastingJobState, CastingListener, CastingMetrics, CastingReview, CastingRisk, CastingRunner,
-    CastingScope, MergeSuggestion, RecentLine, ReviewCharacter, VoiceAssignOptions,
+    ApplyCastingResult, CastingBatchMetrics, CastingDecision, CastingError, CastingEvent,
+    CastingJobInfo, CastingJobState, CastingListener, CastingMetrics, CastingReview, CastingRisk,
+    CastingRunner, CastingScope, MergeSuggestion, RecentLine, ReviewCharacter, VoiceAssignOptions,
 };
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
     voice_catalog, voice_catalog_for, voice_supports_emotion,
 };
 pub use cloud::{
-    CloudCostEstimate, CloudRenderOptions, CloudSpendInfo, VOLC_DEFAULT_PRICE_MICRO_PER_10K,
-    VolcTtsConfig, format_micro_yuan, volc_default_price_micro_yuan_per_10k_chars, volc_tts_engine,
+    CloudChargeInfo, CloudCostEstimate, CloudRenderMetrics, CloudRenderOptions, CloudSpendInfo,
+    VOLC_DEFAULT_PRICE_MICRO_PER_10K, VolcTtsConfig, format_micro_yuan,
+    volc_default_price_micro_yuan_per_10k_chars, volc_tts_engine,
 };
+pub use editing::{EditStatus, Performance, RangeAnchor, ReadingRule, SceneInfo, TextIdentity};
 pub use engine::{EngineError, TtsAudio, TtsEngine, TtsRequest};
 pub use errors::{ImportError, ProjectError};
 pub use events::{CoreEvent, CoreEventListener};

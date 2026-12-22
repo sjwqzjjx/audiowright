@@ -93,6 +93,9 @@ fn switching_mode_marks_ready_dialogue_stale() {
 fn drop_columns(conn: &Connection, version: u32) {
     conn.execute_batch(
         "ALTER TABLE casting_job DROP COLUMN plan_version;
+         DROP TRIGGER IF EXISTS casting_lock_changed;
+         DROP TABLE casting_redo_chapter;
+         ALTER TABLE chapter DROP COLUMN casting_epoch;
          ALTER TABLE book DROP COLUMN narration_mode;
          ALTER TABLE book DROP COLUMN casting_consent_host;",
     )
@@ -165,7 +168,7 @@ fn snapshot(conn: &Connection) -> Snap {
 /// 从 v4、v5、v6、v7 升到当前版本：没有角色说话的书是单人，已有角色台词的书是多人。
 #[test]
 fn migrate_v4_to_v7_into_v8_keep_data() {
-    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(SCHEMA_VERSION, 13);
     for from in [4, 5, 6, 7] {
         for with_cast in [false, true] {
             let (_dir, path) = open_sample();

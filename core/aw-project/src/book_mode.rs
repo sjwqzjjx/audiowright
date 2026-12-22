@@ -48,7 +48,7 @@ impl Project {
         if self.narration_mode()? == mode {
             return Ok(0);
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.edit("切换朗读模式")?;
         tx.execute(
             "UPDATE book SET narration_mode = ?1 WHERE id = ?2",
             params![mode.as_str(), self.book_id],

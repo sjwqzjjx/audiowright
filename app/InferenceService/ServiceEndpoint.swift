@@ -81,6 +81,15 @@ final class ServiceEndpoint: NSObject, InferenceServiceXPC, Sendable {
         Task { box.callback(Self.encodeStatus(await scheduler.status())) }
     }
 
+    func unloadIdleWorkers(reply: @escaping (_ unloaded: Int) -> Void) {
+        let box = Reply(callback: reply)
+        guard let scheduler else {
+            box.callback(0)
+            return
+        }
+        Task { box.callback(await scheduler.unloadIdleWorkers()) }
+    }
+
     // MARK: - 编码
 
     private func fail(_ box: Reply<(Data?, Data?, Data?) -> Void>, _ error: InferenceError) {

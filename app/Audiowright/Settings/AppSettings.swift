@@ -60,6 +60,8 @@ final class AppSettings {
     /// persist 为 false 时只改内存（界面冒烟用，不写用户偏好）。
     init(defaults: UserDefaults = .standard, persist: Bool = true) {
         self.defaults = defaults
+        // 已统一由地址和模型名决定接口，保留原有配置和密钥。
+        if persist { defaults.removeObject(forKey: "aw.casting.engine") }
         self.persist = persist
         themeID = ThemePreset.find(defaults.string(forKey: Self.themeKey))?.id ?? ThemePreset.graphite.id
         isDark = defaults.object(forKey: Self.darkKey) as? Bool ?? true

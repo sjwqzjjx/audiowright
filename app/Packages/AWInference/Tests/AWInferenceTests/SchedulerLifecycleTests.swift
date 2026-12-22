@@ -339,7 +339,8 @@ struct SchedulerLifecycleTests {
     }
 
     @Test func criticalLimitsToOneLaneThenRecovers() async throws {
-        let h = try await makeHarness(models: [Self.large], limitMB: 32768)
+        // 压力恢复窗口短于正常首块期限，避免把压力恢复和合成超时混在一起。
+        let h = try await makeHarness(models: [Self.large], limitMB: 32768, pressureRecovery: .seconds(10))
         let workers = try await busyWorkers(h, ["r1", "r2", "r3", "r4"])
 
         await h.scheduler.memoryPressure(.critical)
@@ -354,7 +355,7 @@ struct SchedulerLifecycleTests {
         #expect(await workers[0].waitForSynthesize(count: 2))
         #expect(workers[0].synthesizedIDs.last == "r5")
 
-        await h.advance(299)
+        await h.advance(9)
         #expect(await h.scheduler.status().lanes == 1)
         #expect(h.launcher.launched.count == 4)
         try await complete(h, workers[0])

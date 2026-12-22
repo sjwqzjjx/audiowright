@@ -82,7 +82,8 @@ extension SchedulerLifecycleTests {
         #expect(second.terminateCount == 0)
         await h.advance(1)
         let failure = try #require(await h.result("a")?.failure)
-        #expect(failure.kind == .synthesisFailed && failure.message.contains("超时"))
+        // 超时单独成类：App 映射成 EngineError.TimedOut，Rust 渲染器不再重试
+        #expect(failure.kind == .timedOut && failure.message.contains("超时"))
         #expect(second.terminateCount == 1)
         #expect(h.launcher.launched.count == 2)
         await h.finish()
@@ -123,7 +124,7 @@ extension SchedulerLifecycleTests {
         try #require(await replacement.waitForSynthesize(count: 1))
         await h.advance(5)
         replacement.emitFailed(for: "a", error: InferenceError(.cancelled, "已取消"))
-        #expect(await h.result("a")?.failure?.kind == .synthesisFailed)
+        #expect(await h.result("a")?.failure?.kind == .timedOut)
         #expect(h.launcher.launched.count == 2)
         #expect(replacement.terminateCount == 1)
         await h.finish()

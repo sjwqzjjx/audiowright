@@ -3,31 +3,44 @@
 
 //! `.awproj` 项目包：SQLite 表结构、建项目、打开、按章分页读句子、改文字和词典。
 
+mod billing;
 mod book_mode;
 mod book_settings;
 mod book_voice;
 mod casting_apply;
+mod casting_drafts;
+mod casting_invalidate;
 mod casting_store;
 mod characters;
 mod cloud;
 mod create;
 mod error;
+mod history;
 mod lexicon;
+mod refine;
+mod scenes;
+#[doc(hidden)]
+pub use history::override_history_byte_limit;
+pub use history::{EditStatus, TextIdentity};
+pub use refine::{Performance, ReadingRule};
+pub use scenes::{Anchor, Scene};
 mod model;
 mod preview;
 mod project;
 mod read;
+mod ready_check;
 mod render_query;
 mod render_state;
 mod schema;
 mod segments;
 mod write;
 
+pub use billing::{CloudOutcome, PendingCloudCharge};
 pub use book_mode::NarrationMode;
 pub use casting_apply::{
     ApplyPlan, ApplyStats, AssignVoices, PlanCharacter, PlanLine, VoiceCandidate,
 };
-pub use casting_store::{CastingJobRow, DraftCharacter, DraftLine};
+pub use casting_store::{BatchTarget, CastingJobRow, DraftCharacter, DraftLine, ENGINE_SEPARATOR};
 pub use characters::CharacterInfo;
 pub use cloud::{CloudSpend, VoiceRow};
 pub use create::{NARRATOR, create_project};

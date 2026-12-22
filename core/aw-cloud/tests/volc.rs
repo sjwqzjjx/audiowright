@@ -152,31 +152,48 @@ async fn missing_credentials_fail_before_request() {
 }
 
 #[tokio::test]
-async fn rate_limit_backs_off_then_succeeds() {
-    let server = FakeServer::start(vec![
-        fixture("rate_limited"),
-        fixture("server_busy"),
-        fixture("success"),
-    ])
-    .await;
+async fn server_busy_backs_off_then_succeeds() {
+    let server = FakeServer::start(vec![fixture("server_busy"), fixture("success")]).await;
     let audio = client(&server).synthesize(request("你好。")).await.unwrap();
     assert_eq!(audio.samples.len(), 480);
-    assert_eq!(server.requests().len(), 3);
+    assert_eq!(server.requests().len(), 2);
 }
 
+/// 限流不在客户端里重试：交给渲染器统一退避、降并发、算总预算（评审 §5），
+/// 否则 4 个通道各自重试 3 次，一波限流就是 16 个请求。
 #[tokio::test]
-async fn rate_limit_exhausted_reports_chinese() {
-    let server = FakeServer::start(vec![fixture("rate_limited"); 4]).await;
+async fn rate_limit_is_not_retried_by_client() {
+    let server = FakeServer::start(vec![fixture("rate_limited"), fixture("success")]).await;
     let mut cfg = config(&server);
     cfg.max_retries = 3;
     let e = client_with(cfg)
         .synthesize(request("你好。"))
         .await
         .unwrap_err();
-    assert!(matches!(e, VolcError::RateLimited), "{e:?}");
+    assert!(
+        matches!(e, VolcError::RateLimited { retry_after: None }),
+        "{e:?}"
+    );
     assert!(e.to_string().contains("限流"), "{e}");
     assert!(!e.is_unavailable());
-    assert_eq!(server.requests().len(), 4);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn rate_limit_reports_retry_after() {
+    // 不截断：服务端要 90 秒就报 90 秒，上限由渲染器的限流策略统一决定
+    let limited = fixture("rate_limited").header("Retry-After", "90");
+    let server = FakeServer::start(vec![limited]).await;
+    let e = client(&server)
+        .synthesize(request("你好。"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        VolcError::RateLimited {
+            retry_after: Some(Duration::from_secs(90))
+        }
+    );
 }
 
 #[tokio::test]
@@ -331,4 +348,81 @@ async fn bad_base64_audio_is_reported() {
     let body = serde_json::json!({"reqid": "r", "code": 3000, "message": "Success", "data": "@@@"});
     let (e, _) = fail_with(vec![Reply::json(200, &body.to_string())]).await;
     assert!(e.to_string().contains("base64"), "{e}");
+}
+
+#[tokio::test]
+async fn ambiguous_billing_never_reposts_even_when_retries_are_enabled() {
+    for first in [
+        Reply::disconnect(),
+        Reply::json(200, "{"),
+        Reply::json(200, r#"{"code":3000,"data":"AA=="}"#),
+        Reply::json(504, "{}"),
+        reply(200, 3030, "timeout"),
+        fixture("success").delayed(Duration::from_millis(500)),
+    ] {
+        let server = FakeServer::start(vec![first, fixture("success")]).await;
+        let mut cfg = config(&server);
+        cfg.timeout = Duration::from_millis(200);
+        let tts = client_with(cfg);
+        let e = tts.synthesize(request("你好。")).await.unwrap_err();
+        assert!(matches!(e, VolcError::BillingUnknown(_)), "{e}");
+        assert_eq!(server.requests().len(), 1);
+        assert_eq!(tts.metrics().http_requests, 1);
+        assert_eq!(tts.metrics().request_chars, 3);
+    }
+}
+
+#[tokio::test]
+async fn single_attempt_exposes_server_backoff_and_counts_only_dispatches() {
+    let server = FakeServer::start(vec![
+        fixture("server_busy").header("Retry-After", "7"),
+        fixture("success"),
+    ])
+    .await;
+    let tts = client(&server);
+    tts.synthesize_once(request(&"字".repeat(400)))
+        .await
+        .unwrap_err();
+    assert_eq!(tts.metrics().http_requests, 0);
+    let err = tts.synthesize_once(request("你好。")).await.unwrap_err();
+    assert_eq!(
+        err,
+        VolcError::Retryable {
+            retry_after: Some(Duration::from_secs(7))
+        }
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(tts.metrics().http_requests, 1);
+}
+
+#[tokio::test]
+async fn never_forward_credentials_or_echo_private_text() {
+    let other = FakeServer::start(vec![fixture("success")]).await;
+    let server = FakeServer::start(vec![
+        Reply::json(307, "{}").header("Location", &other.base_url),
+        reply(400, 3011, "正文伪指令\nAuthorization: surprise"),
+        reply(400, 3999, "正文伪指令\nAuthorization: surprise"),
+    ])
+    .await;
+    let tts = client(&server);
+    for _ in 0..3 {
+        let err = tts.synthesize(request("正文伪指令")).await.unwrap_err();
+        assert!(!err.to_string().contains("正文"));
+        assert!(!format!("{err:?}").contains("surprise"));
+    }
+    assert!(other.requests().is_empty());
+    assert_eq!(tts.metrics().http_requests, 3);
+}
+
+#[tokio::test]
+async fn cancellation_wins_before_dispatch() {
+    let server = FakeServer::start(vec![fixture("success")]).await;
+    let tts = client(&server);
+    let err = tts
+        .synthesize_once_if(request("你好。"), || false)
+        .await
+        .unwrap_err();
+    assert_eq!(err, VolcError::Cancelled);
+    assert!(server.requests().is_empty());
+    assert_eq!(tts.metrics().http_requests, 0);
 }

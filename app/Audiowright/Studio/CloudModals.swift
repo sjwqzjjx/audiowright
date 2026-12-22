@@ -33,18 +33,27 @@ struct CastingConsentModal: View {
                     }
                     bullet("范围：\(request.rangeLabel)。分批发送正文（含旁白和台词）及已识别的角色名单。")
                 }
+                bullet("如开启疑点自动复核，每批可能向同一接口追加一次范围内的复核请求。")
                 bullet("不会发送：书名、作者、文件路径、你的其他书。")
                 bullet("用途：识别每句台词是谁说的、带什么情绪。服务方如何保存数据以它的条款为准。")
-                bullet(model.castingConsent?.scope == .book
-                       ? "本机记住这本书的授权。接口地址或模型变化时会重新确认。"
-                       : "仅授权本次发送，不会自动授权全书。")
+                if let request = model.castingConsent, request.scope != .book {
+                    bullet("本次只发送上面列出的范围。选择“\(request.onceTitle)”后，下次仍会询问。")
+                }
+                bullet("选择“整书沿用”后，本机将记住本书的授权。以后按章、全书或续跑都不再询问，换接口或模型会重新确认。")
             }
             HStack {
                 Spacer()
                 Button("取消") { model.declineCastingConsent() }.buttonStyle(GhostButtonStyle())
                 if let request = model.castingConsent {
-                    Button("同意并开始") { Task { await model.confirmCastingConsent(id: request.id) } }
-                        .buttonStyle(PrimaryButtonStyle())
+                    if request.scope == .book {
+                        Button("整书沿用并开始") { Task { await model.confirmCastingConsent(id: request.id) } }
+                            .buttonStyle(PrimaryButtonStyle())
+                    } else {
+                        Button("整书沿用") { Task { await model.confirmCastingConsent(id: request.id, rememberForBook: true) } }
+                            .buttonStyle(GhostButtonStyle())
+                        Button(request.onceTitle) { Task { await model.confirmCastingConsent(id: request.id) } }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
                 }
             }
         }

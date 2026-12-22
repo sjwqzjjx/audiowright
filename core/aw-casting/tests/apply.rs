@@ -274,7 +274,11 @@ fn merge_chain_keeps_every_name_and_alias_at_the_final_target() {
             batch_no: 0,
         }],
         &characters,
-        (ch, 1),
+        aw_project::BatchTarget {
+            chapter_id: ch,
+            epoch: p.chapter_casting_epoch(ch).unwrap(),
+            next_batch: Some(1),
+        },
     )
     .unwrap();
     p.update_casting_job(aw_project::CastingState::PendingReview, None, None)
@@ -360,24 +364,89 @@ fn manual_locks_after_inference_exclude_drafts_and_empty_roles() {
     }
 }
 
+/// 标签与台词是不同的句子。改标签后原章不能应用，补跑只请求改过的章。
 #[test]
-fn changed_text_blocks_both_review_and_crash_resume_before_inference() {
+fn changed_speaker_tag_requires_recast_before_applying() {
     let dir = tempfile::tempdir().unwrap();
-    let path = cast(dir.path());
+    let path = common::make_book(dir.path(), 2, 4);
+    let run = |resume, who: &'static [&'static str]| {
+        let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(common::auto_responder(who)));
+        let (listener, rx) = events();
+        let _runner = if resume {
+            CastingRunner::resume(
+                &path,
+                llm.clone(),
+                "fake",
+                listener,
+                CastingConfig::default(),
+            )
+        } else {
+            CastingRunner::start(
+                &path,
+                CastingScope::Book,
+                llm.clone(),
+                "fake",
+                listener,
+                CastingConfig::default(),
+            )
+        }
+        .unwrap();
+        assert!(matches!(
+            wait_terminal(&rx).last(),
+            Some(aw_casting::CastingEvent::ReadyForReview { .. })
+        ));
+        llm.requests()
+    };
+    assert_eq!(run(false, &["林舟", "苏晴"]).len(), 4);
     let p = Project::open(&path).unwrap();
-    let id = p.casting_drafts().unwrap()[0].segment_id;
-    p.update_segment_text(id, "“另一句话。”").unwrap();
+    let ch = p.chapters().unwrap()[0].id;
+    let segments = p.segments(ch, 0, 100).unwrap();
+    let tag = segments
+        .iter()
+        .find(|s| s.text_raw.contains("林舟说"))
+        .unwrap();
+    let line = segments
+        .iter()
+        .find(|s| s.kind == SegmentKind::Dialogue)
+        .unwrap();
+    p.update_segment_text(tag.id, "苏晴说：").unwrap();
     drop(p);
     let p = Project::open(&path).unwrap();
-    let err = apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap_err();
-    assert!(err.to_string().contains("重新选角"));
+    assert!(apply_review(&p, &ReviewDecision::default(), &ctx()).is_err());
+    assert_eq!(p.segment(line.id).unwrap().character_id, line.character_id);
+    assert_eq!(p.casting_redo_chapters().unwrap(), vec![ch]);
+    let other = p.casting_drafts().unwrap();
+    assert_eq!(other.len(), 4);
+    assert!(
+        other
+            .iter()
+            .all(|d| p.segment(d.segment_id).unwrap().chapter_id != ch)
+    );
+    let requests = run(true, &["苏晴", "林舟"]);
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| !r.user.contains("第1章第")));
+    assert!(p.casting_redo_chapters().unwrap().is_empty());
+    let fresh = p.casting_drafts().unwrap();
+    assert!(other.iter().all(|d| fresh.contains(d)));
     let llm = Arc::new(FakeLlm::scripted(vec![]));
-    let (listener, _rx) = events();
-    let result = CastingRunner::resume(&path, llm.clone(), listener, CastingConfig::default());
-    assert!(matches!(result, Err(CastingError::Project(_))));
+    let (listener, _) = events();
+    let result = CastingRunner::resume(
+        &path,
+        llm.clone(),
+        "fake",
+        listener,
+        CastingConfig::default(),
+    );
+    assert!(matches!(result, Err(CastingError::NothingToResume)));
     assert!(llm.requests().is_empty());
-    aw_casting::discard_casting(&p).unwrap();
-    assert!(p.casting_job().unwrap().is_none());
+    apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
+    let su = p
+        .characters()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "苏晴")
+        .unwrap();
+    assert_eq!(p.segment(line.id).unwrap().character_id, Some(su.id));
 }
 
 #[test]

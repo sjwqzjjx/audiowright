@@ -11,6 +11,10 @@ extension Scheduler {
     /// 执行超时和进程崩溃合计最多重试一次。
     static let maxAttempts = 2
 
+    /// 重试后仍超时的报错（类别 `.timedOut`）。App 把它映射成 `EngineError.TimedOut`，
+    /// Rust 渲染器据此不再重试（否则两层重试相乘）。
+    static let timeoutMessage = "合成超时，工作进程已回收"
+
     /// 进程真正退出后才释放通道。强制回收时也在这里结束取消或重排超时请求。
     func workerExited(_ workerID: Int, status: Int32) {
         guard let worker = workers.removeValue(forKey: workerID) else { return }
@@ -20,7 +24,7 @@ extension Scheduler {
         if worker.state == .loading {
             handleLoadFailure(worker.model.id, reason: "加载时工作进程退出（状态 \(status)）")
         } else if let id = worker.requestID {
-            resolveInterruptedRequest(id, status: status)
+            resolveInterruptedRequest(id, status: status, waitingForAudio: worker.timing?.firstAudio == nil)
         }
         dispatch()
     }
@@ -38,7 +42,7 @@ extension Scheduler {
                    with: InferenceError(.modelLoadFailed, "模型 \(model.rawValue) \(reason)"))
     }
 
-    private func resolveInterruptedRequest(_ id: String, status: Int32) {
+    private func resolveInterruptedRequest(_ id: String, status: Int32, waitingForAudio: Bool) {
         guard var item = pending[id] else { return }
         if item.interruption == .cancelled {
             pending.removeValue(forKey: id)
@@ -49,7 +53,7 @@ extension Scheduler {
         if configError != nil || current == nil || item.attempts >= Self.maxAttempts {
             pending.removeValue(forKey: id)
             let failure = item.interruption == .timedOut
-                ? InferenceError(.synthesisFailed, "合成超时，工作进程已回收")
+                ? InferenceError(.timedOut, waitingForAudio ? "首音频块超时，工作进程已回收" : Self.timeoutMessage)
                 : InferenceError(.workerCrashed, "工作进程异常退出（状态 \(status)）")
             item.reply.resume(returning: .failure(configError ?? failure))
             return
@@ -89,12 +93,18 @@ extension Scheduler {
         for workerID in victims { retire(workerID) }
     }
 
-    func handlePressure(_ level: MemoryPressureLevel) {
-        let idle = workers.values.filter { $0.state == .idle }.map(\.id).sorted()
+    /// 结束所有空闲（没有在途请求）的工作进程，返回个数。内存压力和“卸载空闲进程”共用。
+    func stopIdleWorkers() -> Int {
+        let idle = workers.values.filter { $0.state == .idle && $0.requestID == nil }.map(\.id).sorted()
         for workerID in idle { stopWorker(workerID) }
+        return idle.count
+    }
+
+    func handlePressure(_ level: MemoryPressureLevel) {
+        let stopped = stopIdleWorkers()
         switch level {
         case .warning:
-            schedulerLog.notice("内存压力 warning：结束 \(idle.count) 个空闲进程")
+            schedulerLog.notice("内存压力 warning：结束 \(stopped) 个空闲进程")
             if pressureUntil != nil { pressureUntil = now() + pressureRecovery }
         case .critical:
             schedulerLog.notice("内存压力 critical：有效通道限为 1")

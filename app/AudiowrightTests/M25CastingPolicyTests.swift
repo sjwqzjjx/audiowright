@@ -52,11 +52,47 @@ final class M25CastingPolicyTests: XCTestCase {
         settings.defaults.set(false, forKey: AppSettings.castingLowEffortKey)
         XCTAssertFalse(settings.castingEndpoint.lowEffort)
         XCTAssertFalse(settings.castingEndpoint.isLocalService)
-        for host in ["localhost", "localhost.", "127.0.0.1", "127.0.0.2", "[::1]", "[::ffff:127.0.0.1]", "mac.local"] {
+        for host in ["localhost", "localhost.", "127.0.0.1", "127.0.0.2", "[::1]", "[::ffff:127.0.0.1]", "api.localhost"] {
             XCTAssertTrue(CastingEndpoint(baseURL: "http://\(host):8080/v1", model: "m").isLocalService, host)
         }
+        XCTAssertTrue(CastingEndpoint(baseURL: "", model: "").isLocalService, "未配置按本机")
         XCTAssertEqual(CastingEndpoint.origin(of: "http://[::1]/v1"), "http://[::1]:80")
         XCTAssertNil(CastingEndpoint.origin(of: "https://example.org@wrong.example.org/v1"))
+    }
+
+    /// `.local` 是局域网 mDNS 主机，常常是另一台机器；只有本机自己的名字才算本机。
+    func testMdnsAndSingleLabelHostsAreRemoteUnlessItIsThisMac() {
+        let own: Set<String> = ["this-mac.local", "this-mac"]
+        func local(_ host: String) -> Bool {
+            CastingEndpoint(baseURL: "http://\(host):8080/v1", model: "m").isLocalService(machineNames: own)
+        }
+        for host in ["other-mac.local", "studio", "other-mac.local.", "192.168.1.20", "[fe80::1]", "llm.example.org"] {
+            XCTAssertFalse(local(host), host)
+        }
+        for host in ["this-mac.local", "THIS-MAC.local", "this-mac", "this-mac.local.", "localhost", "127.0.0.1", "[::1]"] {
+            XCTAssertTrue(local(host), host)
+        }
+        // 本机名只给出带 .local 的形式时，去掉后缀的单段名也算本机，反之亦然。
+        XCTAssertTrue(CastingEndpoint(baseURL: "http://this-mac:1/v1", model: "m")
+            .isLocalService(machineNames: ["this-mac.local"]))
+        XCTAssertTrue(CastingEndpoint(baseURL: "http://this-mac.local:1/v1", model: "m")
+            .isLocalService(machineNames: ["this-mac"]))
+        XCTAssertFalse(CastingEndpoint(baseURL: "http://mac.local:1/v1", model: "m").isLocalService(machineNames: []))
+    }
+
+    /// 主线程只读缓存：没在后台取到完整本机名之前，用不查 DNS 的 gethostname 结果判断。
+    func testMachineNamesUseCacheAndQuickFallback() async {
+        LocalMachineNames.resetForTesting()
+        let quick = LocalMachineNames.quick
+        XCTAssertFalse(quick.isEmpty, "gethostname 至少给出一个名字")
+        XCTAssertEqual(LocalMachineNames.current, quick, "后台还没取到时只用不查 DNS 的名字")
+        await LocalMachineNames.prefetch().value
+        XCTAssertTrue(LocalMachineNames.current.isSuperset(of: quick))
+        // 本机名判定本机（用当前缓存，不在主线程查 DNS）
+        let own = try? XCTUnwrap(quick.first)
+        if let own {
+            XCTAssertTrue(CastingEndpoint(baseURL: "http://\(own):8080/v1", model: "m").isLocalService)
+        }
     }
 
     func testConfirmationCannotMoveToAnotherModelOrWindow() async throws {
@@ -101,6 +137,74 @@ final class M25CastingPolicyTests: XCTestCase {
         await model.resumeCasting()
         XCTAssertNil(model.castingConsent)
         XCTAssertTrue(casting.isRunning)
+    }
+
+    func testOneTimeChapterResumeDoesNotAuthorizeBook() async throws {
+        _ = try await open()
+        let casting = try XCTUnwrap(model.casting)
+        casting.chapterOnly = true
+        await model.beginCasting()
+        await model.confirmCastingConsent()
+        try await waitUntil("单章已开始") { self.llm.callCount > 0 }
+        casting.pause()
+        try await waitUntil("单章已暂停") { !casting.isRunning }
+        let before = llm.callCount
+        casting.chapterOnly = false
+        await model.resumeCasting()
+        XCTAssertEqual(model.castingConsent?.onceTitle, "仅确认本次")
+        XCTAssertEqual(llm.callCount, before)
+        await model.confirmCastingConsent()
+        try await waitUntil("单章续跑") { self.llm.callCount > before }
+        XCTAssertNil(casting.store.castingConsentHost)
+        await casting.cancel()
+        try await waitUntil("取消单章任务") { casting.phase == .idle }
+        await model.beginCasting()
+        XCTAssertEqual(model.castingConsent?.scope, .book)
+        model.declineCastingConsent()
+    }
+
+    /// 续跑时可明确选择整书沿用。
+    func testResumeConsentIsRemembered() async throws {
+        _ = try await open()
+        await model.beginCasting()
+        await model.confirmCastingConsent()
+        let casting = try XCTUnwrap(model.casting)
+        try await waitUntil("假引擎收到请求") { self.llm.callCount > 0 }
+        casting.pause()
+        try await waitUntil("选角已暂停") { !casting.isRunning }
+        // 清掉本书记录，模拟只确认过续跑
+        let store = try XCTUnwrap(model.project)
+        await store.writeConsentHost(nil)
+        await model.resumeCasting()
+        XCTAssertNotNil(model.castingConsent)
+        await model.confirmCastingConsent(rememberForBook: true)
+        XCTAssertEqual(store.castingConsentHost, "https://llm.example.org:443")
+        try await waitUntil("续跑已开始") { casting.isRunning }
+        casting.pause()
+        try await waitUntil("又暂停了") { !casting.isRunning }
+        await model.resumeCasting()
+        XCTAssertNil(model.castingConsent, "同一来源和模型续跑不再确认")
+    }
+
+    /// 续跑换了模型：任务的引擎标签记成“原模型 ＋ 新模型”，面板能看出草稿来自不止一个模型。
+    func testResumeWithAnotherModelRecordsBothLabels() async throws {
+        _ = try await open()
+        await model.beginCasting()
+        await model.confirmCastingConsent()
+        let casting = try XCTUnwrap(model.casting)
+        try await waitUntil("假引擎收到请求") { self.llm.callCount > 0 }
+        casting.pause()
+        try await waitUntil("选角已暂停") { !casting.isRunning }
+        XCTAssertFalse(casting.mixesModels)
+        model.settings.openAIModel = "second"
+        await model.resumeCasting()
+        await model.confirmCastingConsent()
+        try await waitUntil("续跑已开始") { casting.isRunning && casting.engineLabel.contains("＋") }
+        let project = try XCTUnwrap(model.project).project
+        let job = try await Task.detached { try project.castingJob() }.value
+        XCTAssertEqual(casting.engineLabel, job?.engineLabel)
+        XCTAssertTrue(casting.engineLabel.contains("second"))
+        XCTAssertTrue(casting.mixesModels)
     }
 
     func testRemoteDoesNotDrainLocalSpeech() async throws {
@@ -176,6 +280,48 @@ final class M25CastingPolicyTests: XCTestCase {
         XCTAssertEqual(renderer.state, .paused)
         renderer.resume()
         try await waitUntil("手动继续后合成台词") { engine.requests.contains { $0.text == line.textSpoken } }
+    }
+
+    /// 远程选角期间：播放、试听、预热用同一个判定；不稳定的台词给出原因，播放器据此停下提示。
+    func testPlaybackReasonMatchesWarmupFilterDuringRemoteCasting() async throws {
+        _ = try await open(importing: true)
+        let renderer = try XCTUnwrap(model.renderer)
+        let store = renderer.store
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        let narration = try XCTUnwrap(store.segments.first { $0.kind == .narration })
+        XCTAssertNotNil(renderer.playbackBlockedReason(narration.id), "选角开始前什么都不合成")
+        await model.confirmCastingConsent()
+        XCTAssertEqual(renderer.playbackBlockedReason(line.id), "这句台词要等选角确认后再合成")
+        XCTAssertNil(renderer.playbackBlockedReason(narration.id))
+        // 别的章（没加载）的句子也要按同一判定处理
+        let other = try XCTUnwrap(store.chapters.first { $0.id != store.selectedChapterID && $0.narrate })
+        let project = store.project
+        let otherIDs = try await Task.detached { try project.segments(chapterId: other.id, offset: 0, limit: 1000).map(\.id) }.value
+        let ids = [line.id, narration.id] + otherIDs
+        let allowed = await renderer.warmupAllowed(ids)
+        await renderer.preparePlaybackChecks(ids)
+        XCTAssertEqual(allowed, ids.filter { renderer.playbackBlockedReason($0) == nil })
+        XCTAssertFalse(allowed.contains(line.id))
+        XCTAssertTrue(allowed.contains(narration.id))
+    }
+
+    /// 远程选角期间的按章试听：不会合成的句子直接跳过并计数，不在它上面干等。
+    func testPreviewSkipsLinesThatWaitForCasting() async throws {
+        _ = try await open(importing: true)
+        let renderer = try XCTUnwrap(model.renderer)
+        await model.confirmCastingConsent()
+        try await waitUntil("远程选角放开本机预热") { PreviewPlayer.blockedReason(renderer) == nil }
+        var played = 0
+        let preview = PreviewPlayer { _ in played += 1 }
+        preview.waitTimeout = .seconds(15)
+        await preview.start(store: renderer.store, renderer: renderer)
+        let ids = preview.plan.flatMap(\.segmentIds)
+        await renderer.preparePlaybackChecks(ids)
+        let blocked = ids.filter { renderer.playbackBlockedReason($0) != nil }
+        try await waitUntil("试听结束", timeout: 30) { !preview.isActive }
+        XCTAssertEqual(preview.castingSkipped, blocked.count)
+        XCTAssertEqual(played, ids.count - blocked.count)
+        XCTAssertEqual(preview.castingSkipNotice == nil, blocked.isEmpty)
     }
 
     func testLoopbackHoldsRendererWithoutOverridingManualPause() async throws {

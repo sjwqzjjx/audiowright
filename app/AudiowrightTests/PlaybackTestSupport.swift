@@ -98,10 +98,13 @@ final class HookLog {
     var hints: [Int64] = []
     var changed: [Int64] = []
     var next: (Int64) -> Int64? = { _ in nil }
+    /// 模拟渲染器不会合成某句（选角期间的台词）时给出的原因。
+    var blocked: (Int64) -> String? = { _ in nil }
 
     var hooks: PlayerHooks {
         PlayerHooks(hint: { [weak self] in self?.hints.append($0) },
                     nextChapter: { [weak self] in self?.next($0) },
-                    chapterChanged: { [weak self] in self?.changed.append($0) })
+                    chapterChanged: { [weak self] in self?.changed.append($0) },
+                    blockedReason: { [weak self] in self?.blocked($0) })
     }
 }

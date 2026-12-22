@@ -238,11 +238,20 @@ pub enum ExportFileKind {
 pub struct ExportedChapter {
     pub chapter_id: i64,
     pub title: String,
+    /// 文件内起点，单位为 48 kHz 工程帧。
+    pub start_frame: u64,
     pub start_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExportedFile {
+    /// 冻结输入时的项目修订。
+    pub revision: i64,
+    /// 48 kHz 工程总帧数。
+    pub project_frames: u64,
+    /// 输出采样率及有效 PCM 帧数，不含 AAC 前导和尾部补齐，立体声不翻倍。
+    pub sample_rate: u32,
+    pub output_frames: u64,
     pub path: String,
     pub kind: ExportFileKind,
     /// 有效音频时长（去掉 AAC 前导和尾部补齐）。

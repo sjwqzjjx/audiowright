@@ -107,6 +107,180 @@ final class RenderControllerTests: XCTestCase {
         try await waitUntil("重试后合成完") { store.segments.allSatisfy { $0.status == .ready } }
     }
 
+    /// 云端暂停只是一条提示：本机照常渲染，状态不变成“不可用”；点“继续”清掉。本机不可用仍是全局暂停。
+    func testCloudPauseKeepsLocalRenderingAndResumeClearsIt() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("开始合成") { c.state == .running || c.state == .idle }
+        c.handle([.cloudPaused(reason: .rateLimited, detail: "火山引擎限流（并发超限）", limitedRequests: 3)])
+        XCTAssertFalse(c.state.isUnavailable, "云端暂停不能把整体状态改成不可用")
+        XCTAssertEqual(c.cloudPausedMessage,
+                       CoreErrorText.cloudPause(reason: .rateLimited, detail: "火山引擎限流（并发超限）",
+                                                limitedRequests: 3))
+        XCTAssertFalse(c.needsRetry)
+        XCTAssertTrue(RenderText.line(c, store: store).contains("云端已暂停"))
+        await c.enqueueBook()
+        try await waitUntil("本机句子照常合成完") { store.segments.allSatisfy { $0.status == .ready } }
+        // 本机做完后核心发 Idle：云端句子还没做，不能说“队列已空”
+        c.handle([.idle])
+        XCTAssertEqual(c.state, .idle)
+        let idleLine = RenderText.line(c, store: store)
+        XCTAssertTrue(idleLine.contains("云端句子未完成"), idleLine)
+        XCTAssertFalse(idleLine.contains("队列已空"), idleLine)
+        c.resumeCloud()
+        XCTAssertNil(c.cloudPausedMessage)
+        XCTAssertFalse(RenderText.line(c, store: store).contains("云端已暂停"))
+
+        c.handle([.engineUnavailable(message: "推理服务连接失败：x")])
+        XCTAssertEqual(c.state, .engineUnavailable("推理服务连接失败：x"))
+        XCTAssertNil(c.cloudPausedMessage)
+    }
+
+    /// 未加载章也按实际声音判断，单句覆盖优先于书的声音。缓存可用时不依赖合成通道。
+    func testPlaybackCloudPauseUsesEffectiveVoiceAndRealCache() async throws {
+        let (store, c) = try await make(TestBooks.big(chapters: 2, sentences: 4), engine: FakeEngine())
+        let cached = try XCTUnwrap(store.segments.first { $0.kind == .narration })
+        try await waitUntil("当前章已缓存") { store.segments.allSatisfy { $0.status == .ready } }
+        let other = try XCTUnwrap(try store.project.previewPlan().last?.segmentIds)
+        XCTAssertEqual(other.count, 2)
+        XCTAssertNil(store.segment(other[0]))
+        let cloud = try XCTUnwrap(VoiceCatalog.cloud.first?.id)
+        await store.setVoiceOverride(other[0], cloud)
+        await store.setVoiceOverride(other[1], VoiceCatalog.defaultID)
+        c.handle([.cloudPaused(reason: .unavailable, detail: "测试", limitedRequests: 0), .idle])
+        // 没加载的句子不在主线程同步读库：先给“正在读取”，后台读好后按实际声音判断
+        XCTAssertEqual(c.playbackBlockedReason(other[0]), RenderController.playbackLookupPendingText)
+        await c.preparePlaybackChecks(other)
+        XCTAssertTrue(c.playbackBlockedReason(other[0])?.contains("云端") == true)
+        XCTAssertNil(c.playbackBlockedReason(other[1]))
+        let allowed = await c.warmupAllowed(other)
+        XCTAssertEqual(allowed, [other[1]])
+
+        // 只改界面读到的书声音，保留已有文件，模拟云端句已经缓存。
+        store.voiceID = cloud
+        XCTAssertNil(c.playbackBlockedReason(cached.id))
+        XCTAssertNil(c.playbackBlockedReason(other[1]))
+        c.resumeCloud()
+        XCTAssertNil(c.playbackBlockedReason(other[0]))
+        c.pause()
+        XCTAssertNotNil(c.playbackBlockedReason(other[1]))
+        XCTAssertNil(c.playbackBlockedReason(cached.id))
+    }
+
+    /// 用户手动暂停时，云端横幅的按钮只清提示，不能连本机一起放开；之后“继续渲染”会一并恢复云端。
+    func testCloudResumeDoesNotOverrideManualPause() async throws {
+        let engine = FakeEngine()
+        let (_, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("开始合成") { c.state == .running || c.state == .idle }
+        c.handle([.cloudPaused(reason: .unavailable, detail: "凭据无效", limitedRequests: 0)])
+        c.pause()
+        XCTAssertEqual(c.cloudResumeTitle, "清除提示")
+        c.resumeCloud()
+        XCTAssertNil(c.cloudPausedMessage)
+        XCTAssertEqual(c.state, .paused, "清云端提示把手动暂停放开了")
+        c.resume()
+        XCTAssertEqual(c.state, .running)
+        c.handle([.cloudPaused(reason: .unavailable, detail: "凭据无效", limitedRequests: 0)])
+        XCTAssertEqual(c.cloudResumeTitle, "继续")
+    }
+
+    /// 撤销 / 重做会内部重启渲染器：云端暂停、花费上限暂停都要保留，只有用户点“继续”才清。
+    func testReplayEditKeepsCloudPauseAndSpendLimit() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("开始合成") { c.state == .running || c.state == .idle }
+        let first = try XCTUnwrap(store.segments.first { $0.kind != .heading }).id
+        _ = try store.project.insertParagraph(before: first, text: "新加的一段。")
+        let revision = try store.project.editStatus().revision
+        c.handle([.cloudPaused(reason: .rateLimited, detail: "限流", limitedRequests: 2),
+                  .cloudSpendLimitReached(spentMicroYuan: 10, limitMicroYuan: 10, message: "到上限")])
+        let paused = try XCTUnwrap(c.cloudPausedMessage)
+        XCTAssertEqual(c.state, .paused)
+        let launches = c.launchCount
+        let ok = await c.replayEdit(revision: revision, redo: false)
+        XCTAssertTrue(ok, store.banner ?? "")
+        XCTAssertEqual(c.launchCount, launches + 1, "撤销应重启渲染器")
+        XCTAssertEqual(c.cloudPausedMessage, paused, "撤销把云端暂停清掉了")
+        XCTAssertEqual(c.spendLimitMessage, "到上限")
+        XCTAssertEqual(c.spendLimitMicro, 10)
+        XCTAssertEqual(c.state, .paused, "撤销后花费上限暂停被放开了")
+        let calls = engine.callCount
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(engine.callCount, calls, "重启后应保持暂停")
+        c.resumeAfterSpendLimit()
+        XCTAssertNil(c.spendLimitMessage)
+        XCTAssertNil(c.cloudPausedMessage)
+        XCTAssertEqual(c.state, .running)
+    }
+
+    /// 内部重启（应用选角、切换朗读模式）同样保留；换成本机声音、改云端设置会重新判定，提示清掉。
+    func testInternalRestartKeepsAlertsButUserFixClearsThem() async throws {
+        let (_, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: FakeEngine())
+        try await waitUntil("开始合成") { c.state == .running || c.state == .idle }
+        c.handle([.cloudVoiceBlocked(segments: 3, message: "云端用不了")])
+        XCTAssertEqual(c.state, .paused)
+        await c.restart()
+        XCTAssertEqual(c.cloudBlock?.segments, 3)
+        XCTAssertEqual(c.state, .paused)
+        XCTAssertTrue(c.pausedForAlert)
+        await c.replaceCloudVoicesWithLocal()
+        XCTAssertNil(c.cloudBlock)
+        XCTAssertFalse(c.pausedForAlert)
+        XCTAssertNotEqual(c.state, .paused)
+    }
+
+    /// 8 GB 档回听：暂停渲染、等在飞的句子合成完；回听结束后只恢复回听自己暂停的。
+    func testReadbackHoldPausesAndResumesOnlyItsOwnPause() async throws {
+        let engine = FakeEngine(delay: .milliseconds(60))
+        let (_, c) = try await make(TestBooks.big(chapters: 1, sentences: 40), engine: engine)
+        try await waitUntil("开始合成") { engine.callCount > 0 }
+        let drained = await c.beginReadbackHold(drainTimeout: .seconds(5))
+        XCTAssertTrue(drained)
+        XCTAssertEqual(c.state, .paused)
+        XCTAssertTrue(c.isHeldForReadback)
+        XCTAssertNotNil(c.resumeBlockedReason)
+        c.resume()
+        XCTAssertEqual(c.state, .paused, "回听期间用户的继续不能放开合成")
+        let calls = engine.callCount
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(engine.callCount, calls, "回听期间还在提交新句")
+        c.endReadbackHold()
+        XCTAssertFalse(c.isHeldForReadback)
+        XCTAssertEqual(c.state, .running)
+        try await waitUntil("回听结束后继续合成") { engine.callCount > calls }
+
+        c.pause()
+        await c.beginReadbackHold(drainTimeout: .seconds(5))
+        c.endReadbackHold()
+        XCTAssertEqual(c.state, .paused, "用户手动暂停不能被回听结束放开")
+    }
+
+    /// 低内存档回听开始：先暂停渲染并等在飞的合成完，再卸载空闲 TTS 进程；高内存档不暂停也不卸载。
+    func testReadbackHoldUnloadsIdleWorkersAfterDrain() async throws {
+        let engine = FakeEngine(delay: .milliseconds(60))
+        let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 40), engine: engine)
+        try await waitUntil("开始合成") { engine.callCount > 0 }
+        XCTAssertNil(c.readbackHold(lowMemory: false, unloadIdle: { XCTFail("高内存档不应卸载") }))
+        var seen: (RenderController.State, UInt32)?
+        let project = store.project
+        let hold = try XCTUnwrap(c.readbackHold(lowMemory: true) {
+            let rendering = (try? project.bookRenderStatus().rendering) ?? 99
+            seen = (c.state, rendering)
+        })
+        await hold.begin()
+        XCTAssertEqual(seen?.0, .paused, "卸载前应已暂停渲染")
+        XCTAssertEqual(seen?.1, 0, "卸载前应等在飞的合成结束")
+        hold.end()
+        XCTAssertEqual(c.state, .running)
+    }
+
+    func testReadbackPolicyOnlyPausesOnLowMemoryTier() {
+        let gib: UInt64 = 1024 * 1024 * 1024
+        XCTAssertTrue(ReadbackMemoryPolicy.pausesRendering(memoryLimitMB: 4096, physicalMemoryBytes: 16 * gib))
+        XCTAssertTrue(ReadbackMemoryPolicy.pausesRendering(memoryLimitMB: 6000, physicalMemoryBytes: 8 * gib))
+        XCTAssertFalse(ReadbackMemoryPolicy.pausesRendering(memoryLimitMB: 8192, physicalMemoryBytes: 16 * gib))
+    }
+
     func testQueueIsOnlyQueriedWhenDrawerVisible() async throws {
         let engine = FakeEngine()
         let (store, c) = try await make(TestBooks.small, engine: engine, structure: .volumes)

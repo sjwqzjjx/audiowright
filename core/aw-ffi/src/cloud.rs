@@ -33,7 +33,7 @@ pub fn format_micro_yuan(micro_yuan: u64) -> String {
 }
 
 /// 火山引擎配置。凭据不在这里：每次请求时按名字从 `SecretStore`（钥匙串）取。
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Clone, PartialEq, uniffi::Record)]
 pub struct VolcTtsConfig {
     /// 完整接口地址（HTTP 非流式合成接口）。代码里不写死，由设置提供。
     pub endpoint: String,
@@ -55,6 +55,12 @@ pub struct VolcTtsConfig {
     /// 语速 0.2–3。
     #[uniffi(default = 1.0)]
     pub speed_ratio: f32,
+}
+
+impl std::fmt::Debug for VolcTtsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolcTtsConfig").finish_non_exhaustive()
+    }
 }
 
 /// 渲染器的云端选项。
@@ -143,12 +149,11 @@ impl VolcSynth {
     async fn call(
         &self,
         req: &aw_render::SynthRequest,
+        charge_id: Option<String>,
+        before_send: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<aw_render::SynthAudio, aw_render::SynthError> {
         let Some(voice_type) = req.voice_id.strip_prefix(aw_render::VOLC_PREFIX) else {
-            return Err(aw_render::SynthError::Failed(format!(
-                "不是火山引擎的声音：{}",
-                req.voice_id
-            )));
+            return Err(aw_render::SynthError::Failed("不是火山引擎的声音".into()));
         };
         let emotion = self.emotion(req);
         let r = aw_cloud::VolcRequest {
@@ -158,16 +163,32 @@ impl VolcSynth {
             emotion_scale: emotion.map(|(_, s)| s),
             speed_ratio: self.speed_ratio,
         };
-        match self.client.synthesize(r).await {
+        let result = match charge_id {
+            Some(id) => self.client.synthesize_reserved(r, id, before_send).await,
+            None => self.client.synthesize_once_if(r, before_send).await,
+        };
+        match result {
             Ok(a) => Ok(aw_render::SynthAudio {
                 sample_rate: a.sample_rate,
                 model_id: "volc-tts".into(),
                 pcm_f32le: a.samples.iter().flat_map(|s| s.to_le_bytes()).collect(),
             }),
             Err(aw_cloud::VolcError::Cancelled) => Err(aw_render::SynthError::Cancelled),
-            // 客户端已对限流做完退避重试。暂停等用户继续，避免渲染器再按单句失败重试两轮。
-            Err(e @ aw_cloud::VolcError::RateLimited) => {
-                Err(aw_render::SynthError::Unavailable(e.to_string()))
+            // 客户端不重试限流：交给渲染器统一退避、降并发、算总预算，只影响云端句子。
+            Err(e @ aw_cloud::VolcError::RateLimited { retry_after }) => {
+                Err(aw_render::SynthError::RateLimited {
+                    message: e.to_string(),
+                    retry_after,
+                })
+            }
+            Err(e @ aw_cloud::VolcError::Retryable { retry_after }) => {
+                Err(aw_render::SynthError::ServiceBusy {
+                    message: e.to_string(),
+                    retry_after,
+                })
+            }
+            Err(e @ aw_cloud::VolcError::BillingUnknown(_)) => {
+                Err(aw_render::SynthError::BillingUnknown(e.to_string()))
             }
             Err(e) if e.is_unavailable() => Err(aw_render::SynthError::Unavailable(e.to_string())),
             Err(e) => Err(aw_render::SynthError::Failed(e.to_string())),
@@ -181,7 +202,16 @@ impl aw_render::Synth for VolcSynth {
         &self,
         req: aw_render::SynthRequest,
     ) -> Result<aw_render::SynthAudio, aw_render::SynthError> {
-        self.call(&req).await
+        self.call(&req, None, || true).await
+    }
+
+    async fn synthesize_cloud(
+        &self,
+        req: aw_render::SynthRequest,
+        charge_id: String,
+        before_send: Box<dyn FnOnce() -> bool + Send>,
+    ) -> Result<aw_render::SynthAudio, aw_render::SynthError> {
+        self.call(&req, Some(charge_id), before_send).await
     }
 
     /// 缓存键里的“风格”：集群、语速，加上实际发出的情绪参数（音色不支持情绪时不带）。
@@ -212,7 +242,7 @@ impl TtsEngine for VolcPreview {
             emotion: None,
             intensity: aw_render::DEFAULT_INTENSITY,
         };
-        match self.0.call(&req).await {
+        match self.0.call(&req, None, || true).await {
             Ok(a) => Ok(TtsAudio {
                 sample_rate: a.sample_rate,
                 model_id: a.model_id,
@@ -221,7 +251,17 @@ impl TtsEngine for VolcPreview {
             Err(aw_render::SynthError::Unavailable(message)) => {
                 Err(EngineError::Unavailable { message })
             }
-            Err(aw_render::SynthError::Failed(message)) => Err(EngineError::Failed { message }),
+            Err(aw_render::SynthError::ServiceBusy { message, .. })
+            | Err(aw_render::SynthError::RateLimited { message, .. }) => {
+                Err(EngineError::Unavailable {
+                    message: format!("{message}，请稍后再试"),
+                })
+            }
+            Err(
+                aw_render::SynthError::BillingUnknown(message)
+                | aw_render::SynthError::Failed(message),
+            ) => Err(EngineError::Failed { message }),
+            Err(aw_render::SynthError::TimedOut(message)) => Err(EngineError::TimedOut { message }),
             Err(aw_render::SynthError::Cancelled) => Err(EngineError::Cancelled),
         }
     }
@@ -239,8 +279,57 @@ pub fn volc_tts_engine(
     Ok(Arc::new(VolcPreview(synth)))
 }
 
+/// 本书需要人工核账的请求。编号只用于确认，渲染摘要不离开项目层。
+#[derive(Clone, uniffi::Record)]
+pub struct CloudChargeInfo {
+    pub id: String,
+    pub created_at: i64,
+    pub chars: u64,
+    pub micro_yuan: u64,
+    pub charged: bool,
+}
+
+/// 当前渲染器累计的匿名计量。金额是本地估算，计费未决项不计入确认花费。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CloudRenderMetrics {
+    pub logical_calls: u64,
+    pub retries: u64,
+    pub http_requests: u64,
+    pub request_chars: u64,
+    pub http_ms: u64,
+    pub attempt_ms: u64,
+    pub retry_wait_ms: u64,
+    pub reserved_micro_yuan: u64,
+    pub unknown_requests: u64,
+    pub unknown_micro_yuan: u64,
+    pub concurrency: u32,
+}
+
 #[uniffi::export]
 impl Renderer {
+    /// 在后台读取，等待此前调度命令生效。并行请求的耗时分别累加。
+    pub fn cloud_metrics(&self) -> Result<CloudRenderMetrics, crate::renderer::RendererError> {
+        let stats = self.inner.cloud_metrics()?;
+        let http = self
+            .volc
+            .as_ref()
+            .map(|v| v.client.metrics())
+            .unwrap_or_default();
+        Ok(CloudRenderMetrics {
+            logical_calls: stats.logical_calls,
+            retries: stats.retries,
+            http_requests: http.http_requests,
+            request_chars: http.request_chars,
+            http_ms: http.http_ms,
+            attempt_ms: stats.attempt_ms,
+            retry_wait_ms: stats.retry_wait_ms,
+            reserved_micro_yuan: stats.reserved_micro,
+            unknown_requests: stats.unknown_requests,
+            unknown_micro_yuan: stats.unknown_micro,
+            concurrency: stats.concurrency,
+        })
+    }
+
     /// 同 `start`，另带云端：`volc:` 前缀的声音交给火山引擎，本机与云端各自按自己的并发上限
     /// （本机 = `config.concurrency`，火山 = `cloud.volc.concurrency`）。
     /// 每成功合成一句云端句就记一次花费；超过本书上限时渲染暂停并推送
@@ -258,14 +347,15 @@ impl Renderer {
         let volc = match &cloud.volc {
             Some(c) => Some(Arc::new(
                 VolcSynth::new(c, secrets).map_err(|message| ProjectError::Invalid { message })?,
-            ) as Arc<dyn aw_render::Synth>),
+            )),
             None => None,
         };
         let options = aw_render::CloudOptions {
-            engine: volc,
+            engine: volc.clone().map(|v| v as Arc<dyn aw_render::Synth>),
             concurrency: cloud.volc.as_ref().map_or(0, |c| c.concurrency),
             local_only: cloud.local_only,
             price_micro_per_10k_chars: cloud.price_micro_yuan_per_10k_chars,
+            rate_limit: aw_render::RateLimitPolicy::default(),
         };
         let inner = aw_render::Renderer::start_with_cloud(
             &path,
@@ -274,7 +364,7 @@ impl Renderer {
             Arc::new(ListenerAdapter(listener)),
             config.into(),
         )?;
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self { inner, volc }))
     }
 }
 
@@ -325,7 +415,28 @@ impl Project {
         Ok(self.lock()?.set_cloud_spend_limit(limit_micro_yuan)?)
     }
 
-    /// 已花费清零。
+    /// 不包含仍在飞的请求。
+    pub fn pending_cloud_charges(&self) -> Result<Vec<CloudChargeInfo>, ProjectError> {
+        Ok(self
+            .lock()?
+            .pending_cloud_charges()?
+            .into_iter()
+            .map(|row| CloudChargeInfo {
+                id: row.id,
+                created_at: row.created_at,
+                chars: row.chars,
+                micro_yuan: row.micro,
+                charged: row.charged,
+            })
+            .collect())
+    }
+
+    /// 用户核对账单后按单笔解锁。已计费但未保存的请求只能确认已扣，不会再次入账。
+    pub fn resolve_cloud_charge(&self, id: String, charged: bool) -> Result<(), ProjectError> {
+        Ok(self.lock()?.resolve_cloud_charge(&id, charged)?)
+    }
+
+    /// 已花费清零，不解锁未核对的请求。
     pub fn reset_cloud_spent(&self) -> Result<(), ProjectError> {
         Ok(self.lock()?.reset_cloud_spent()?)
     }
@@ -343,67 +454,95 @@ mod tests {
     use super::*;
     use aw_render::Synth;
 
-    /// 走完整的调度器和火山客户端，仅在回环地址回放限流，核对实际 HTTP 请求数。
+    /// 走完整的调度器和火山客户端，仅在回环地址回放限流，核对实际 HTTP 请求数：
+    /// 只缩短退避间隔，使用生产默认预算，单句持续限流含首次共发四次。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rate_limit_has_one_retry_budget() {
-        use aw_render::{CloudOptions, RenderEvent};
+    async fn rate_limit_respects_render_budget() {
+        use aw_render::{CloudOptions, RateLimitPolicy, RenderEvent};
         use fake_http::{FakeServer, Reply};
 
-        let server = FakeServer::start(vec![Reply::json(429, "{}"); 12]).await;
-        let mut cfg = aw_cloud::VolcConfig::new(&server.base_url);
-        cfg.backoff_base = Duration::from_millis(1);
-        let fake = aw_cloud::StaticSecrets::new([
-            (cfg.app_id_name.as_str(), "test-only"),
-            (cfg.token_name.as_str(), "test-only"),
-        ]);
-        let cloud = VolcSynth {
-            client: aw_cloud::VolcTts::new(cfg, Arc::new(fake)).unwrap(),
-            speed_ratio: 1.0,
-            settings_key: String::new(),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = render_test::make_project(dir.path(), 1, 1);
-        let id = render_test::segments(&path, render_test::chapter_ids(&path)[0])[1].id;
-        let p = aw_project::Project::open(&path).unwrap();
-        p.set_segment_voice_override(id, Some("volc:BV001_streaming"))
+        for statuses in [
+            [429, 429, 429, 429],
+            [503, 503, 503, 503],
+            [503, 429, 503, 429],
+        ] {
+            let server =
+                FakeServer::start(statuses.iter().map(|&s| Reply::json(s, "{}")).collect()).await;
+            let mut cfg = aw_cloud::VolcConfig::new(&server.base_url);
+            cfg.backoff_base = Duration::from_millis(1);
+            let fake = aw_cloud::StaticSecrets::new([
+                (cfg.app_id_name.as_str(), "test-only"),
+                (cfg.token_name.as_str(), "test-only"),
+            ]);
+            let cloud = VolcSynth {
+                client: aw_cloud::VolcTts::new(cfg, Arc::new(fake)).unwrap(),
+                speed_ratio: 1.0,
+                settings_key: String::new(),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let path = render_test::make_project(dir.path(), 1, 1);
+            let id = render_test::segments(&path, render_test::chapter_ids(&path)[0])[1].id;
+            let p = aw_project::Project::open(&path).unwrap();
+            p.set_segment_voice_override(id, Some("volc:BV001_streaming"))
+                .unwrap();
+            let rec = Arc::new(render_test::Recorder::default());
+            let renderer = aw_render::Renderer::start_with_cloud(
+                &path,
+                Arc::new(render_test::FakeEngine::new(1)),
+                CloudOptions {
+                    engine: Some(Arc::new(cloud)),
+                    price_micro_per_10k_chars: 10_000,
+                    rate_limit: RateLimitPolicy {
+                        backoff_base: Duration::from_millis(2),
+                        ..RateLimitPolicy::default()
+                    },
+                    ..Default::default()
+                },
+                rec.clone(),
+                render_test::config(1),
+            )
             .unwrap();
-        let rec = Arc::new(render_test::Recorder::default());
-        let renderer = aw_render::Renderer::start_with_cloud(
-            &path,
-            Arc::new(render_test::FakeEngine::new(1)),
-            CloudOptions {
-                engine: Some(Arc::new(cloud)),
-                price_micro_per_10k_chars: 10_000,
-                ..Default::default()
-            },
-            rec.clone(),
-            render_test::config(1),
-        )
-        .unwrap();
-        renderer.enqueue_preview(vec![id]);
-        rec.wait("限流重试结束", |events| {
-            events.iter().any(|e| {
-                matches!(
-                    e,
-                    RenderEvent::EngineUnavailable { .. }
-                        | RenderEvent::SegmentFailed {
-                            will_retry: false,
-                            ..
-                        }
+            renderer.enqueue_preview(vec![id]);
+            let expected = if statuses[3] == 429 {
+                (
+                    aw_render::CloudPauseReason::RateLimited,
+                    statuses.iter().filter(|&&s| s == 429).count() as u32,
                 )
-            })
-        });
-        renderer.shutdown().await;
-        assert_eq!(server.requests().len(), 4);
-        assert_eq!(
-            rec.count(|e| matches!(e, RenderEvent::SegmentFailed { .. })),
-            0
-        );
-        assert_eq!(
-            p.segment(id).unwrap().status,
-            aw_project::SegmentStatus::Pending
-        );
-        assert_eq!(p.cloud_spend().unwrap().spent_micro, 0);
+            } else {
+                (aw_render::CloudPauseReason::Unavailable, 0)
+            };
+            rec.wait("云端重试耗尽", |events| {
+                events.iter().any(|e| {
+                    matches!(
+                        e,
+                        RenderEvent::CloudPaused { reason, limited_requests, .. }
+                        if (*reason, *limited_requests) == expected
+                    )
+                })
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let metrics = renderer.cloud_metrics().unwrap();
+            assert_eq!(
+                (
+                    metrics.logical_calls,
+                    metrics.retries,
+                    metrics.reserved_micro
+                ),
+                (1, 3, 0)
+            );
+            assert!(metrics.retry_wait_ms >= 14);
+            renderer.shutdown().await;
+            assert_eq!(server.requests().len(), 4);
+            assert_eq!(
+                rec.count(|e| matches!(e, RenderEvent::SegmentFailed { .. })),
+                0
+            );
+            assert_eq!(
+                p.segment(id).unwrap().status,
+                aw_project::SegmentStatus::Pending
+            );
+            assert_eq!(p.cloud_spend().unwrap().spent_micro, 0);
+        }
     }
 
     struct NoSecrets;

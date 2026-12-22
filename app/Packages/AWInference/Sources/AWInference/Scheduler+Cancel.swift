@@ -51,8 +51,12 @@ extension Scheduler {
             }
             guard let id = worker.requestID, let item = pending[id] else { continue }
             if item.interruption == nil {
-                schedulerLog.error("合成超时，取消当前请求 pid=\(worker.handle.pid)")
+                let phase = worker.timing?.firstAudio == nil ? "首音频块" : "整句合成"
+                schedulerLog.error("\(phase, privacy: .public)超时，取消当前请求 pid=\(worker.handle.pid)")
                 pending[id]?.interruption = .timedOut
+                // 超时不再重试：放宽这个模型、语言的估计，下一句不再按偏快的速度判超时
+                speeds[worker.model.id, default: [:]][item.request.language, default: SynthesisTiming()]
+                    .recordTimeout(at: instant)
                 workers[workerID]?.deadline = instant + cancelGrace
                 worker.handle.send(.cancel(id: id))
                 if cancelGrace > .zero { continue }

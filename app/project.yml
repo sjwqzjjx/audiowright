@@ -45,6 +45,8 @@ targets:
       - package: MLXAudio
         product: MLXAudioTTS
       - package: MLXAudio
+        product: MLXAudioSTT
+      - package: MLXAudio
         product: MLXAudioCore
       - package: MLXSwift
         product: MLX

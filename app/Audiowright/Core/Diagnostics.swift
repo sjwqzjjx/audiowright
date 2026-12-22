@@ -4,33 +4,70 @@
 import AWCore
 import AWInferenceProtocol
 import Foundation
+import Observation
 
-/// 渲染事件的简要记录（只记事件种类、句子 id 和耗时类数字，不记文字和错误原文），诊断包用。
-struct RenderEventLog: Sendable {
+/// 诊断包只取 lines。正文、地址、凭据和自由格式的错误说明都不进入日志。
+@Observable
+@MainActor
+final class RenderEventLog {
     static let capacity = 300
     private(set) var lines: [String] = []
+    private var origin: Date?
 
-    mutating func record(_ event: CoreEvent, at date: Date = .now) {
-        lines.append("\(Self.stamp(date)) \(Self.describe(event))")
-        if lines.count > Self.capacity { lines.removeFirst(lines.count - Self.capacity) }
+    /// 调试时可在当前会话主动开启原始时间、句子编号和章节编号关联。只留在内存，关闭即清除。
+    private(set) var debugLines: [String] = []
+    private(set) var debugEnabled = false
+
+    func setDebugEnabled(_ enabled: Bool) {
+        debugEnabled = enabled
+        if !enabled { debugLines.removeAll() }
     }
 
-    /// App 自己的记录（不是渲染器事件），例如选角等清空超时。
-    mutating func note(_ text: String, at date: Date = .now) {
-        lines.append("\(Self.stamp(date)) \(text)")
-        if lines.count > Self.capacity { lines.removeFirst(lines.count - Self.capacity) }
+    func clear() {
+        setDebugEnabled(false)
+        lines.removeAll()
+        origin = nil
+    }
+
+    func record(_ event: CoreEvent, at date: Date = .now) {
+        let summary = Self.describe(event)
+        append(summary, at: date)
+        guard debugEnabled else { return }
+        let ids: String = switch event {
+        case let .segmentStarted(id, chapter), let .segmentReady(id, chapter, _, _),
+             let .segmentRenderFailed(id, chapter, _, _):
+            " id=\(id) chapter=\(chapter)"
+        case let .chapterReady(chapter): " chapter=\(chapter)"
+        default: ""
+        }
+        debugLines.append("\(date.timeIntervalSince1970) \(summary)\(ids)")
+        if debugLines.count > Self.capacity { debugLines.removeFirst() }
+    }
+
+    /// 只接受已知的内部事件名，避免调用方把错误原文当作备注写进包。
+    func note(_ text: String, at date: Date = .now) {
+        guard text == "casting_drain_timeout" else { return }
+        append("casting_drain_timeout", at: date)
+    }
+
+    private func append(_ summary: String, at date: Date) {
+        if origin == nil { origin = date }
+        let elapsed = max(0, date.timeIntervalSince(origin ?? date))
+        lines.append("elapsed_ms=\(Int(elapsed * 1000)) \(summary)")
+        if lines.count > Self.capacity { lines.removeFirst() }
     }
 
     static func describe(_ event: CoreEvent) -> String {
         switch event {
-        case let .segmentStarted(id, chapter): "segment_started id=\(id) chapter=\(chapter)"
-        case let .segmentReady(id, chapter, durationMs, cached):
-            "segment_ready id=\(id) chapter=\(chapter) duration_ms=\(durationMs) cached=\(cached)"
-        case let .segmentRenderFailed(id, chapter, _, willRetry):
-            "segment_failed id=\(id) chapter=\(chapter) will_retry=\(willRetry)"
-        case let .chapterReady(chapter): "chapter_ready chapter=\(chapter)"
+        case .segmentStarted: "segment_started"
+        case let .segmentReady(_, _, durationMs, cached):
+            "segment_ready duration_ms=\(durationMs) cached=\(cached)"
+        case let .segmentRenderFailed(_, _, _, willRetry):
+            "segment_failed will_retry=\(willRetry)"
+        case .chapterReady: "chapter_ready"
         case let .progress(q, r, f): "progress queued=\(q) ready=\(r) failed=\(f)"
         case .engineUnavailable: "engine_unavailable"
+        case let .cloudPaused(reason, _, limited): "cloud_paused reason=\(reason) limited_requests=\(limited)"
         case .storageUnavailable: "storage_unavailable"
         case let .cloudSpendLimitReached(spent, limit, _): "cloud_spend_limit spent=\(spent) limit=\(limit)"
         case let .cloudVoiceBlocked(segments, _): "cloud_voice_blocked segments=\(segments)"
@@ -38,10 +75,6 @@ struct RenderEventLog: Sendable {
         case .idle: "idle"
         case .segmentDone, .segmentFailed, .segmentCancelled: "legacy_batch_event"
         }
-    }
-
-    private static func stamp(_ date: Date) -> String {
-        date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
     }
 }
 
@@ -51,6 +84,7 @@ struct RenderEventLog: Sendable {
 enum Diagnostics {
     /// 收集诊断信息：文件名 → 内容。
     static func report(model: AppModel) async -> [String: String] {
+        let project = model.project
         var files: [String: String] = [:]
         files["environment.txt"] = environment()
         files["settings.txt"] = settings(model.settings, secrets: model.credentials, engine: model.engine)
@@ -60,9 +94,15 @@ enum Diagnostics {
             do { status = try await client.status() } catch { status = nil }
             files["inference.txt"] = status.map(inference) ?? "status=unreachable\n"
         }
-        if let store = model.project { files["book.txt"] = await book(store) }
-        if let renderer = model.renderer {
-            files["renderer.txt"] = rendererState(renderer)
+        // 等待服务与数据库时可能切书，不能把两个项目的统计混进同一份报告。
+        guard let project, project === model.project else { return files }
+        let stats = await book(project)
+        guard project === model.project else { return files }
+        files["book.txt"] = stats
+        if let renderer = model.renderer, renderer.store === project {
+            let metrics = await renderer.cloudMetrics()
+            guard renderer === model.renderer, project === model.project else { return files }
+            files["renderer.txt"] = rendererState(renderer) + (metrics.map(cloudSummary) ?? "")
             files["events.txt"] = renderer.eventLog.lines.joined(separator: "\n") + "\n"
         }
         return files
@@ -153,7 +193,7 @@ enum Diagnostics {
     private static func book(_ store: ProjectStore) async -> String {
         let cloudVoices = await store.write { try $0.cloudVoicesInUse().count } ?? 0
         var rows: [(String, String)] = [
-            ("language", store.summary.language),
+            ("language", ["zh", "en"].contains(store.summary.language) ? store.summary.language : "other"),
             ("structure", store.structure == .volumes ? "volumes" : "flat"),
             ("narration_mode", store.narrationMode == .single ? "single" : "multi"),
             ("volumes", "\(store.summary.volumeCount)"),
@@ -170,9 +210,22 @@ enum Diagnostics {
         }
         for (i, c) in store.chapters.enumerated() {
             guard let s = store.chapterStatus[c.id] else { continue }
-            rows.append(("chapter_\(i + 1)", "id=\(c.id) narrate=\(c.narrate) total=\(s.total) ready=\(s.ready) failed=\(s.failed)"))
+            rows.append(("chapter_\(i + 1)", "narrate=\(c.narrate) total=\(s.total) ready=\(s.ready) failed=\(s.failed)"))
         }
         return lines(rows)
+    }
+
+    /// 只导出计数、耗时与金额，核账明细和时间戳留在项目内。
+    static func cloudSummary(_ m: CloudRenderMetrics) -> String {
+        lines([
+            ("cloud_logical_calls", "\(m.logicalCalls)"), ("cloud_http_requests", "\(m.httpRequests)"),
+            ("cloud_request_chars", "\(m.requestChars)"), ("cloud_retries", "\(m.retries)"),
+            ("cloud_http_ms", "\(m.httpMs)"), ("cloud_attempt_ms", "\(m.attemptMs)"),
+            ("cloud_retry_wait_ms", "\(m.retryWaitMs)"), ("cloud_concurrency", "\(m.concurrency)"),
+            ("cloud_reserved_micro_yuan", "\(m.reservedMicroYuan)"),
+            ("cloud_unknown_requests", "\(m.unknownRequests)"),
+            ("cloud_unknown_micro_yuan", "\(m.unknownMicroYuan)"),
+        ])
     }
 
     private static func rendererState(_ r: RenderController) -> String {

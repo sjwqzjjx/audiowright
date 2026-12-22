@@ -46,3 +46,6 @@ app/.build-xc
 
 # CodeGraph 本地索引
 /.codegraph/
+
+# 其他代理的本地说明，不进仓库
+/AGENTS.md

@@ -5,6 +5,7 @@
 
 mod api;
 mod layout;
+mod mastering;
 mod naming;
 mod run;
 mod settings;

@@ -31,6 +31,11 @@ pub struct RendererConfig {
     pub model_profile: String,
     /// 卡住检测的参数（设计 §11-1），默认 6 倍中位数、下限 2 分钟、首句前 10 分钟。
     pub stall: crate::StallPolicy,
+    /// 启动时就处于暂停（手动暂停、选角、回听占用等）：第一次取句之前生效，`resume` 后才取句。
+    pub start_paused: bool,
+    /// 启动时云端就处于暂停（内部重启前云端已暂停）：第一次取句之前生效，本机照常；
+    /// 不发 CloudPaused 事件（调用方已知道），`resume` 解除。
+    pub cloud_paused: bool,
 }
 
 impl Default for RendererConfig {
@@ -41,6 +46,8 @@ impl Default for RendererConfig {
             lookahead: 8,
             model_profile: String::new(),
             stall: crate::StallPolicy::default(),
+            start_paused: false,
+            cloud_paused: false,
         }
     }
 }
@@ -74,11 +81,16 @@ pub(crate) enum Command {
     CancelChapter(i64),
     CancelAll,
     Pause,
+    PauseCloud,
     Resume,
+    ResumeLocal,
     Regenerate(i64, Reply<()>),
     Preview(Vec<i64>),
+    CloudMetrics(Reply<crate::CloudMetrics>),
     Gc(Reply<GcStats>),
     Shutdown(Option<futures::channel::oneshot::Sender<()>>),
+    /// 内部重启用的停止：先等已发出的云端请求做完（最多等这么久），回复放弃的云端请求数。
+    Settle(std::time::Duration, futures::channel::oneshot::Sender<u32>),
 }
 
 /// 一个项目的渲染器。drop 时停止（在飞请求取消、句子改回待合成），不等待线程结束，
@@ -160,6 +172,11 @@ impl Renderer {
         rx.recv().map_err(|_| RenderError::Stopped)?
     }
 
+    /// 读取当前渲染会话的匿名云端统计。阻塞至调度器处理完之前的命令。
+    pub fn cloud_metrics(&self) -> Result<crate::CloudMetrics, RenderError> {
+        self.call(Command::CloudMetrics)
+    }
+
     /// 把一章加入队列，返回新入队的章数（已在排队时为 0）。
     pub fn enqueue_chapter(&self, chapter_id: i64) -> Result<u32, RenderError> {
         self.call(|r| Command::Enqueue(Target::Chapter(chapter_id), r))
@@ -198,9 +215,21 @@ impl Renderer {
         self.send(Command::Pause);
     }
 
-    /// 从暂停或“引擎不可用”中恢复。
+    /// 只暂停云端：不再派发云端句（在飞的做完），本机句照常合成；不发事件（调用方已知道）。
+    /// `resume()` 同时解除。
+    pub fn pause_cloud(&self) {
+        self.send(Command::PauseCloud);
+    }
+
+    /// 从暂停或“引擎不可用”中恢复（也解除云端暂停）。
     pub fn resume(&self) {
         self.send(Command::Resume);
+    }
+
+    /// 只从暂停或“引擎不可用”中恢复本机取句，云端暂停保持（选角、回听结束后的自动继续用）。
+    /// 一条命令完成，中间没有云端先被放开的空档。
+    pub fn resume_local(&self) {
+        self.send(Command::ResumeLocal);
     }
 
     /// 试听计划：这些句子在“换一版”之后、播放提示之前优先合成（不排章、不改 nonce），
@@ -226,6 +255,21 @@ impl Renderer {
             // 循环提前退出时发送端被丢弃，同样视为已停止
             let _ = rx.await;
         }
+    }
+}
+
+impl Renderer {
+    /// 内部重启（撤销、换声音、换档位、应用选角）用的停止：不再取新句，本机在飞的直接取消，
+    /// 已发出的云端请求等它自然做完（结果照常写缓存、记花费），最多等 `timeout`；
+    /// 到时还没回来的按已发出放弃（同 `shutdown`）。返回放弃的云端请求数，界面据此提示。
+    /// 返回时项目锁已释放，可以立即重新 `start`。
+    pub async fn shutdown_settling_cloud(&self, timeout: std::time::Duration) -> u32 {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        if self.tx.send(Command::Settle(timeout, tx)).is_err() {
+            return 0;
+        }
+        // 循环提前退出（例如同时收到 Shutdown）时发送端被丢弃：没有可报告的放弃数
+        rx.await.unwrap_or(0)
     }
 }
 

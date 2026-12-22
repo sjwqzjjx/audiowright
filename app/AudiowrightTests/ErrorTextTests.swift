@@ -32,10 +32,11 @@ final class ErrorTextTests: XCTestCase {
     }
 
     func testXpcEngineMessagesHaveNoKindNames() {
-        for kind in [InferenceError.Kind.serviceUnavailable, .modelNotFound, .synthesisFailed, .unsupportedLanguage] {
+        for kind in [InferenceError.Kind.serviceUnavailable, .modelNotFound, .synthesisFailed, .unsupportedLanguage,
+                     .timedOut] {
             let error = XpcTtsEngine.engineError(from: InferenceError(kind, "找不到模型文件"))
             switch error {
-            case .Unavailable(let m), .Failed(let m):
+            case .Unavailable(let m), .Failed(let m), .TimedOut(let m):
                 XCTAssertEqual(m, "找不到模型文件")
             case .Cancelled:
                 XCTFail("不该是取消")
@@ -66,6 +67,22 @@ final class ErrorTextTests: XCTestCase {
     func testEngineUnavailableStatusLine() {
         XCTAssertEqual(CoreErrorText.engineUnavailable("推理服务连接失败：x"), "本机引擎不可用：推理服务连接失败：x")
         XCTAssertEqual(CoreErrorText.engineUnavailable("渲染暂停：数据库忙"), "渲染暂停：数据库忙")
+    }
+
+    /// 云端暂停是单独的事件（CoreEvent.cloudPaused，带原因类别），文字按类别组织，不解析核心文案。
+    func testCloudPauseTextByReason() {
+        XCTAssertEqual(CoreErrorText.cloudPause(reason: .unavailable, detail: "凭据无效", limitedRequests: 0),
+                       "云端已暂停（凭据无效）：本机句子照常合成，处理好后点“继续”")
+        let limited = CoreErrorText.cloudPause(reason: .rateLimited, detail: "火山引擎限流（并发超限）",
+                                               limitedRequests: 9)
+        XCTAssertTrue(limited.hasPrefix("云端已暂停（持续限流，9 次请求被拒"), limited)
+        XCTAssertTrue(limited.contains("调低火山引擎并发"), limited)
+        XCTAssertFalse(limited.contains("本机引擎不可用"))
+    }
+
+    func testTimedOutEngineErrorIsShownAsIs() {
+        XCTAssertEqual(CoreErrorText.message(EngineError.TimedOut(message: "合成超时，工作进程已回收")),
+                       "合成超时，工作进程已回收")
     }
 
     /// 跨段 I-2：系统错误（POSIX、Cocoa 文件错误）转中文，不出现 “os error” 和英文系统信息。

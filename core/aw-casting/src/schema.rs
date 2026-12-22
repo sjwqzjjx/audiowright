@@ -4,10 +4,27 @@
 //! 两步约束的 schema（固定字段顺序的原样字符串，见 M0 ④）与本地校验。
 //! 校验错误是给模型看的中文说明，重试时附在提示词后面。
 
-use aw_project::{AgeGroup, Emotion, Gender};
-use serde_json::Value;
-
 use crate::RosterEntry;
+use aw_project::{AgeGroup, Emotion, Gender};
+use serde::Deserialize;
+
+pub(crate) const MAX_NAMES: usize = 128;
+pub(crate) const MAX_ALIASES: usize = 24;
+pub(crate) const MAX_NAME: usize = 96;
+pub(crate) const MAX_DESCRIPTION: usize = 320;
+
+pub(crate) fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+fn valid_field(value: &str, limit: usize) -> bool {
+    value.chars().take(limit + 1).count() <= limit && !value.chars().any(unsafe_char)
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
+    valid_field(name, MAX_NAME) && !crate::normalize_name(name).is_empty()
+}
 
 /// 第 1 步：本批开口说话的角色，最多 `max_characters` 个（本批台词句数：说话的角色不会更多）。
 /// 数组设上限，小模型反复列同一批角色时也会停下，不会一直写到 maxTokens。
@@ -17,10 +34,13 @@ pub fn roster_schema(max_characters: usize) -> String {
             r#"{{"type":"object","additionalProperties":false,"required":["characters"],"#,
             r#""properties":{{"characters":{{"type":"array","maxItems":{max},"items":{{"type":"object","#,
             r#""additionalProperties":false,"required":["name","aliases","gender","age","description"],"#,
-            r#""properties":{{"name":{{"type":"string"}},"aliases":{{"type":"array","items":{{"type":"string"}}}},"#,
-            r#""gender":{{"enum":{genders}}},"age":{{"enum":{ages}}},"description":{{"type":"string"}}}}}}}}}}}}"#
+            r#""properties":{{"name":{{"type":"string","minLength":1,"maxLength":{name}}},"aliases":{{"type":"array","maxItems":{aliases},"items":{{"type":"string","minLength":1,"maxLength":{name}}}}},"#,
+            r#""gender":{{"enum":{genders}}},"age":{{"enum":{ages}}},"description":{{"type":"string","maxLength":{description}}}}}}}}}}}}}"#
         ),
-        max = max_characters.max(1),
+        max = max_characters.min(MAX_NAMES),
+        name = MAX_NAME,
+        aliases = MAX_ALIASES,
+        description = MAX_DESCRIPTION,
         genders = enum_list(Gender::ALL.iter().map(|g| g.as_str())),
         ages = enum_list(AgeGroup::ALL.iter().map(|a| a.as_str())),
     )
@@ -77,78 +97,79 @@ pub struct Verdict {
     pub confidence: f32,
 }
 
-fn parse_root(json: &str) -> Result<Value, String> {
-    serde_json::from_str(json).map_err(|e| format!("输出不是合法的 JSON：{e}"))
-}
+// serde 默认也接受结构体的位置数组，降级到纯 JSON 后仍要求对象，防止错位。
+pub(crate) struct Object<T>(pub T);
 
-fn str_field<'a>(item: &'a Value, key: &str, at: &str) -> Result<&'a str, String> {
-    item.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{at}缺少字符串字段 {key}"))
-}
-
-fn unit_field(item: &Value, key: &str, at: &str) -> Result<f32, String> {
-    let v = item
-        .get(key)
-        .and_then(Value::as_f64)
-        .ok_or_else(|| format!("{at}缺少数值字段 {key}"))?;
-    if !(0.0..=1.0).contains(&v) {
-        return Err(format!("{at}的 {key} 是 {v}，必须在 0 到 1 之间"));
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Fields<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON 对象")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(Fields(std::marker::PhantomData))
     }
-    Ok(v as f32)
 }
 
-/// 校验第 1 步输出。
+// 直接反序列化到固定字段，拒绝重复键和多余字段。错误说明不回显原始 JSON 或输入片段。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Characters {
+    characters: Vec<Object<Character>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Character {
+    name: String,
+    aliases: Vec<String>,
+    gender: String,
+    age: String,
+    description: String,
+}
+
 pub fn parse_roster(json: &str) -> Result<Vec<RosterEntry>, String> {
-    let root = parse_root(json)?;
-    let items = root
-        .get("characters")
-        .and_then(Value::as_array)
-        .ok_or("缺少 characters 数组")?;
-    items
-        .iter()
+    let root: Characters = parse_output(json)?;
+    if root.characters.len() > MAX_NAMES {
+        return Err("角色数量超出上限".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    root.characters
+        .into_iter()
         .enumerate()
-        .map(|(i, item)| {
+        .map(|(i, Object(item))| {
             let at = format!("characters 第 {} 项", i + 1);
-            let name = str_field(item, "name", &at)?.trim().to_string();
-            if name.is_empty() {
-                return Err(format!("{at}的 name 是空的"));
+            if !valid_name(&item.name) || !seen.insert(crate::normalize_name(&item.name)) {
+                return Err(format!("{at}姓名为空、重复、过长或含控制字符"));
             }
-            let raw = item
-                .get("aliases")
-                .and_then(Value::as_array)
-                .ok_or_else(|| format!("{at}缺少 aliases 数组"))?;
-            if raw.len() > 24 || raw.iter().any(|v| !v.is_string()) {
-                return Err(format!("{at}别名必须是至多 24 个字符串"));
+            if item.aliases.len() > MAX_ALIASES || item.aliases.iter().any(|a| !valid_name(a)) {
+                return Err(format!("{at}别名为空、过多、过长或含控制字符"));
             }
-            let aliases: Vec<String> = raw
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty() && *s != name)
-                .collect();
-            if name.chars().count() > 96
-                || name.chars().any(char::is_control)
-                || aliases
-                    .iter()
-                    .any(|a| a.chars().count() > 96 || a.chars().any(char::is_control))
-            {
-                return Err(format!("{at}姓名或别名过长、过多或含控制字符"));
-            }
-            let gender = Gender::parse(str_field(item, "gender", &at)?)
-                .map_err(|_| format!("{at}的 gender 不合法"))?;
-            let age = AgeGroup::parse(str_field(item, "age", &at)?)
-                .map_err(|_| format!("{at}的 age 不合法"))?;
-            let description = str_field(item, "description", &at)?.trim().to_string();
-            if description.chars().count() > 320 || description.chars().any(char::is_control) {
+            if !valid_field(&item.description, MAX_DESCRIPTION) {
                 return Err(format!("{at}请用一行短语描述身份"));
             }
+            let name = item.name.trim().to_owned();
+            let mut keys = std::collections::HashSet::from([crate::normalize_name(&name)]);
+            let aliases = item
+                .aliases
+                .into_iter()
+                .filter(|s| keys.insert(crate::normalize_name(s)))
+                .map(|s| s.trim().to_owned())
+                .collect();
             Ok(RosterEntry {
                 name,
                 aliases,
-                gender,
-                age,
-                description,
+                gender: Gender::parse(&item.gender).map_err(|_| format!("{at}的 gender 不合法"))?,
+                age: AgeGroup::parse(&item.age).map_err(|_| format!("{at}的 age 不合法"))?,
+                description: item.description.trim().to_owned(),
                 existing_id: None,
                 first_seen_segment: None,
             })
@@ -156,7 +177,39 @@ pub fn parse_roster(json: &str) -> Result<Vec<RosterEntry>, String> {
         .collect()
 }
 
-/// 校验第 2 步输出：长度恰好 `n`、speaker 在列表里、emotion 合法、数值在 0–1。
+pub(crate) fn parse_output<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, String> {
+    if json.len() > 2 * 1024 * 1024 {
+        return Err("模型输出超出长度限制".into());
+    }
+    serde_json::from_str::<Object<T>>(json)
+        .map(|v| v.0)
+        .map_err(|_| "输出不是符合指定字段和类型的 JSON".into())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rows<T> {
+    lines: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    speaker: String,
+    emotion: String,
+    intensity: f64,
+    confidence: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShortRow {
+    s: String,
+    e: String,
+    i: f64,
+    c: f64,
+}
+
 pub fn parse_lines(json: &str, n: usize, speakers: &[String]) -> Result<Vec<Verdict>, String> {
     parse_lines_with_keys(json, n, speakers, false)
 }
@@ -167,12 +220,24 @@ pub(crate) fn parse_lines_with_keys(
     speakers: &[String],
     short: bool,
 ) -> Result<Vec<Verdict>, String> {
-    let [s, e, i_key, c] = keys(short);
-    let root = parse_root(json)?;
-    let items = root
-        .get("lines")
-        .and_then(Value::as_array)
-        .ok_or("缺少 lines 数组")?;
+    let items: Vec<Row> = if short {
+        parse_output::<Rows<Object<ShortRow>>>(json)?
+            .lines
+            .into_iter()
+            .map(|Object(v)| Row {
+                speaker: v.s,
+                emotion: v.e,
+                intensity: v.i,
+                confidence: v.c,
+            })
+            .collect()
+    } else {
+        parse_output::<Rows<Object<Row>>>(json)?
+            .lines
+            .into_iter()
+            .map(|v| v.0)
+            .collect()
+    };
     if items.len() != n {
         return Err(format!(
             "lines 有 {} 项，必须恰好 {n} 项（与台词一一对应）",
@@ -180,21 +245,22 @@ pub(crate) fn parse_lines_with_keys(
         ));
     }
     items
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, item)| {
             let at = format!("lines 第 {} 项（D{}）", i + 1, i + 1);
-            let speaker = str_field(item, s, &at)?;
-            if !speakers.iter().any(|s| s == speaker) {
-                return Err(format!("{at}的 speaker“{speaker}”不在说话人列表里"));
+            if !valid_name(&item.speaker) || !speakers.contains(&item.speaker) {
+                return Err(format!("{at}的 speaker 不在说话人列表里，请勿使用其他称呼"));
             }
-            let emotion = Emotion::parse(str_field(item, e, &at)?)
-                .map_err(|_| format!("{at}的 emotion 不合法"))?;
+            if !(0.0..=1.0).contains(&item.intensity) || !(0.0..=1.0).contains(&item.confidence) {
+                return Err(format!("{at}的强度和置信度必须在 0 到 1 之间"));
+            }
             Ok(Verdict {
-                speaker: speaker.to_string(),
-                emotion,
-                intensity: unit_field(item, i_key, &at)?,
-                confidence: unit_field(item, c, &at)?,
+                speaker: item.speaker,
+                emotion: Emotion::parse(&item.emotion)
+                    .map_err(|_| format!("{at}的 emotion 不合法"))?,
+                intensity: item.intensity as f32,
+                confidence: item.confidence as f32,
             })
         })
         .collect()

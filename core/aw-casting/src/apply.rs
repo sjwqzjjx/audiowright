@@ -41,6 +41,22 @@ pub fn apply_review_with_corrections(
     ctx: &AssignContext<'_>,
     corrections: &HashMap<i64, String>,
 ) -> Result<ApplyStats, CastingError> {
+    apply_review_at_version(
+        project,
+        decision,
+        ctx,
+        corrections,
+        project.review_version()?,
+    )
+}
+
+pub fn apply_review_at_version(
+    project: &Project,
+    decision: &ReviewDecision,
+    ctx: &AssignContext<'_>,
+    corrections: &HashMap<i64, String>,
+    version: i64,
+) -> Result<ApplyStats, CastingError> {
     let _lock = acquire(project.path())?;
     match job_status(project)? {
         Some(job) if job.state == CastingState::PendingReview => {}
@@ -55,10 +71,11 @@ pub fn apply_review_with_corrections(
     }
     let plan = build_plan(project, decision, corrections)?;
     let corrected = corrections.keys().copied().collect();
-    Ok(project.apply_casting_with_corrections(
+    Ok(project.apply_checked_review(
         &plan,
         &|c, relations| assign_voices_with_relations(c, ctx, relations),
         &corrected,
+        version,
     )?)
 }
 
@@ -181,14 +198,24 @@ fn build_plan(
         .filter(|e| e.existing_id.is_some() || used.contains(&e.name))
         .filter(|e| e.existing_id.is_some() || !crate::prompt::is_reserved_name(&e.name))
         .map(|e| {
+            // 局部称谓的区分后缀只在草稿里用，工程里的角色名和别名都用显示名。
+            let name = if e.existing_id.is_some() {
+                e.name.clone()
+            } else {
+                crate::display_name(&e.name).to_owned()
+            };
             let mut aliases = e.aliases.clone();
             aliases.extend(inherited.remove(e.name.as_str()).unwrap_or_default());
-            let mut seen = HashSet::from([normalize_name(&e.name)]);
-            aliases.retain(|a| seen.insert(normalize_name(a)));
+            let mut seen = HashSet::from([normalize_name(&name)]);
+            let aliases: Vec<String> = aliases
+                .iter()
+                .map(|a| crate::display_name(a).to_owned())
+                .filter(|a| seen.insert(normalize_name(a)))
+                .collect();
             PlanCharacter {
                 key: e.name.clone(),
                 existing_id: e.existing_id,
-                name: e.name.clone(),
+                name,
                 aliases,
                 gender: e.gender,
                 age: e.age,

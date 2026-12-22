@@ -3,7 +3,7 @@
 
 //! 推理引擎接口：由 Swift（XPC 推理服务）或云端 adapter 实现，Rust 只通过 trait 调用。
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct TtsRequest {
     pub text: String,
     pub voice_id: String,
@@ -12,6 +12,14 @@ pub struct TtsRequest {
     /// Qwen3-TTS CustomVoice 的情绪指令（设计 §4，由情绪与强度档位决定）；nil 表示平静、不传。
     #[uniffi(default = None)]
     pub instruct: Option<String>,
+}
+
+impl std::fmt::Debug for TtsRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TtsRequest")
+            .field("text_chars", &self.text.chars().count())
+            .finish_non_exhaustive()
+    }
 }
 
 /// 单声道 PCM 音频。采样用小端 Float32 字节传递：UniFFI 对 `Vec<f32>` 逐元素序列化，
@@ -81,12 +89,17 @@ pub enum EngineError {
     Failed { message: String },
     #[error("已取消")]
     Cancelled,
+    /// 合成超时（推理服务已回收进程并在新进程里重试过一次）：渲染器直接标失败，不再重试。
+    #[error("{message}")]
+    TimedOut { message: String },
 }
 
 /// 外部实现抛出了 UniFFI 无法识别的错误（例如 Swift 端抛出了别的 Error 类型）。
 impl From<uniffi::UnexpectedUniFFICallbackError> for EngineError {
-    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Failed { message: e.reason }
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed {
+            message: "推理回调返回了无法识别的错误".into(),
+        }
     }
 }
 

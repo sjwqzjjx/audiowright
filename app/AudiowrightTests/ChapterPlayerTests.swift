@@ -57,7 +57,7 @@ final class ChapterPlayerTests: XCTestCase {
             TimelineEntry(segmentId: 10, startMs: 1_500, endMs: 2_000),
             TimelineEntry(segmentId: 11, startMs: 2_400, endMs: 3_000),
             TimelineEntry(segmentId: 12, startMs: 3_000, endMs: 3_500),
-        ], complete: true, durationMs: 5_000, skipped: []))
+        ], complete: true, durationMs: 5_000, skipped: [], firstUnreadyId: nil))
         XCTAssertNil(t.segment(at: 0), "第一句之前")
         XCTAssertEqual(t.segment(at: 1_500), 10)
         XCTAssertEqual(t.segment(at: 2_200), 10, "句间停顿保持上一句")

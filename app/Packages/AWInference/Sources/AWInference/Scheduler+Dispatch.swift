@@ -91,7 +91,13 @@ extension Scheduler {
         item.workerID = workerID
         pending[requestID] = item
         worker.state = .busy
-        worker.deadline = now() + synthesisTimeout
+        let history = speeds[worker.model.id]?[item.request.language] ?? SynthesisTiming()
+        // 各通道共用同一块 GPU：按当前忙碌通道数（含这一句）放宽期限
+        let busy = workers.values.filter { $0.state == .busy && $0.id != workerID }.count + 1
+        let attempt = history.attempt(at: now(), length: item.request.text.count,
+                                      firstLimit: firstAudioTimeout, limit: synthesisTimeout, busyLanes: busy)
+        worker.timing = attempt
+        worker.deadline = attempt.firstDeadline
         worker.requestID = requestID
         worker.idleSince = nil
         workers[workerID] = worker
@@ -192,6 +198,11 @@ extension Scheduler {
         guard workers[workerID] != nil else { return }
         switch event {
         case .message(let message, let payload):
+            // 每秒一次的 tick 之间也可能过期，迟到的首块或结果不能挽救已超时的请求。
+            let instant = now()
+            if let deadline = workers[workerID]?.deadline, deadline <= instant {
+                expireWorkers(at: instant)
+            }
             guard workers[workerID]?.killed == false else { return }
             handle(message, payload: payload, workerID: workerID)
         case .exited(let status):
@@ -214,6 +225,16 @@ extension Scheduler {
             stopWorker(workerID)
             handleLoadFailure(worker.model.id, reason: "加载失败：\(reason)")
             dispatch()
+        case .transcript:
+            return
+        case .firstAudio(let id):
+            guard var worker = workers[workerID], worker.requestID == id,
+                  pending[id]?.interruption == nil, var timing = worker.timing,
+                  timing.firstAudio == nil else { return }
+            timing.firstAudio = now()
+            worker.timing = timing
+            worker.deadline = timing.endDeadline
+            workers[workerID] = worker
         case .result(let id, let metadata):
             finish(id, on: workerID, with: .success(SynthesisOutput(pcm: payload, metadata: metadata)),
                    peakMemoryMB: metadata.workerPeakMemoryMB)
@@ -235,6 +256,11 @@ extension Scheduler {
             return
         }
         if let peakMemoryMB { worker.peakMemoryMB = peakMemoryMB }
+        if case .success = result, let item = pending[id], item.interruption == nil, let timing = worker.timing {
+            speeds[worker.model.id, default: [:]][item.request.language, default: SynthesisTiming()]
+                .record(timing, length: item.request.text.count, end: now())
+        }
+        worker.timing = nil
         worker.requestID = nil
         worker.deadline = nil
         let retiring = worker.state == .stopping

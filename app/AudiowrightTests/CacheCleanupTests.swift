@@ -48,6 +48,41 @@ final class CacheCleanupTests: XCTestCase {
         XCTAssertTrue(CacheCleanup.summary(cleanup.phase).contains("已回收"), CacheCleanup.summary(cleanup.phase))
     }
 
+    /// 没有可删的文件时照常显示清理结果（回收 0 个），不能因为“回收了 0 个”就推断成“正在导出”；
+    /// 只有核心明确返回 skipped（导出持有清理锁）才说明稍后再清理。
+    func testNothingToCleanIsNotMistakenForExport() async throws {
+        let store = try await ProjectStore.open(url: try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 2)))
+        let c = RenderController(store: store, engine: FakeEngine(), profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
+        controller = c
+        _ = await c.start()
+        let cleanup = CacheCleanup()
+        await cleanup.clean(store: store, renderer: c)
+        guard case .cleaned(_, let files, _) = cleanup.phase else { return XCTFail("\(cleanup.phase)") }
+        XCTAssertEqual(files, 0)
+        XCTAssertTrue(CacheCleanup.summary(cleanup.phase).contains("已回收"), CacheCleanup.summary(cleanup.phase))
+    }
+
+    /// 另一个窗口或进程在导出（持有项目里的清理锁），本 App 不知道：靠核心返回的 skipped 标记说明稍后再清理。
+    func testCleanSkippedByOtherExporterExplainsDeferral() async throws {
+        let url = try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 2))
+        let store = try await ProjectStore.open(url: url)
+        let c = RenderController(store: store, engine: FakeEngine(), profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
+        controller = c
+        _ = await c.start()
+        let lockDir = url.appendingPathComponent("cache/exports")
+        try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+        let fd = open(lockDir.appendingPathComponent("gc.lock").path, O_CREAT | O_RDWR, 0o644)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        let cleanup = CacheCleanup()
+        await cleanup.clean(store: store, renderer: c)
+        XCTAssertEqual(cleanup.phase, .deferredForExport)
+        flock(fd, LOCK_UN)
+        await cleanup.clean(store: store, renderer: c)
+        guard case .cleaned = cleanup.phase else { return XCTFail("\(cleanup.phase)") }
+    }
+
     func testCleanWithoutRendererExplains() async throws {
         let store = try await ProjectStore.open(url: try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 2)))
         let cleanup = CacheCleanup()
