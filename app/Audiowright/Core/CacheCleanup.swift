@@ -17,6 +17,8 @@ final class CacheCleanup {
         case cleaning
         /// 回收的字节数、文件数，以及清理后的占用。
         case cleaned(bytes: UInt64, files: UInt32, after: CacheUsage)
+        /// 导出正在进行（核心持着清理锁）：这一轮跳过，什么也没删。
+        case deferredForExport
         case failed(String)
     }
 
@@ -51,6 +53,7 @@ final class CacheCleanup {
     func cancelConfirm() { confirming = false }
 
     /// 清理没被任何句子引用的缓存文件（旧版本、换档位 / 换声音前的录音、写了一半的临时文件）。
+    /// 导出（本 App、其他窗口或进程）持有清理锁时核心跳过本轮并返回 skipped，界面改为说明稍后再清理。
     func clean(store: ProjectStore, renderer: RenderController?) async {
         confirming = false
         guard let renderer, renderer.isRunning else {
@@ -61,6 +64,11 @@ final class CacheCleanup {
         let project = store.project
         do {
             let stats = try await renderer.gcCache()
+            // skipped：核心发现导出（可能来自其他窗口或进程）正持有清理锁，本轮没清理
+            if stats.skipped {
+                phase = .deferredForExport
+                return
+            }
             let after = try await Task.detached { try project.cacheUsage() }.value
             phase = .cleaned(bytes: stats.removedBytes, files: stats.removedFiles, after: after)
         } catch {
@@ -80,6 +88,7 @@ final class CacheCleanup {
         case .cleaning: return "正在清理…（合成会短暂停一下）"
         case .cleaned(let b, let n, let after):
             return "已回收 \(bytes(b))（\(n) 个文件），现在缓存占用 \(bytes(after.totalBytes))"
+        case .deferredForExport: return "正在导出，稍后再清理"
         case .failed(let message): return message
         }
     }

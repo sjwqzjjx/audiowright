@@ -20,9 +20,20 @@ final class PreviewPlayer {
     /// 正在等这一句合成（界面显示“等待合成…”）。
     private(set) var isWaiting = false
     var error: String?
+    /// 选角期间渲染器不会合成的句子（多是台词）直接跳过，不干等：界面显示跳过了几句。
+    private(set) var castingSkipped = 0
+    private(set) var cloudSkipped = 0
+    /// 试听控件共用这一行提示，分别说明两种跳过原因。
+    var castingSkipNotice: String? {
+        var notices: [String] = []
+        if castingSkipped > 0 { notices.append("有 \(castingSkipped) 句要等选角确认后再合成，试听已跳过") }
+        if cloudSkipped > 0 { notices.append("云端已暂停，试听已跳过 \(cloudSkipped) 句没有缓存的云端声音") }
+        return notices.isEmpty ? nil : notices.joined(separator: "。")
+    }
 
     @ObservationIgnored private let play: Play
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
     @ObservationIgnored private var skipChapterRequested = false
     @ObservationIgnored var waitTimeout: Duration = .seconds(180)
     @ObservationIgnored var pollInterval: Duration = .milliseconds(250)
@@ -41,13 +52,17 @@ final class PreviewPlayer {
     /// 生成试听计划、交给渲染器优先合成，然后开始逐章播放。
     func start(store: ProjectStore, renderer: RenderController) async {
         stop()
+        let gen = generation
         error = nil
+        castingSkipped = 0
+        cloudSkipped = 0
         if let reason = Self.blockedReason(renderer) {
             error = reason
             return
         }
         self.renderer = renderer
-        guard let fresh = await store.write({ try $0.previewPlan() }) else { return }
+        guard let fresh = await store.write({ try $0.previewPlan() }), gen == generation,
+              !Task.isCancelled, !haltIfBlocked() else { return }
         plan = fresh.filter { !$0.segmentIds.isEmpty }
         guard !plan.isEmpty else {
             error = "没有可以试听的章节"
@@ -64,6 +79,7 @@ final class PreviewPlayer {
     }
 
     func stop() {
+        generation += 1
         task?.cancel()
         task = nil
         audio.stop()
@@ -95,12 +111,12 @@ final class PreviewPlayer {
 
     private func run(store: ProjectStore) async {
         for (ci, chapter) in plan.enumerated() {
+            guard !Task.isCancelled else { return }
             chapterIndex = ci
             skipChapterRequested = false
             for (si, id) in chapter.segmentIds.enumerated() {
                 guard !Task.isCancelled, !skipChapterRequested else { break }
                 segmentIndex = si
-                if haltIfBlocked() { return }
                 guard let url = await waitForAudio(store: store, id: id) else {
                     if Task.isCancelled { return }
                     continue
@@ -114,19 +130,36 @@ final class PreviewPlayer {
         chapterIndex = nil
     }
 
-    /// 等这一句的缓存文件；失败或超时返回 nil（跳过）。
+    /// 每轮先查实际缓存，再按最新声音和渲染状态判断。单独暂停云端时仍试听后面的本机句。
     private func waitForAudio(store: ProjectStore, id: Int64) async -> URL? {
         let project = store.project
         let deadline = ContinuousClock.now + waitTimeout
+        let gen = generation
+        var requested = false
         isWaiting = true
-        defer { isWaiting = false }
+        defer { if gen == generation { isWaiting = false } }
         while !Task.isCancelled, !skipChapterRequested, ContinuousClock.now < deadline {
             if haltIfBlocked() { return nil }
-            let found = try? await Task.detached { () -> (String?, SegmentStatus) in
-                (try project.segmentAudioPath(segmentId: id), try project.segment(id: id).status)
+            let found = try? await Task.detached {
+                (try project.segmentAudioPath(segmentId: id), try project.segment(id: id))
             }.value
-            if let path = found?.0 { return URL(fileURLWithPath: path) }
-            if found?.1 == .failed { return nil }
+            guard !Task.isCancelled, !skipChapterRequested, !haltIfBlocked(), let renderer,
+                  let (path, segment) = found else { return nil }
+            if let path { return URL(fileURLWithPath: path) }
+            if segment.status == .failed { return nil }
+            if renderer.cloudPaused(for: segment) {
+                cloudSkipped += 1
+                return nil
+            }
+            if !renderer.allowsLocalWarmup(segment) {
+                castingSkipped += 1
+                return nil
+            }
+            // 排整份计划时这句可能还不允许合成，轮到它时再补排一次，核心会去重。
+            if !requested {
+                renderer.enqueuePreview([id])
+                requested = true
+            }
             try? await Task.sleep(for: pollInterval)
         }
         return nil

@@ -174,7 +174,9 @@ fn resamples_mismatched_rate() {
     ];
     segs[1].source = Some(MemorySource::new(48_000, tone(48_000, 1000.0, 0.3, 48_000)));
     let plan = plan_chapter(&segs, &PauseRules::default()).unwrap();
-    assert_eq!(plan.sample_rate, SR);
+    assert_eq!(plan.sample_rate, aw_dsp::PROJECT_RATE);
+    assert_eq!(plan.items[0].audio.source_rate, SR);
+    assert_eq!(plan.items[1].audio.source_rate, 48_000);
     assert_eq!(spans(&plan)[1], (2, 2620, 3620));
     assert_eq!(
         premaster(&plan, &segs, 777).len() as u64,
@@ -231,4 +233,55 @@ fn short_segments_use_median_gain() {
     let gains: Vec<f64> = plan.items.iter().map(|i| i.audio.gain_db).collect();
     assert!((gains[3] - gains[1]).abs() < 1e-9, "{gains:?}");
     assert!(gains[0] > gains[1] && gains[1] > gains[2]);
+}
+
+#[test]
+fn fractional_source_frames_do_not_accumulate_rounding_error() {
+    let src = MemorySource::new(44_100, tone(4_415, 440.0, 0.25, 44_100));
+    let segs: Vec<_> = (0..7)
+        .map(|id| Segment {
+            id,
+            kind: Narration,
+            para_idx: 0,
+            pause_ms: 0,
+            source: Some(src.clone()),
+        })
+        .collect();
+    let plan = plan_chapter(&segs, &PauseRules::default()).unwrap();
+    for (i, e) in plan.timeline.iter().enumerate() {
+        let n = i as u64;
+        let start = 72_000 + n * 5760 + (4415 * n * 160 + 73) / 147;
+        assert_eq!(e.start_frame, start);
+        assert_eq!(
+            e.end_frame,
+            72_000 + n * 5760 + (4415 * (n + 1) * 160 + 73) / 147
+        );
+    }
+    assert_eq!(premaster(&plan, &segs, 997).len() as u64, plan.total_frames);
+}
+
+/// 不分配几十小时的 PCM，重复使用同一份已分析素材，核对超过 32 位的帧定位。
+#[test]
+fn long_timeline_keeps_frame_precision_beyond_u32() {
+    let src = MemorySource::new(44_100, vec![]);
+    let segs: Vec<_> = (0..100_000)
+        .map(|id| Segment {
+            id,
+            kind: Narration,
+            para_idx: 0,
+            pause_ms: 0,
+            source: Some(src.clone()),
+        })
+        .collect();
+    let one = MemorySource::new(44_100, tone(44_105, 440.0, 0.25, 44_100));
+    let analysis = aw_dsp::analyze_segment(0, &one, 48_000).unwrap();
+    let plan = aw_dsp::plan_chapter_with(&segs, &PauseRules::default(), &mut |_, _, _| {
+        Ok(analysis.clone())
+    })
+    .unwrap();
+    let expected = 72_000 + 99_999 * 5_760 + (44_105_u64 * 100_000 * 160 + 73) / 147;
+    assert!(expected > u64::from(u32::MAX));
+    assert_eq!(plan.timeline.last().unwrap().end_frame, expected);
+    assert_eq!(plan.total_frames, expected + 72_000);
+    assert_eq!(plan.timeline.last().unwrap().end_ms, expected / 48);
 }

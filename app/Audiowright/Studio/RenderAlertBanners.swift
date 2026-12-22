@@ -4,7 +4,7 @@
 import AWCore
 import SwiftUI
 
-/// 渲染暂停类横幅：云端声音被拦、花费到上限、合成卡住。不能关，只能按按钮处理。
+/// 渲染暂停类横幅：云端声音被拦、花费到上限、云端暂停（本机照常）、合成卡住。不能关，只能按按钮处理。
 struct RenderAlertBanners: View {
     @Environment(AppModel.self) private var model
 
@@ -35,6 +35,15 @@ struct RenderAlertBanners: View {
                         }
                     }
                 }
+                if let message = renderer.cloudPausedMessage {
+                    ActionBanner(icon: "cloud-engine", text: message) {
+                        Button(renderer.cloudResumeTitle) { renderer.resumeCloud() }
+                            .buttonStyle(PrimaryButtonStyle(height: 28))
+                            .disabled(renderer.state != .paused && renderer.resumeBlockedReason != nil)
+                            .help(renderer.cloudResumeHelp)
+                        Button("去设置") { model.openSettings(.cloud) }.buttonStyle(GhostButtonStyle(height: 28))
+                    }
+                }
                 if let since = renderer.stalledSinceMs {
                     ActionBanner(icon: "status-needs-review",
                                  text: "合成已经\(Format.duration(ms: since))没有进展，可能卡住了。可以导出诊断包反馈问题（不含书的正文和密钥）。") {
@@ -44,7 +53,7 @@ struct RenderAlertBanners: View {
                 }
             }
             .padding(.bottom, renderer.cloudBlock != nil || renderer.spendLimitMessage != nil
-                     || renderer.stalledSinceMs != nil ? 8 : 0)
+                     || renderer.cloudPausedMessage != nil || renderer.stalledSinceMs != nil ? 8 : 0)
         }
     }
 }

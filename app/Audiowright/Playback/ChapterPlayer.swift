@@ -6,11 +6,13 @@ import AWCore
 import Foundation
 import Observation
 
-/// 播放器对外的回调：提示渲染器优先做某句、找下一个朗读章、切到下一章（让制作页跟着换章）。
+/// 播放器对外的回调：提示渲染器优先做某句、找下一个朗读章、切到下一章（让制作页跟着换章）、
+/// 某句渲染器现在不会合成的原因（例如选角期间的台词；nil = 会合成）。
 struct PlayerHooks {
     var hint: @MainActor (Int64) -> Void
     var nextChapter: @MainActor (Int64) -> Int64?
     var chapterChanged: @MainActor (Int64) async -> Void
+    var blockedReason: @MainActor (Int64) -> String? = { _ in nil }
 }
 
 /// 一章的播放：后台拉 ChapterStream 的块排进 AudioOutput，始终比正在播的块多预取 2 块；
@@ -44,8 +46,10 @@ final class ChapterPlayer {
     private(set) var rate: Float = 1
     /// 正在等哪一句合成（缓冲时界面显示）。
     private(set) var waitingFor: Int64?
-    /// 点了一句还没合成的句子：等它合成好再从它开始播（不去等合成前沿）。
+    /// 点播目标尚未进入连续可播的时间线，等前面的句子和目标都就绪再从目标开始。
     private(set) var pendingTarget: Int64?
+    /// 播到一句渲染器现在不会合成的句子：停在它上面，播放条显示原因（不转圈）。点播放会再试一次。
+    private(set) var blockedNotice: String?
     /// 刚跳过的合成失败句（播放条短暂提示“第 N 句合成失败，已跳过 · 重试”）。
     private(set) var skipNotice: SkippedSegment?
     var error: String?
@@ -82,6 +86,11 @@ final class ChapterPlayer {
     @ObservationIgnored private var skipNoticeUntil: ContinuousClock.Instant?
     @ObservationIgnored private var pendingPollAt: ContinuousClock.Instant?
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
+    /// 停在哪一句（`blockedNotice` 非空时有效）。
+    @ObservationIgnored private var blockedSegment: Int64?
+    /// 取块时流停在这句、渲染器说它现在不会合成：先不拉块，已排的音频照常播；
+    /// 重试时和播完时（underrun）都重新问一次原因，原因解除了就接着等它合成。
+    @ObservationIgnored private(set) var heldBackAt: Int64?
     @ObservationIgnored private var ticker: PlayerTicker?
     @ObservationIgnored private let ticking: Bool
 
@@ -106,6 +115,7 @@ final class ChapterPlayer {
     /// 音频设备切换后：引擎已被系统停掉，从当前位置重开流（保持播放 / 暂停）。
     func routeChanged() async {
         guard let chapter = chapterID, state != .stopped else { return }
+        if pendingTarget != nil || blockedNotice != nil { return }
         await open(chapter: chapter, start: .ms(positionMs))
     }
 
@@ -136,7 +146,6 @@ final class ChapterPlayer {
     func open(chapter: Int64, start: Start) async {
         resetPipeline()
         deliveredMs = 0
-        let gen = generation
         if chapterID != chapter {
             // 换章：总时长从新章重新算，不能沿用上一章的（apply 里的 max 只用于同一章内刷新）
             timeline = nil
@@ -146,14 +155,22 @@ final class ChapterPlayer {
         chapterID = chapter
         state = wantsPlay ? .buffering : .paused
         error = nil
+        await prepare(chapter: chapter, start: start, gen: generation)
+    }
+
+    /// 首次打开和点播轮询都按最新时间线决定等哪句，已就绪时直接使用这次查到的起点。
+    private func prepare(chapter: Int64, start: Start, gen: Int) async {
         do {
             let line = try await BlockFetcher.timeline(project: project, chapter: chapter)
             guard gen == generation else { return }
             apply(line)
             if case .segment(let id) = start, !line.contains(id), !line.skipped.contains(where: { $0.segmentId == id }) {
-                waitFor(target: id, in: line)
+                try await waitFor(target: id, chapter: chapter, in: line, gen: gen)
                 return
             }
+            pendingTarget = nil
+            pendingPollAt = nil
+            lastHint = nil
             let startMs = resolve(start, in: line)
             positionMs = startMs
             openedAtMs = startMs
@@ -181,14 +198,37 @@ final class ChapterPlayer {
         }
     }
 
-    /// 点中的句子还没合成：位置定到它、只提示渲染器做它，等它就绪后从它开始播。
-    /// 不开流——否则流会停在合成前沿，提示就被前沿句覆盖了。用户换位置（播放、跳转、停止）时取消。
-    private func waitFor(target id: Int64, in line: PlaybackTimeline) {
-        pendingTarget = id
+    /// 目标已有缓存或将被跳过时，只需补齐前面的缺口。解除阻塞后仍从原目标起播。
+    private func waitFor(target id: Int64, chapter: Int64, in line: PlaybackTimeline, gen: Int) async throws {
+        guard let first = line.firstUnreadyID else {
+            throw AudioError.Invalid(message: "这句已不在可播放的时间线中，请重新选择")
+        }
+        let project = project
+        let needsAudio = try await Task.detached {
+            let segment = try project.segment(id: id)
+            guard segment.chapterId == chapter else {
+                throw AudioError.Invalid(message: "这句已不在当前章，请重新选择")
+            }
+            if segment.status == .failed || segment.kind == .pause { return false }
+            return try project.segmentAudioPath(segmentId: id) == nil
+        }.value
+        guard generation == gen else { return }
         currentSegmentID = id
         positionMs = line.durationMs
-        lastHint = id
-        hooks.hint(id)
+        if first != id, let reason = hooks.blockedReason(first) {
+            holdBlocked(at: id, reason: "前面的句子受阻：" + reason)
+            return
+        }
+        if needsAudio, let reason = hooks.blockedReason(id) {
+            holdBlocked(at: id, reason: reason)
+            return
+        }
+        pendingTarget = id
+        let hint = needsAudio ? id : first
+        if lastHint != hint {
+            lastHint = hint
+            hooks.hint(hint)
+        }
         pendingPollAt = .now + Self.pendingPollInterval
         startTimer()
     }
@@ -197,14 +237,10 @@ final class ChapterPlayer {
     private func pollPending() {
         guard let id = pendingTarget, let chapter = chapterID, pendingTask == nil else { return }
         if let at = pendingPollAt, ContinuousClock.now < at { return }
-        pendingPollAt = .now + Self.pendingPollInterval
         let gen = generation
         pendingTask = Task {
-            let line = try? await BlockFetcher.timeline(project: self.project, chapter: chapter)
-            guard gen == self.generation else { return }
-            self.pendingTask = nil
-            guard let line, line.contains(id) || line.skipped.contains(where: { $0.segmentId == id }) else { return }
-            await self.open(chapter: chapter, start: .segment(id))
+            await prepare(chapter: chapter, start: .segment(id), gen: gen)
+            if gen == generation { pendingTask = nil }
         }
     }
 
@@ -219,8 +255,19 @@ final class ChapterPlayer {
 
     /// 继续：已排的音频还没播完就直接播，否则等新块到来。
     func resume() {
-        guard chapterID != nil else { return }
+        guard let chapter = chapterID else { return }
         wantsPlay = true
+        if blockedNotice != nil, let id = blockedSegment {
+            // 停在不会合成的句子上：从它重新打开（还不行就再停下并说明）。
+            // 只有已排音频全部播完才会停在这里（见 underrun / receive），重开不会丢掉没播的音频。
+            blockedNotice = nil
+            let gen = generation
+            Task {
+                guard gen == generation else { return }
+                await open(chapter: chapter, start: .segment(id))
+            }
+            return
+        }
         if state == .stopped {
             Task { await seek(toMs: 0) }
             return
@@ -262,6 +309,7 @@ final class ChapterPlayer {
 
     func tick() {
         guard let chapter = chapterID else { return }
+        guard blockedNotice == nil else { return }
         if pendingTarget != nil {
             pollPending()
             onTick?()
@@ -332,12 +380,42 @@ final class ChapterPlayer {
     }
 
     /// 已排的音频播完但流在等渲染：停下输出、从停下处重新计数，等新块。
+    /// 等的是一句不会合成的句子：直接停下并说明，不进入缓冲。
     private func underrun() {
         output.reset()
         positionMs = blocks.last?.endMs ?? positionMs
         blocks = []
         scheduledFrames = 0
-        state = .buffering
+        // 停下前重新判断：已排音频播放期间选角可能已经确认
+        if let id = heldBackAt, let reason = hooks.blockedReason(id) {
+            holdBlocked(at: id, reason: reason)
+        } else {
+            releaseHeldBack()
+            state = .buffering
+        }
+    }
+
+    /// 拦着的原因解除了：照常等这句合成（提示渲染器、按间隔重试）。
+    private func releaseHeldBack() {
+        guard let id = heldBackAt else { return }
+        heldBackAt = nil
+        waitingFor = id
+        lastHint = id
+        hooks.hint(id)
+    }
+
+    /// 停在一句不会合成的句子上：不再拉块、不提示渲染器，界面显示原因。
+    private func holdBlocked(at id: Int64, reason: String) {
+        heldBackAt = nil
+        pendingTarget = nil
+        pendingPollAt = nil
+        blockedSegment = id
+        blockedNotice = reason
+        waitingFor = nil
+        retryAt = nil
+        wantsPlay = false
+        state = .paused
+        onTick?()
     }
 
     private func finish(chapter: Int64) {
@@ -354,14 +432,25 @@ final class ChapterPlayer {
             }
         } else {
             stop()
+            // 末尾可能已经全部预取，换一版后不会再收到能触发刷新的音频块。
+            // 自然播完再对齐当前工程时长，下一次跳转或关书会让这次查询失效。
+            refreshTimeline(force: true)
         }
     }
 
     // MARK: - 拉块
 
     private func pump() {
-        guard !fetching, !ended, let fetcher, state != .stopped else { return }
+        guard !fetching, !ended, blockedNotice == nil, let fetcher, state != .stopped else { return }
         if let retryAt, ContinuousClock.now < retryAt { return }
+        if let id = heldBackAt {
+            // 按重试间隔重新问一次：还拦着就继续等，解除了就接着拉块
+            guard hooks.blockedReason(id) == nil else {
+                retryAt = .now + Self.retryInterval
+                return
+            }
+            releaseHeldBack()
+        }
         let played = output.playedFrames
         let ahead = blocks.filter { $0.firstFrame + $0.frames > played }.count
         guard ahead <= Self.prefetch else { return }
@@ -390,6 +479,17 @@ final class ChapterPlayer {
             enqueue(block)
             pump()
         case .waitingForRender(let id):
+            if let reason = hooks.blockedReason(id) {
+                // 已排的音频照常播完，播完时（underrun）再判断一次；什么都没排就立刻停下
+                waitingFor = nil
+                if state == .buffering, output.playedFrames >= scheduledFrames {
+                    holdBlocked(at: id, reason: reason)
+                } else {
+                    heldBackAt = id
+                    retryAt = .now + Self.retryInterval
+                }
+                return
+            }
             waitingFor = id
             retryAt = .now + Self.retryInterval
             if lastHint != id {
@@ -495,6 +595,9 @@ final class ChapterPlayer {
         pendingTarget = nil
         pendingTask = nil
         pendingPollAt = nil
+        blockedNotice = nil
+        blockedSegment = nil
+        heldBackAt = nil
     }
 
     private func fail(_ error: Error) {

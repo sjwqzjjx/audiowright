@@ -8,7 +8,9 @@ public struct InferenceError: Error, Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case invalidRequest, unsupportedVoice, unsupportedLanguage,
              modelNotFound, modelLoadFailed, synthesisFailed, workerCrashed,
-             cancelled, serviceUnavailable
+             cancelled, serviceUnavailable,
+             /// 合成超时：工作进程已回收并重试过一次。调用方不应再重试。
+             timedOut
     }
 
     public var kind: Kind

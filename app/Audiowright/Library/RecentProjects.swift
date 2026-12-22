@@ -114,7 +114,7 @@ final class RecentProjectsStore {
         do {
             return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         } catch {
-            log.notice("无法为 \(url.path, privacy: .public) 建书签：\(error.localizedDescription, privacy: .public)")
+            log.notice("无法创建项目书签")
             return nil
         }
     }
@@ -128,7 +128,7 @@ final class RecentProjectsStore {
         do {
             return sorted(try JSONDecoder().decode([RecentProject].self, from: data))
         } catch {
-            log.error("最近项目文件无法解析，忽略：\(error.localizedDescription, privacy: .public)")
+            log.error("最近项目文件无法解析，已忽略")
             return []
         }
     }
@@ -139,7 +139,7 @@ final class RecentProjectsStore {
                                                     withIntermediateDirectories: true)
             try JSONEncoder().encode(items).write(to: fileURL, options: .atomic)
         } catch {
-            log.error("写最近项目失败：\(error.localizedDescription, privacy: .public)")
+            log.error("写入最近项目失败")
         }
     }
 }

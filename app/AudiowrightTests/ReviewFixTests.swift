@@ -112,6 +112,8 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertNotEqual(status, .rendering, "\(path)：云端句不该开始合成")
         let spent = try await Task.detached { [p = store.project] in try p.cloudSpend().spentMicroYuan }.value
         XCTAssertEqual(spent, 0, path)
+        // 从闸门验证通过后开始记录，排除费用确认前的本地声音请求。
+        renderer.eventLog.setDebugEnabled(true)
     }
 
     // MARK: - C-1 费用确认
@@ -196,16 +198,14 @@ final class ReviewFixTests: XCTestCase {
 
     // MARK: - 复审 N-I1：先撞上闸门，再从别的入口确认费用
 
-    /// 等这句离开“待合成”：确认后真的开始合成（.invalid 地址会很快失败）。
+    /// 连接失败后的退避会把状态立即还原为待合成，直接验证指定句的开始事件。
     private func waitStarted(_ store: ProjectStore, _ id: Int64, _ path: String) async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
-        while ContinuousClock.now < deadline {
-            await store.reloadSegment(id)
-            let status = store.segment(id)?.status
-            if status == .rendering || status == .failed || status == .ready { return }
-            try await Task.sleep(for: .milliseconds(100))
+        let renderer = try XCTUnwrap(model?.renderer)
+        let chapter = try XCTUnwrap(store.segment(id)?.chapterId)
+        defer { renderer.eventLog.clear() }
+        try await waitUntil("\(path)：费用确认后未提交指定云端句", timeout: 15) {
+            renderer.eventLog.debugLines.contains { $0.hasSuffix("segment_started id=\(id) chapter=\(chapter)") }
         }
-        XCTFail("\(path)：云端句没有开始合成")
     }
 
     func testConfirmingGenerateAfterGateResumesRendering() async throws {

@@ -1,0 +1,17 @@
+{
+  "development": ["zh-tide", "en-signal"],
+  "holdout": [
+    {
+      "id":"zh-ferry", "chapters":5, "turns":120, "prefixes":["林","沈","陳","陆","周","顾","方","李","齐","江"],
+      "suffixes":["青","雨","澄","言","風","然","宁","安","泉","遥"],
+      "anonymous":"黑衣客", "alias":"林小青",
+      "tag":"说：", "line":"渡口的航次已核對，請再查一遍。", "narration":"河岸边的旧渡船在芦苇里轻轻晃动。"
+    },
+    {
+      "id":"en-orbit", "chapters":6, "turns":100, "prefixes":["Ada ","Bea ","Chloe ","Dan ","Ed ","Faye ","Gina ","Harry ","Ian ","Judy "],
+      "suffixes":["Hale","Lee","Grey","Hart","Shaw","King","Lake","Young","Hill","Park"],
+      "anonymous":"Visitor", "alias":"Addie Hale",
+      "tag":" said,", "line":"Confirm the next orbit before we change course.", "narration":"A satellite drifted past the observation deck. "
+    }
+  ]
+}

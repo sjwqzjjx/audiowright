@@ -28,6 +28,8 @@ public struct WorkerJob: Codable, Sendable, Equatable {
 public enum SchedulerToWorker: Codable, Sendable, Equatable {
     case load(modelDir: String, modelID: ModelID)
     case synthesize(WorkerJob)
+    /// 回听模式只传本地音频路径和语言，不把朗读稿作为提示词。
+    case transcribe(id: String, path: String, language: String)
     case cancel(id: String)
     case shutdown
 }
@@ -36,6 +38,9 @@ public enum SchedulerToWorker: Codable, Sendable, Equatable {
 public enum WorkerToScheduler: Codable, Sendable, Equatable {
     case ready(voices: [String], languages: [String], sampleRate: Int)
     case loadFailed(message: String)
+    /// 第一块非空采样已解码，音频仍由 result 一次传回。
+    case firstAudio(id: String)
+    case transcript(id: String, text: String)
     case result(id: String, metadata: SynthesisMetadata)
     case failed(id: String, error: InferenceError)
 }

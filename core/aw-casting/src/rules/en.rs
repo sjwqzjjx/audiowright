@@ -13,6 +13,11 @@ use regex::Regex;
 use super::Tag;
 
 pub const EN_SPEECH_VERBS: &[&str] = &[
+    "cut in",
+    "broke in",
+    "went on",
+    "chimed in",
+    "called out",
     "said",
     "says",
     "asked",
@@ -35,11 +40,8 @@ pub const EN_SPEECH_VERBS: &[&str] = &[
     "rejoined",
     "interrupted",
     "began",
-    "went on",
     "retorted",
     "snapped",
-    "sighed",
-    "laughed",
     "demanded",
     "inquired",
     "enquired",
@@ -102,7 +104,7 @@ fn verbs() -> String {
 fn name_pattern() -> String {
     let word = r"[A-Z][a-zA-Z'’\-]+";
     format!(
-        r"(?:{TITLES}\s+{word}(?:\s+{word})?|{word}(?:\s+{word}){{0,2}}|{DESCRIPTOR}|he|she|He|She|I)"
+        r"(?:[\p{{Han}}]{{2,5}}|{TITLES}\s+{word}(?:\s+{word})?|{word}(?:\s+{word}){{0,2}}|{DESCRIPTOR}|he|she|He|She|I)"
     )
 }
 
@@ -110,7 +112,7 @@ fn name_pattern() -> String {
 static AFTER: LazyLock<Regex> = LazyLock::new(|| {
     let (v, n) = (verbs(), name_pattern());
     Regex::new(&format!(
-        r"^(?:(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x1>{n})\b|(?P<x2>{n})\s+(?:{v})\b)"
+        r"^(?:(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x1>{n})\b|(?P<x2>{n})\s+(?:(?:turned|nodded|paused|smiled) and )?(?:{v})\b)"
     ))
     .expect("英文标签正则")
 });
@@ -120,13 +122,13 @@ static AFTER: LazyLock<Regex> = LazyLock::new(|| {
 static BEFORE: LazyLock<Regex> = LazyLock::new(|| {
     let (v, n) = (verbs(), name_pattern());
     Regex::new(&format!(
-        r"(?:^|[\s,;.])(?:(?P<x1>{n})\s+(?:{v})(?:(?:\s+[a-z]+ly)?\s*[,:]?|(?:\s+[a-z][a-z'’\-]*){{1,6}}\s*[,:])|(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x2>{n})\s*[,:]?)\s*$"
+        r"(?:^|[\s,;.])(?:(?P<x1>{n})\s+(?:(?:turned|nodded|paused|smiled) and )?(?:{v})(?:(?:\s+[a-z]+ly)?\s*[,:]?|(?:\s+[a-z][a-z'’\-]*){{1,6}}\s*[,:])|(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x2>{n})\s*[,:]?)\s*$"
     ))
     .expect("英文标签正则")
 });
 
 pub fn tag_after(text: &str) -> Tag {
-    capture(&AFTER, text.trim())
+    capture(&AFTER, text.trim().trim_start_matches([',', '—', ' ']))
 }
 
 pub fn tag_before(text: &str) -> Tag {
@@ -137,6 +139,12 @@ fn capture(re: &Regex, text: &str) -> Tag {
     let Some(caps) = re.captures(text) else {
         return Tag::None;
     };
+    if caps
+        .get(0)
+        .is_some_and(|m| text[m.end()..].trim_start().starts_with("nothing"))
+    {
+        return Tag::Described;
+    }
     let Some(x) = caps.name("x1").or_else(|| caps.name("x2")) else {
         return Tag::None;
     };

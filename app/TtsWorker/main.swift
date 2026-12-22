@@ -32,6 +32,11 @@ signal(SIGPIPE, SIG_IGN)
 // 第 4 步
 Memory.cacheLimit = cacheLimitBytes
 
+// 回听进程只加载本地识别模型，和合成进程共用分帧管道。
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--readback" {
+    exit(await runReadback(directory: URL(fileURLWithPath: CommandLine.arguments[2]), output: protocolOut))
+}
+
 // 第 5 步
 let loop = WorkerLoop(
     input: FileHandle.standardInput.chunkStream(),

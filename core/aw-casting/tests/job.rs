@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aw_casting::{
-    CastingConfig, CastingError, CastingEvent, CastingRunner, CastingScope, job_status,
+    CastingConfig, CastingError, CastingEvent, CastingRunner, CastingScope, job_status, saved_scope,
 };
 use aw_cloud::LlmError;
 use aw_project::{CastingState, Project};
@@ -108,7 +108,7 @@ fn pause_then_resume_continues_from_cursor() {
     let second =
         Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["林舟", "苏晴"])));
     let (listener, rx) = events();
-    let _r = CastingRunner::resume(&path, second.clone(), listener, SMALL).unwrap();
+    let _r = CastingRunner::resume(&path, second.clone(), "fake", listener, SMALL).unwrap();
     let evs = wait_terminal(&rx);
     assert!(
         matches!(evs.last().unwrap(), CastingEvent::ReadyForReview { .. }),
@@ -126,6 +126,174 @@ fn pause_then_resume_continues_from_cursor() {
     assert_eq!(first_progress, Some((2, 2)));
     let p = Project::open(&path).unwrap();
     assert_eq!(p.casting_drafts().unwrap().len(), 8);
+}
+
+#[test]
+fn resume_uses_saved_batch_size_and_context_even_after_a_crash() {
+    for crash in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_book(dir.path(), 2, 8);
+        let p = Project::open(&path).unwrap();
+        let chapters = p.chapters().unwrap();
+        let second = chapters[1].id;
+        let first = FakeLlm::scripted(vec![
+            Ok(common::roster_json(&["林舟", "苏晴"])),
+            Ok(common::lines_json(&["林舟"; 4])),
+            Err(LlmError::Network("断了".into())),
+        ]);
+        let (listener, rx) = events();
+        let runner = CastingRunner::start(
+            &path,
+            CastingScope::Chapters(vec![second]),
+            Arc::new(first),
+            "fake",
+            listener,
+            SMALL,
+        )
+        .unwrap();
+        assert!(matches!(
+            wait_terminal(&rx).last(),
+            Some(CastingEvent::Paused { .. })
+        ));
+        drop(runner);
+        let before = p.casting_drafts().unwrap();
+        assert_eq!(before.len(), 4);
+        assert_eq!(
+            saved_scope(&p.casting_job().unwrap().unwrap()),
+            Some(CastingScope::Chapters(vec![second]))
+        );
+        // 范围外的朗读开关不能使局部任务失效。
+        p.set_chapter_narrate(chapters[0].id, false).unwrap();
+        if crash {
+            p.update_casting_job(CastingState::Running, None, None)
+                .unwrap();
+        }
+        drop(p);
+        let llm =
+            Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["苏晴", "林舟"])));
+        let (listener, rx) = events();
+        let changed = CastingConfig {
+            batch_dialogue: if crash { 2 } else { 8 },
+            context_lines: 0,
+        };
+        let (other, _) = events();
+        assert!(
+            CastingRunner::resume_in_scope(
+                &path,
+                llm.clone(),
+                "fake",
+                other,
+                changed,
+                Some(&CastingScope::Book)
+            )
+            .is_err(),
+            "弹窗确认的范围与项目不同时不能续跑"
+        );
+        assert!(llm.requests().is_empty());
+        let _runner = CastingRunner::resume_in_scope(
+            &path,
+            llm.clone(),
+            "fake",
+            listener,
+            changed,
+            Some(&CastingScope::Chapters(vec![second])),
+        )
+        .unwrap();
+        let evs = wait_terminal(&rx);
+        assert!(
+            matches!(evs.last(), Some(CastingEvent::ReadyForReview { .. })),
+            "{evs:?}"
+        );
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            CastingEvent::Progress {
+                done_batches: 2,
+                total_batches: 2,
+                ..
+            }
+        )));
+        assert!(
+            llm.requests()
+                .iter()
+                .any(|r| r.user.contains("第1章第3句话")),
+            "仍须带上原计划的前文"
+        );
+        let p = Project::open(&path).unwrap();
+        let drafts = p.casting_drafts().unwrap();
+        assert_eq!(drafts.len(), 8);
+        assert_eq!(drafts[..4], before);
+        assert!(drafts[4..].iter().all(|d| d.batch_no == 1));
+        assert!(
+            drafts
+                .iter()
+                .all(|d| p.segment(d.segment_id).unwrap().chapter_id == second)
+        );
+        // 指定章节的任务不看朗读开关；改范围内的一句让本章待重选。
+        p.set_chapter_narrate(second, false).unwrap();
+        assert_eq!(p.casting_drafts().unwrap().len(), 8);
+        let edited = drafts[0].segment_id;
+        p.update_segment_text(edited, "“改过的一句。”").unwrap();
+        let left = p.casting_drafts().unwrap();
+        assert!(left.is_empty(), "本章台词依赖旧上下文");
+        assert!(left.iter().all(|d| d.segment_id != edited));
+        assert_eq!(p.casting_redo_chapters().unwrap(), vec![second]);
+    }
+}
+
+#[test]
+fn legacy_scope_without_progress_is_upgraded_before_first_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 2, 8);
+    let p = Project::open(&path).unwrap();
+    let chapter = p.chapters().unwrap()[1].id;
+    for scope in [CastingScope::Book, CastingScope::Chapters(vec![chapter])] {
+        let raw = serde_json::to_string(&scope).unwrap();
+        p.create_casting_job("fake", &raw).unwrap();
+        assert_eq!(
+            saved_scope(&p.casting_job().unwrap().unwrap()),
+            Some(scope.clone())
+        );
+        let (listener, rx) = events();
+        let llm = FakeLlm::scripted(vec![Err(LlmError::Network("断了".into()))]);
+        let _runner = CastingRunner::resume(&path, Arc::new(llm), "fake", listener, SMALL).unwrap();
+        assert!(matches!(
+            wait_terminal(&rx).last(),
+            Some(CastingEvent::Paused { .. })
+        ));
+        let job = p.casting_job().unwrap().unwrap();
+        assert_eq!(saved_scope(&job), Some(scope));
+        let plan: serde_json::Value = serde_json::from_str(&job.scope_json).unwrap();
+        assert_eq!(plan["config"], serde_json::json!(SMALL));
+        aw_casting::discard_casting(&p).unwrap();
+    }
+}
+
+#[test]
+fn legacy_cursor_or_incomplete_config_cannot_resume_by_guessing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_book(dir.path(), 1, 8);
+    let p = Project::open(&path).unwrap();
+    let ch = p.chapters().unwrap()[0].id;
+    for record in [
+        r#""Book""#,
+        r#"{"scope":"Book","config":{"batch_dialogue":4}}"#,
+    ] {
+        p.create_casting_job("fake", record).unwrap();
+        p.update_casting_job(CastingState::Paused, Some((ch, 1)), None)
+            .unwrap();
+        let before = p.casting_job().unwrap();
+        let expected = (record == r#""Book""#).then_some(CastingScope::Book);
+        assert_eq!(saved_scope(before.as_ref().unwrap()), expected);
+        let llm = Arc::new(FakeLlm::scripted(vec![]));
+        let (listener, _rx) = events();
+        let Err(err) = CastingRunner::resume(&path, llm.clone(), "fake", listener, SMALL) else {
+            panic!("不能猜测旧批次的参数");
+        };
+        assert!(err.to_string().contains("分批参数"));
+        assert_eq!(p.casting_job().unwrap(), before);
+        assert!(llm.requests().is_empty());
+        aw_casting::discard_casting(&p).unwrap();
+    }
 }
 
 fn dummy() -> aw_cloud::LlmJsonRequest {
@@ -207,7 +375,7 @@ fn second_start_is_busy() {
         SMALL,
     );
     assert!(matches!(again, Err(CastingError::Busy(_))));
-    let again = CastingRunner::resume(&path, Arc::new(HangingLlm), listener, SMALL);
+    let again = CastingRunner::resume(&path, Arc::new(HangingLlm), "fake", listener, SMALL);
     assert!(matches!(again, Err(CastingError::Busy(_))));
 }
 
@@ -222,7 +390,7 @@ fn stale_running_reads_as_paused() {
     assert_eq!(job_status(&p).unwrap().unwrap().state, CastingState::Paused);
     let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(auto_responder(&["林舟", "苏晴"])));
     let (listener, rx) = events();
-    let _r = CastingRunner::resume(&path, llm, listener, SMALL).unwrap();
+    let _r = CastingRunner::resume(&path, llm, "fake", listener, SMALL).unwrap();
     assert!(matches!(
         wait_terminal(&rx).last().unwrap(),
         CastingEvent::ReadyForReview { .. }
@@ -234,7 +402,7 @@ fn resume_without_job_fails() {
     let dir = tempfile::tempdir().unwrap();
     let path = make_book(dir.path(), 1, 3);
     let (listener, _rx) = events();
-    let r = CastingRunner::resume(&path, Arc::new(HangingLlm), listener, SMALL);
+    let r = CastingRunner::resume(&path, Arc::new(HangingLlm), "fake", listener, SMALL);
     assert!(matches!(r, Err(CastingError::NothingToResume)));
 }
 
@@ -410,7 +578,7 @@ fn corrupt_scope_is_not_widened_to_book() {
     p.create_casting_job("fake", "{}").unwrap();
     let llm = Arc::new(FakeLlm::scripted(vec![]));
     let (listener, _rx) = events();
-    let Err(err) = CastingRunner::resume(&path, llm.clone(), listener, SMALL) else {
+    let Err(err) = CastingRunner::resume(&path, llm.clone(), "fake", listener, SMALL) else {
         panic!("范围损坏时应报错");
     };
     assert!(
@@ -445,7 +613,10 @@ fn book_scope_skips_chapters_not_narrated() {
     )
     .unwrap();
     let evs = wait_terminal(&rx);
-    assert!(matches!(evs.last(), Some(CastingEvent::ReadyForReview { .. })), "{evs:?}");
+    assert!(
+        matches!(evs.last(), Some(CastingEvent::ReadyForReview { .. })),
+        "{evs:?}"
+    );
     // 只跑第一章的 2 批（每批两步）
     assert_eq!(llm.requests().len(), 4);
 }

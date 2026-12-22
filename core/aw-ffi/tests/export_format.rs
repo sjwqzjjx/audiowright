@@ -472,3 +472,241 @@ async fn chapter_audio_starts_at_resampled_chapter_start() {
         }
     }
 }
+
+/// 章内第一句保留不足一毫秒的尾数，第二章第一句结束恰好跨过毫秒边界。
+#[tokio::test]
+async fn mixed_source_chapters_share_one_project_clock_and_output_frame_count() {
+    let f = create();
+    ready(&f);
+    let project = aw_project::Project::open(&f.path).unwrap();
+    let cache = aw_render::AudioCache::new(&f.path);
+    let mut starts = Vec::new();
+    let mut total = 0_u64;
+    let mut expected_cue = String::new();
+    for (index, (chapter, (rate, extra))) in narrated(&f)
+        .iter()
+        .zip([(24_000, 23_u32), (44_100, 5), (48_000, 19)])
+        .enumerate()
+    {
+        starts.push(total);
+        let segments = project.assembly_segments(chapter.id).unwrap();
+        let mut duration = 0;
+        let mut previous = None;
+        let mut pause = false;
+        for (i, segment) in segments.iter().enumerate() {
+            if let Some(ms) = segment.pause_ms {
+                duration += u64::from(ms) * 48;
+                pause = true;
+                continue;
+            }
+            let here = (segment.kind, segment.para_idx);
+            let gap = match previous {
+                _ if pause => 0,
+                None => 1500,
+                Some((aw_project::SegmentKind::Heading, _)) => 1000,
+                Some((_, p)) if p != here.1 => 600,
+                Some((k, _)) if k != here.0 => 250,
+                _ => 120,
+            };
+            pause = false;
+            previous = Some(here);
+            duration += gap * 48_u64;
+            let key = project.candidate(segment.id).unwrap().render_key.unwrap();
+            let frames = rate / 2 + if i == 0 { extra } else { 0 };
+            let pcm: Vec<u8> = (0..frames)
+                .flat_map(|n| {
+                    (0.2 * (n as f32 * std::f32::consts::TAU * 440.0 / rate as f32).sin())
+                        .to_le_bytes()
+                })
+                .collect();
+            cache.write(&key, rate, &pcm).unwrap();
+            let start = total + duration;
+            duration += (u64::from(frames) * 48_000 + u64::from(rate / 2)) / u64::from(rate);
+            if index == 1 && i == 0 {
+                let stamp =
+                    |frame: u64| format!("00:00:{:02},{:03}", frame / 48_000, frame / 48 % 1000);
+                expected_cue = format!(
+                    "{} --> {}\n{}",
+                    stamp(start),
+                    stamp(total + duration),
+                    segment.text_raw
+                );
+                assert_ne!((total + duration) / 48, total / 48 + duration / 48);
+            }
+        }
+        total += duration + 1500 * 48;
+    }
+    assert_eq!(starts.len(), 3);
+    assert!(!expected_cue.is_empty());
+    for (rate, hz) in [
+        (ExportSampleRate::Hz24000, 24_000),
+        (ExportSampleRate::Hz44100, 44_100),
+        (ExportSampleRate::Hz48000, 48_000),
+    ] {
+        set_format(&f, rate, ExportChannels::Stereo, LoudnessPreset::Standard);
+        let out = run(&f).await;
+        let output = |n: u64| (n * hz + 24_000) / 48_000;
+        assert_eq!(out.file.sample_rate, hz as u32);
+        assert_eq!(out.file.project_frames, total);
+        assert_eq!(out.file.output_frames, output(total));
+        assert_eq!(
+            out.enc.files.lock().unwrap()[0].len() as u64,
+            2 * output(total)
+        );
+        assert_eq!(smpb(&out.data).2, output(total));
+        assert!(
+            out.srt.contains(&expected_cue),
+            "{expected_cue}\n{}",
+            out.srt
+        );
+        let data = &out.data;
+        let second = |kind: &[u8; 4]| {
+            let first = body(data, kind);
+            first + body(&data[first..], kind)
+        };
+        let mdhd = second(b"mdhd");
+        assert_eq!(be32(data, mdhd + 12), hz as u32);
+        assert_eq!(u64::from(be32(data, mdhd + 16)), output(total));
+        let mut chpl = body(data, b"chpl") + 9;
+        let mut stts = second(b"stts") + 8;
+        let mut text_start = 0;
+        for (&start, c) in starts.iter().zip(&out.file.chapters) {
+            assert_eq!((c.start_frame, c.start_ms), (start, start / 48));
+            let ticks = u64::from_be_bytes(data[chpl..chpl + 8].try_into().unwrap());
+            assert_eq!(ticks, (output(start) * 10_000_000 + hz / 2) / hz);
+            chpl += 9 + usize::from(data[chpl + 8]);
+            assert_eq!(text_start, output(start));
+            assert_eq!(be32(data, stts), 1);
+            text_start += u64::from(be32(data, stts + 4));
+            stts += 8;
+        }
+        assert_eq!(text_start, output(total));
+        #[cfg(target_os = "macos")]
+        if hz == 44_100 {
+            verify_apple_m4b(&out);
+        }
+    }
+}
+
+/// macOS 上把混采样率用例的 PCM 交给 App 自用的 AudioToolbox 编码器。
+/// 不依赖模型、网络或生成的 Swift 绑定。
+#[cfg(target_os = "macos")]
+fn verify_apple_m4b(out: &Run) {
+    use aw_export::{Gapless, M4bMeta, M4bWriter};
+    use std::process::Command;
+
+    let dir = out._dir.path();
+    let input = dir.join("input.f32");
+    let path = dir.join("apple.m4b");
+    let pcm: Vec<u8> = out.enc.files.lock().unwrap()[0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    std::fs::write(&input, pcm).unwrap();
+    let swift = |source: &str, path: &std::path::Path| {
+        let result = Command::new("swift")
+            .env(
+                "CLANG_MODULE_CACHE_PATH",
+                std::env::var_os("CLANG_MODULE_CACHE_PATH")
+                    .unwrap_or_else(|| dir.join("clang").into_os_string()),
+            )
+            .env(
+                "SWIFT_MODULECACHE_PATH",
+                std::env::var_os("SWIFT_MODULECACHE_PATH")
+                    .unwrap_or_else(|| dir.join("swift").into_os_string()),
+            )
+            .args(["-e", source])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let packets = swift(
+        concat!(
+            include_str!("../../../app/Audiowright/AacEncoder.swift"),
+            r#"
+let input = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+// 部分沙箱不提供系统 AAC 编码器。其余帧数、章节与字幕检查不依赖该组件。
+if AacEncoder.availableBitratesKbps(sampleRate: 44100, channels: 2).isEmpty {
+    print("AAC unavailable")
+    exit(0)
+}
+let encoder = try AacEncoder(sampleRate: 44100, channels: 2, bitrateKbps: 128)
+let samples = input.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+let frames = try encoder.encode(samples) + encoder.finish()
+let file = FileHandle.standardOutput
+file.write(encoder.audioSpecificConfig)
+func word(_ n: Int) {
+    var size = UInt32(n).bigEndian
+    file.write(withUnsafeBytes(of: &size) { Data($0) })
+}
+word(encoder.primingSamples)
+for frame in frames {
+    word(frame.count)
+    file.write(frame)
+}
+"#
+        ),
+        &input,
+    );
+    if packets == b"AAC unavailable\n" {
+        eprintln!("系统 AAC 编码器不可用，跳过 AVFoundation 读回");
+        return;
+    }
+    let mut writer = M4bWriter::create(&path, 44_100, packets[..2].try_into().unwrap()).unwrap();
+    writer.set_gapless(Gapless {
+        priming_samples: be32(&packets, 2),
+        valid_samples: out.file.output_frames,
+    });
+    let mut offset = 6;
+    let mut frames = Vec::new();
+    while offset < packets.len() {
+        let size = be32(&packets, offset) as usize;
+        offset += 4;
+        frames.push(packets[offset..offset + size].to_vec());
+        offset += size;
+    }
+    writer.push_frames(&frames).unwrap();
+    let marks: Vec<_> = out
+        .file
+        .chapters
+        .iter()
+        .map(|c| (c.title.as_str(), (c.start_frame * 147 + 80) / 160))
+        .collect();
+    writer.finish_frames(&marks, &M4bMeta::default()).unwrap();
+    let times = swift(
+        r#"
+import AVFoundation
+let asset = AVURLAsset(url: URL(fileURLWithPath: CommandLine.arguments[1]))
+let duration = try await asset.load(.duration)
+let locales = try await asset.load(.availableChapterLocales)
+let groups = try await asset.loadChapterMetadataGroups(
+    withTitleLocale: locales.first ?? Locale(identifier: "und"), containingItemsWithCommonKeys: [.commonKeyTitle])
+print(duration.seconds)
+for g in groups { print(g.timeRange.start.seconds) }
+"#,
+        &path,
+    );
+    let times: Vec<f64> = std::str::from_utf8(&times)
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    assert_eq!(times.len(), 4);
+    eprintln!(
+        "AVFoundation 读回时长和章节起点（秒）{times:?}，有效帧数 {}",
+        out.file.output_frames
+    );
+    assert!((times[0] * 44_100.0 - out.file.output_frames as f64).abs() <= 23.0);
+    for (&time, (_, frame)) in times[1..].iter().zip(marks) {
+        assert!(
+            (time * 44_100.0 - frame as f64).abs() <= 1.0,
+            "章节跳转 {time} 秒，期望 {frame} 帧"
+        );
+    }
+}

@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aw_dsp::{
-    ChapterLevels, ChapterPlan, DspError, PauseRules, Segment, SegmentAnalysis,
-    SegmentKind as DspKind, WavSource, analyze_segment, measure_chapter_levels_cancellable,
-    plan_chapter_with,
+    ChannelLayout, ChapterLevels, ChapterPlan, DspError, PauseRules, Segment, SegmentAnalysis,
+    SegmentKind as DspKind, TrackRef, WavSource, analyze_segment,
+    measure_chapter_levels_cancellable, plan_chapter_at_rate_with, plan_chapter_with,
 };
 use aw_project::{AssemblySegment, SegmentKind, SegmentStatus};
 
@@ -113,10 +113,23 @@ pub(crate) fn load_from(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Signature {
     id: i64,
+    track: Option<TrackRef>,
     kind: SegmentKind,
     para_idx: u32,
     pause_ms: Option<u32>,
     audio_path: Option<PathBuf>,
+}
+
+fn track(s: &AssemblySegment) -> Option<TrackRef> {
+    Some(TrackRef {
+        character_id: s.character_id,
+        text_uid: s.text_uid.clone(),
+        para_uid: s.para_uid.clone(),
+        text_version: s.text_version,
+        rev: s.rev,
+        cache_key: s.audio_path.as_ref()?.file_stem()?.to_str()?.to_owned(),
+        layout: ChannelLayout::Mono,
+    })
 }
 
 fn signature(segments: &[AssemblySegment]) -> Vec<Signature> {
@@ -124,6 +137,7 @@ fn signature(segments: &[AssemblySegment]) -> Vec<Signature> {
         .iter()
         .map(|s| Signature {
             id: s.id,
+            track: track(s),
             kind: s.kind,
             para_idx: s.para_idx,
             pause_ms: s.pause_ms,
@@ -215,13 +229,20 @@ fn cache() -> &'static Mutex<VecDeque<CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn cached(project: &Path, chapter_id: i64, sig: &[Signature]) -> Option<Arc<Planned>> {
+fn cached(
+    project: &Path,
+    chapter_id: i64,
+    sig: &[Signature],
+    complete: bool,
+) -> Option<Arc<Planned>> {
     let mut lru = cache().lock().ok()?;
     let pos = lru
         .iter()
         .position(|e| e.chapter_id == chapter_id && e.project == project)?;
     let entry = lru.remove(pos)?;
-    let hit = (entry.signature == sig).then(|| entry.planned.clone());
+    // 跳过失败的末句时，前缀和整章的签名相同，但章尾停顿和结束状态不同。
+    let hit = (entry.planned.complete == complete && entry.signature == sig)
+        .then(|| entry.planned.clone());
     if hit.is_some() {
         lru.push_front(entry);
     }
@@ -240,7 +261,9 @@ fn remember(project: &Path, chapter_id: i64, signature: Vec<Signature>, planned:
     lru.truncate(PLAN_CACHE_CHAPTERS);
 }
 
-/// 句级分析缓存的键：缓存文件路径的哈希和章采样率。
+/// 句级分析缓存的键：(项目目录 + 缓存文件名 + 文件长度与修改时间) 的哈希、处理采样率。
+/// 不用完整路径：导出读的是同名的快照硬链接（与原文件共享长度和修改时间），也要命中播放时的
+/// 分析结果；同名文件被重写（长度或时间变了）则不命中。
 type AnalysisKey = (u64, u32);
 
 #[derive(Default)]
@@ -256,7 +279,23 @@ fn analysis_cache() -> &'static Mutex<AnalysisCache> {
 
 fn analysis_key(src: &WavSource, rate: u32) -> AnalysisKey {
     let mut h = DefaultHasher::new();
-    src.path.hash(&mut h);
+    let path = &src.path;
+    // 项目目录：路径里最后一个 `cache` 目录的上一级（音频缓存和导出快照都在它下面）
+    let root = path
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == "cache"))
+        .and_then(Path::parent);
+    match (root, path.file_name()) {
+        (Some(root), Some(name)) => {
+            root.hash(&mut h);
+            name.hash(&mut h);
+        }
+        _ => path.hash(&mut h),
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        meta.len().hash(&mut h);
+        meta.modified().ok().hash(&mut h);
+    }
     (h.finish(), rate)
 }
 
@@ -295,10 +334,18 @@ pub(crate) type Analyzer<'a> = aw_dsp::Analyzer<'a, WavSource>;
 pub(crate) fn plan_segments(
     used: &[AssemblySegment],
     complete: bool,
+    known_rate: Option<u32>,
     analyzer: &mut Analyzer<'_>,
-) -> Result<Planned, AudioError> {
+) -> Result<Planned, DspError> {
     let segments: Vec<Segment<WavSource>> = used.iter().map(dsp_segment).collect();
-    let plan = plan_chapter_with(&segments, &PauseRules::default(), analyzer)?;
+    let rules = PauseRules::default();
+    let mut plan = match known_rate {
+        Some(rate) => plan_chapter_at_rate_with(&segments, &rules, rate, analyzer)?,
+        None => plan_chapter_with(&segments, &rules, analyzer)?,
+    };
+    for item in &mut plan.items {
+        item.track = track(&used[item.segment_index]);
+    }
     Ok(Planned::new(plan, segments, complete))
 }
 
@@ -310,14 +357,11 @@ pub(crate) fn planned_chapter(
     let end = input.first_unready.unwrap_or(input.segments.len());
     let used = &input.segments[..end];
     let sig = signature(used);
-    if let Some(hit) = cached(project, input.chapter_id, &sig) {
+    let complete = input.first_unready.is_none();
+    if let Some(hit) = cached(project, input.chapter_id, &sig, complete) {
         return Ok(hit);
     }
-    let planned = Arc::new(plan_segments(
-        used,
-        input.first_unready.is_none(),
-        &mut cached_analysis,
-    )?);
+    let planned = Arc::new(plan_segments(used, complete, None, &mut cached_analysis)?);
     remember(project, input.chapter_id, sig, planned.clone());
     Ok(planned)
 }
@@ -348,6 +392,8 @@ pub struct ChapterTimeline {
     pub duration_ms: u64,
     /// 跳过模式下可播放部分里被跳过的失败句（按顺序）；默认模式为空。
     pub skipped: Vec<SkippedSegment>,
+    /// 按当前跳过规则，阻止时间线继续延伸的第一句。整章可播时为空。
+    pub first_unready_id: Option<i64>,
 }
 
 /// 可播放部分里被跳过的失败句及其位置。
@@ -412,6 +458,38 @@ impl Project {
             complete: planned.complete,
             duration_ms: planned.samples_to_ms(planned.limit),
             skipped: skipped_entries(&input, &planned),
+            first_unready_id: input.first_unready.map(|i| input.segments[i].id),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 导出读的快照是同名硬链接：分析缓存按项目目录 + 文件名命中播放时的结果；
+    /// 采样率不同、别的项目、文件被重写都分开。
+    #[test]
+    fn analysis_key_ignores_snapshot_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_path = dir.path().join("p/cache/audio/ab/abcdef.wav");
+        let snap_path = dir.path().join("p/cache/exports/snapshot-1/abcdef.wav");
+        std::fs::create_dir_all(live_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(snap_path.parent().unwrap()).unwrap();
+        std::fs::write(&live_path, b"wav").unwrap();
+        std::fs::hard_link(&live_path, &snap_path).unwrap();
+        let live = WavSource::new(live_path.clone());
+        let snap = WavSource::new(snap_path);
+        let other_project = WavSource::new(dir.path().join("q/cache/audio/ab/abcdef.wav"));
+        assert_eq!(analysis_key(&live, 48_000), analysis_key(&snap, 48_000));
+        assert_ne!(analysis_key(&live, 48_000), analysis_key(&snap, 44_100));
+        assert_ne!(
+            analysis_key(&live, 48_000),
+            analysis_key(&other_project, 48_000)
+        );
+        let before = analysis_key(&live, 48_000);
+        std::fs::remove_file(&live_path).unwrap();
+        std::fs::write(&live_path, b"rewritten").unwrap();
+        assert_ne!(analysis_key(&live, 48_000), before);
     }
 }

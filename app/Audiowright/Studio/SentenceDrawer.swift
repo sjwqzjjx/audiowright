@@ -62,10 +62,15 @@ struct SentenceDrawer: View {
         }
     }
 
-    /// 用原文重写一次：核心重新规范化，朗读覆盖随之清掉（句子 id 会变）。
+    /// 只去掉朗读覆盖，保留句子身份和选角草稿。
     private func restore() {
         Task {
-            if await store.updateText(segment.id, segment.textRaw) {
+            let id = segment.id
+            if let fresh = await store.write({ project in
+                try project.resetSpoken(id: id)
+                return try project.segment(id: id)
+            }) {
+                store.replace(fresh)
                 store.expandedSegmentID = nil
                 model.afterEdit()
             }

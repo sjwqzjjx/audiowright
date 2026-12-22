@@ -9,6 +9,9 @@ import Foundation
     func cancel(requestID: String)
     func configure(_ config: Data, reply: @escaping (_ status: Data) -> Void)
     func status(reply: @escaping (_ status: Data) -> Void)
+    /// 立刻结束没有在途请求的 TTS 工作进程以释放内存（在忙的不动，之后来请求会重新拉起）。
+    /// `unloaded` 是实际结束的进程数。
+    func unloadIdleWorkers(reply: @escaping (_ unloaded: Int) -> Void)
 }
 
 public enum InferenceServiceInfo {

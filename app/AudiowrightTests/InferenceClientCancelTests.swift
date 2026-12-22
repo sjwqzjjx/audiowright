@@ -11,6 +11,7 @@ private final class FakeService: NSObject, InferenceServiceXPC, NSXPCListenerDel
     private var log: [String] = []
     private var held: [(Data?, Data?, Data?) -> Void] = []
     var configureDelay: TimeInterval = 0
+    var idleWorkers = 0
     let listener = NSXPCListener.anonymous()
 
     override init() {
@@ -48,6 +49,15 @@ private final class FakeService: NSObject, InferenceServiceXPC, NSXPCListenerDel
         let status = (try? JSONEncoder().encode(ServiceStatus(configured: true))) ?? Data()
         nonisolated(unsafe) let reply = reply
         DispatchQueue.global().asyncAfter(deadline: .now() + configureDelay) { reply(status) }
+    }
+
+    func unloadIdleWorkers(reply: @escaping (Int) -> Void) {
+        let count = lock.withLock {
+            log.append("unload")
+            defer { idleWorkers = 0 }
+            return idleWorkers
+        }
+        reply(count)
     }
 
     func status(reply: @escaping (Data) -> Void) {
@@ -111,6 +121,17 @@ final class InferenceClientCancelTests: XCTestCase {
         try await waitUntil("synthesize 已到服务") { service.calls.contains("synthesize") }
         task.cancel()
         try await waitUntil("cancel 已到服务") { service.calls.contains("cancel:req-1") }
+    }
+
+    func testUnloadIdleWorkersReturnsCount() async throws {
+        let service = FakeService()
+        service.idleWorkers = 2
+        let client = makeClient(service)
+        let first = try await client.unloadIdleWorkers()
+        XCTAssertEqual(first, 2)
+        let second = try await client.unloadIdleWorkers()
+        XCTAssertEqual(second, 0)
+        XCTAssertEqual(service.calls.filter { $0 == "unload" }.count, 2)
     }
 
     func testResetOnlyInvalidatesFailedConnection() {

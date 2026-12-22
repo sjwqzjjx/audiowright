@@ -74,6 +74,7 @@ private actor WorkerCore {
         let job: WorkerJob
         let token: UUID
         let task: Task<Void, Never>
+        var reportedFirstAudio = false
     }
 
     private let output: @Sendable (Data) -> Void
@@ -118,7 +119,11 @@ private actor WorkerCore {
         case .synthesize(let job):
             return startSynthesis(job)
         case .cancel(let id):
-            return cancel(id)
+            // 取消是协作式的，合成器真正返回前仍占着模型，不能提前确认或接收下一句。
+            if running?.job.id == id { running?.task.cancel() }
+            return nil
+        case .transcribe:
+            return ExitCode.protocolError
         case .shutdown:
             return ExitCode.ok
         }
@@ -151,7 +156,13 @@ private actor WorkerCore {
         let start = clock.now
         let task = Task { [clock] in
             let outcome: Result<[Float], Error>
-            do { outcome = .success(try await synthesizer.synthesize(job)) } catch { outcome = .failure(error) }
+            do {
+                outcome = .success(try await synthesizer.synthesize(job) {
+                    await self.reportFirstAudio(token: token)
+                })
+            } catch {
+                outcome = .failure(error)
+            }
             let elapsed = clock.now - start
             self.finish(job: job, token: token, sampleRate: synthesizer.sampleRate,
                               outcome: outcome, elapsed: elapsed)
@@ -160,18 +171,23 @@ private actor WorkerCore {
         return nil
     }
 
-    private func cancel(_ id: String) -> Int32? {
-        guard let current = running, current.job.id == id else { return nil }
-        current.task.cancel()
-        running = nil
-        return reportFailure(id, InferenceError(.cancelled, "已取消"))
+    private func reportFirstAudio(token: UUID) {
+        guard !closed, let current = running, current.token == token,
+              !current.task.isCancelled, !current.reportedFirstAudio else { return }
+        running?.reportedFirstAudio = true
+        _ = send(.firstAudio(id: current.job.id))
     }
 
     private func finish(job: WorkerJob, token: UUID, sampleRate: Int,
                         outcome: Result<[Float], Error>, elapsed: Duration) {
-        // 已被取消、EOF 关闭或换了任务：结果作废，不再回复。
+        // EOF 关闭或换了任务：结果作废，不再回复。
         guard !closed, let current = running, current.token == token else { return }
         running = nil
+        // 合成器可能忽略取消，甚至返回成功；此时也只回复一次取消。
+        if current.task.isCancelled {
+            fatalCode = reportFailure(job.id, InferenceError(.cancelled, "已取消"))
+            return
+        }
         let code: Int32?
         switch outcome {
         case .success(let samples):

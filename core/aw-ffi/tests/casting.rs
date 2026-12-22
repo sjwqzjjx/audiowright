@@ -58,9 +58,16 @@ impl CastingListener for Events {
 }
 
 fn make_project(dir: &std::path::Path) -> Arc<Project> {
+    project_with_first_speaker(dir, NAMES[0])
+}
+
+fn project_with_first_speaker(dir: &std::path::Path, first: &str) -> Arc<Project> {
     let mut text = String::from("第1章 开始\n\n");
     for i in 0..16 {
-        text.push_str(&format!("{}说：“第{i}句话。”\n\n", NAMES[i % 2]));
+        text.push_str(&format!(
+            "{}说：“第{i}句话。”\n\n",
+            if i == 0 { first } else { NAMES[i % 2] }
+        ));
     }
     let src = dir.join("书.txt");
     std::fs::write(&src, text).expect("写 TXT");
@@ -95,6 +102,9 @@ fn run_to_review(project: &Arc<Project>) {
             other => panic!("意外事件 {other:?}"),
         }
     }
+    let stats = runner.metrics();
+    assert_eq!((stats.roster_requests, stats.line_requests), (1, 1));
+    assert!(stats.input_chars > 0 && stats.output_chars > 0);
     drop(runner);
 }
 
@@ -238,6 +248,51 @@ fn discard_clears_job() {
         },
     );
     assert!(matches!(err, Err(CastingError::NotReviewable { .. })));
+}
+
+#[test]
+fn confident_conflict_is_reviewable_and_correction_locks_only_that_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project_with_first_speaker(dir.path(), "苏晴");
+    run_to_review(&project);
+    let issues = project.casting_risks().unwrap();
+    let issue = &issues[0];
+    assert!(issue.reason.contains("标签冲突"));
+    assert_eq!(issue.speaker.as_deref(), Some("林舟"));
+    assert_eq!(issue.suggestion.as_deref(), Some("苏晴"));
+    assert!(issue.before.contains("苏晴") && !issue.after.is_empty());
+    let fixes = issue
+        .segment_ids
+        .iter()
+        .map(|id| (*id, "苏晴".to_string()))
+        .collect();
+    project
+        .apply_reviewed_casting(
+            CastingDecision {
+                rejected_characters: vec![],
+                accepted_merges: vec![],
+            },
+            VoiceAssignOptions {
+                narrator_voice_id: None,
+                local_only: true,
+            },
+            fixes,
+        )
+        .unwrap();
+    let su = project
+        .characters()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "苏晴")
+        .unwrap();
+    let segments = project.segments(issue.chapter_id, 0, 100).unwrap();
+    for seg in segments {
+        assert_eq!(seg.speaker_locked, issue.segment_ids.contains(&seg.id));
+        if seg.speaker_locked {
+            assert_eq!(seg.character_id, Some(su.id));
+        }
+    }
+    assert!(project.casting_risks().unwrap().is_empty());
 }
 
 struct NoSecrets;

@@ -53,6 +53,9 @@ final class XpcTtsEngine: TtsEngine {
             return .Unavailable(message: message)
         case .invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed:
             return .Failed(message: message)
+        case .timedOut:
+            // 推理服务已回收进程并重试过一次：渲染器见到 TimedOut 不再重试
+            return .TimedOut(message: message)
         }
     }
 
@@ -68,6 +71,7 @@ final class XpcTtsEngine: TtsEngine {
         case .unsupportedVoice: "不支持这个声音"
         case .unsupportedLanguage: "不支持这种语言"
         case .synthesisFailed: "合成出错"
+        case .timedOut: "合成超时"
         }
     }
 

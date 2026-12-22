@@ -22,6 +22,7 @@ struct FrameTests {
         let job = WorkerJob(id: "j1", text: "你好", voice: "vivian", language: "chinese", seed: 7)
         let scheduler: [SchedulerToWorker] = [
             .load(modelDir: "/tmp/m", modelID: .qwen3CustomVoice0_6B),
+            .transcribe(id: "r", path: "/tmp/音频.wav", language: "zh"),
             .synthesize(job), .cancel(id: "j1"), .shutdown,
         ]
         for message in scheduler {
@@ -36,6 +37,8 @@ struct FrameTests {
         let worker: [(WorkerToScheduler, Data)] = [
             (.ready(voices: ["vivian"], languages: ["chinese"], sampleRate: 24_000), Data()),
             (.loadFailed(message: "坏了"), Data()),
+            (.firstAudio(id: "j1"), Data()),
+            (.transcript(id: "r", text: "今天的风有点大"), Data()),
             (.result(id: "j1", metadata: meta), pcm),
             (.failed(id: "j1", error: InferenceError(.synthesisFailed, "x")), Data()),
         ]

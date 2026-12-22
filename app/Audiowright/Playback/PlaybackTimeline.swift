@@ -10,6 +10,8 @@ struct PlaybackTimeline: Sendable, Equatable {
     let entries: [TimelineEntry]
     let durationMs: UInt64
     let complete: Bool
+    /// 第一处缺音频的句子，已按播放规则排除停顿、空白和跳过的失败句。
+    let firstUnreadyID: Int64?
     /// 播放时跳过的合成失败句及其位置。
     let skipped: [SkippedSegment]
     private let index: [Int64: Int]
@@ -18,6 +20,7 @@ struct PlaybackTimeline: Sendable, Equatable {
         entries = timeline.entries
         durationMs = timeline.durationMs
         complete = timeline.complete
+        firstUnreadyID = timeline.firstUnreadyId
         skipped = timeline.skipped
         index = Dictionary(timeline.entries.enumerated().map { ($1.segmentId, $0) }, uniquingKeysWith: { a, _ in a })
     }

@@ -43,15 +43,20 @@ final class AppModel {
     var importStore: ImportStore?
     /// 当前书的选角任务。
     var casting: CastingStore?
+    /// 本次引擎的地址快照。设置里的新地址只影响下一次启动或续跑。
+    @ObservationIgnored var activeCastingEndpoint: CastingEndpoint?
     /// 按章试听（试听计划）。
     let preview = PreviewPlayer()
-    /// 首次把选角内容发往某主机前的确认（值为主机名）。
-    var castingConsentHost: String?
+    /// 弹窗关闭或换书时，连同尚未确认的发送范围一起作废。
+    var castingConsent: CastingConsent?
+    var castingConsentHost: String? {
+        didSet { if castingConsentHost == nil { castingConsent = nil } }
+    }
     /// 云端句开始合成前的费用确认（生成有声书、导出范围、横幅“查看费用”）。
     var costConfirm: CloudCostEstimate?
     /// 确认费用之后做什么。
     @ObservationIgnored var costConfirmAction: CostConfirmAction = .generateBook
-    /// 多人演播导入：渲染器暂停着等选角审核应用，应用后整书合成；放弃选角时照常继续。
+    /// 多人演播导入：远程选角时可预热本机旁白，应用后整书合成；放弃选角时照常继续。
     var awaitingCastingApply = false
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?
@@ -86,6 +91,8 @@ final class AppModel {
         self.client = client
         self.makeEngine = makeEngine
         voicePreview = VoicePreview(makeEngine: makeEngine)
+        // 判断选角接口是否在本机要用本机名；完整名单会查 DNS，放到后台先取好
+        LocalMachineNames.prefetch()
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
         nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
         voicePreview.blockedReason = { [weak self] in

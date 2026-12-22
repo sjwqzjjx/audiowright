@@ -23,6 +23,8 @@ fn downgrade_to_v4(path: &std::path::Path) {
     let conn = Connection::open(path.join("project.sqlite")).unwrap();
     conn.execute_batch(
         "DROP TABLE casting_draft; DROP TABLE casting_draft_character; DROP TABLE casting_job;
+         DROP TRIGGER IF EXISTS casting_lock_changed;
+         DROP TABLE casting_redo_chapter; ALTER TABLE chapter DROP COLUMN casting_epoch;
          ALTER TABLE segment DROP COLUMN emotion; ALTER TABLE segment DROP COLUMN intensity;
          ALTER TABLE segment DROP COLUMN speaker_locked;
          ALTER TABLE character DROP COLUMN aliases_json; ALTER TABLE character DROP COLUMN gender;

@@ -40,6 +40,8 @@ struct PlayerBar: View {
             .overlay {
                 if isBuffering {
                     bufferingNote
+                } else if onThisChapter, let reason = player?.blockedNotice {
+                    blockedNote(reason)
                 } else if onThisChapter, let skipped = player?.skipNotice {
                     skipNote(skipped)
                 }
@@ -72,6 +74,18 @@ struct PlayerBar: View {
         .foregroundStyle(waitingFailed ? p.red : p.amber)
         .padding(.horizontal, 10).padding(.vertical, 4)
         .background(Capsule().fill(p.card.opacity(0.92)))
+        .allowsHitTesting(false)
+    }
+
+    /// 停在一句现在不会合成的句子上（例如选角期间的台词）：说明原因，点播放再试。
+    private func blockedNote(_ reason: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "hourglass").font(.system(size: 11, weight: .semibold))
+            Text(reason).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+        }
+        .foregroundStyle(p.amber)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(Capsule().fill(p.card.opacity(0.95)))
         .allowsHitTesting(false)
     }
 

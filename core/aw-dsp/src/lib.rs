@@ -33,8 +33,9 @@ pub use master::{
 pub use out_meter::{NOISE_WINDOW_MS, OutputMeter, OutputStats};
 pub use pause::{PauseRules, SegmentKind};
 pub use plan::{
-    Analyzer, AudioPlan, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS, PlanItem, Segment,
-    SegmentAnalysis, TimelineEntry, analyze_segment, chapter_rate, plan_chapter, plan_chapter_with,
+    Analyzer, AudioPlan, ChannelLayout, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS,
+    PROJECT_RATE, PlanItem, Segment, SegmentAnalysis, TimelineEntry, TrackRef, analyze_segment,
+    chapter_rate, plan_chapter, plan_chapter_at_rate_with, plan_chapter_with,
 };
 pub use preset::{
     ACX_NOISE_FLOOR_MAX_DB, ACX_PEAK_DBFS, ACX_RMS_MAX_DB, ACX_RMS_MIN_DB, ACX_TARGET_RMS_DB,

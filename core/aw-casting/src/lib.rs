@@ -7,23 +7,28 @@
 mod line;
 mod rules;
 
-pub use line::{Line, LineKind, lines_from_segments};
+pub use line::{Line, LineKind, SpeakerNote, lines_from_segments};
 pub use rules::{HintSource, RuleHint, rule_hints};
 
 mod batch;
+mod prepare;
 mod prompt;
 mod roster;
 mod schema;
 
-pub use batch::{Batch, make_batches};
+pub use batch::{Batch, make_batches, starts_scene};
+pub use prepare::prepare_batch;
 pub use prompt::{lines_prompt, render_batch, roster_prompt, unknown_speaker};
-pub use roster::{Roster, RosterEntry, normalize_name};
+pub use roster::{Roster, RosterEntry, display_name, normalize_name};
 pub use schema::{Verdict, lines_schema, parse_lines, parse_roster, roster_schema};
 
 mod retelling;
+mod scene;
 mod step;
 
-pub use step::{BatchOutcome, LineCast, MAX_KNOWN_CHARACTERS, StepError, cast_batch};
+pub use step::{
+    BatchOutcome, LineCast, MAX_KNOWN_CHARACTERS, StepError, cast_batch, cast_prepared,
+};
 
 pub mod eval;
 
@@ -31,21 +36,23 @@ mod job;
 mod lock;
 
 pub use job::{
-    CastingConfig, CastingError, CastingEvent, CastingListener, CastingReview, CastingRunner,
-    CastingScope, RecentLine, ReviewCharacter, job_status, review,
+    BatchMetrics, CastingConfig, CastingError, CastingEvent, CastingListener, CastingReview,
+    CastingRunner, CastingScope, RecentLine, ReviewCharacter, ReviewRisk, job_status,
+    mixed_engines, review, review_risks, saved_scope,
 };
 pub use lock::CASTING_LOCK_FILE;
 
 mod voices;
 
 pub use voices::{
-    AssignContext, MINOR_LINE_COUNT, VoiceEngineKind, VoiceInfo, assign_voices, builtin_voices,
-    catalog_for, voice_catalog, voice_supports_emotion, volc_supports_emotion, volc_voices,
+    AssignContext, MINOR_LINE_COUNT, VoiceEngineKind, VoiceInfo, assign_voices,
+    assign_voices_with_relations, builtin_voices, catalog_for, voice_catalog,
+    voice_supports_emotion, volc_supports_emotion, volc_voices,
 };
 
 mod apply;
 
 pub use apply::{
-    ReviewDecision, apply_review, discard_casting, same_rule_pattern_segments,
-    segment_rule_candidate,
+    ReviewDecision, apply_review, apply_review_at_version, apply_review_with_corrections,
+    discard_casting, same_rule_pattern_segments, segment_rule_candidate,
 };

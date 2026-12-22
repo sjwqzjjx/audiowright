@@ -106,6 +106,10 @@ fn downgrade(path: &std::path::Path, version: u32) -> Snapshot {
          UPDATE character SET voice_id = 'qwen3:ryan';
          INSERT INTO casting_draft_character (name, gender, age, merge_into_json)
            VALUES ('张三', 'male', 'adult', '[\"三哥\"]');
+         ALTER TABLE casting_job DROP COLUMN plan_version;
+         DROP TRIGGER IF EXISTS casting_lock_changed;
+         DROP TABLE casting_redo_chapter;
+         ALTER TABLE chapter DROP COLUMN casting_epoch;
          ALTER TABLE segment DROP COLUMN voice_override;
          ALTER TABLE book DROP COLUMN cloud_spent_micro;
          ALTER TABLE book DROP COLUMN cloud_limit_micro;
@@ -127,7 +131,7 @@ fn downgrade(path: &std::path::Path, version: u32) -> Snapshot {
 
 #[test]
 fn migrate_v5_and_v6_to_v7_keep_data() {
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 13);
     for from in [5, 6] {
         let dir = tempfile::tempdir().unwrap();
         let (path, _) = common::create(dir.path(), common::SAMPLE);

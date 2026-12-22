@@ -3,7 +3,7 @@
 
 //! 审核应用（设计 §3.4）与人工修正的辅助（§3.6 “本章规则候选同为 X 的台词”）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aw_project::{
     ApplyPlan, ApplyStats, CastingState, PlanCharacter, PlanLine, Project, ProjectError,
@@ -11,14 +11,14 @@ use aw_project::{
 
 use crate::job::{acquire, job_status, project_roster};
 use crate::{
-    AssignContext, CastingError, LineKind, assign_voices, lines_from_segments, normalize_name,
-    rule_hints,
+    AssignContext, CastingError, LineKind, assign_voices_with_relations, lines_from_segments,
+    normalize_name, rule_hints,
 };
 
 /// 用户在审核面板上的决定。名字用审核列表里的 `name`。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewDecision {
-    /// 不要的新角色：它们的台词说话人保持不变（只写情绪）。
+    /// 不要的新角色：保留原说话人和情绪，置信度清零以便复核。
     pub rejected_characters: Vec<String>,
     /// 接受的合并建议 (from, into)：from 的台词归 into，from 的名字和别名并进 into。
     pub accepted_merges: Vec<(String, String)>,
@@ -31,13 +31,52 @@ pub fn apply_review(
     decision: &ReviewDecision,
     ctx: &AssignContext<'_>,
 ) -> Result<ApplyStats, CastingError> {
+    apply_review_with_corrections(project, decision, ctx, &HashMap::new())
+}
+
+/// 人工逐句纠正优先于模型判定。目标取自角色表，应用后锁定，之后重跑不会覆盖。
+pub fn apply_review_with_corrections(
+    project: &Project,
+    decision: &ReviewDecision,
+    ctx: &AssignContext<'_>,
+    corrections: &HashMap<i64, String>,
+) -> Result<ApplyStats, CastingError> {
+    apply_review_at_version(
+        project,
+        decision,
+        ctx,
+        corrections,
+        project.review_version()?,
+    )
+}
+
+pub fn apply_review_at_version(
+    project: &Project,
+    decision: &ReviewDecision,
+    ctx: &AssignContext<'_>,
+    corrections: &HashMap<i64, String>,
+    version: i64,
+) -> Result<ApplyStats, CastingError> {
     let _lock = acquire(project.path())?;
     match job_status(project)? {
         Some(job) if job.state == CastingState::PendingReview => {}
+        Some(job) if job.state == CastingState::Paused && job.error.is_some() => {
+            return Err(ProjectError::Invalid(format!(
+                "选角未能应用：{}",
+                job.error.unwrap_or_default()
+            ))
+            .into());
+        }
         _ => return Err(CastingError::NotReviewable),
     }
-    let plan = build_plan(project, decision)?;
-    Ok(project.apply_casting(&plan, &|c| assign_voices(c, ctx))?)
+    let plan = build_plan(project, decision, corrections)?;
+    let corrected = corrections.keys().copied().collect();
+    Ok(project.apply_checked_review(
+        &plan,
+        &|c, relations| assign_voices_with_relations(c, ctx, relations),
+        &corrected,
+        version,
+    )?)
 }
 
 /// 用户同时接受了 A→B 和 B→A（或更长的环）：拒绝应用，否则这些角色都会从计划里消失。
@@ -60,47 +99,74 @@ fn reject_cycles(merged: &HashMap<String, String>) -> Result<(), ProjectError> {
 }
 
 /// Ruling：没有台词的新角色不建（第 1 步列了但第 2 步一句也没判给它）。
-fn build_plan(project: &Project, decision: &ReviewDecision) -> Result<ApplyPlan, ProjectError> {
+fn build_plan(
+    project: &Project,
+    decision: &ReviewDecision,
+    corrections: &HashMap<i64, String>,
+) -> Result<ApplyPlan, ProjectError> {
     let roster = project_roster(project)?;
     let canon = |n: &str| roster.resolve(n).map(|e| e.name.clone());
+    let require = |n: &str| {
+        canon(n).ok_or_else(|| ProjectError::Invalid(format!("找不到角色“{n}”，请重新核对")))
+    };
+    let rejected: HashSet<String> = decision
+        .rejected_characters
+        .iter()
+        .filter_map(|n| roster.resolve(n))
+        .filter(|e| e.existing_id.is_none())
+        .map(|e| e.name.clone())
+        .collect();
     // 合并：from → into（沿链追到底，防环）
     let mut merged: HashMap<String, String> = HashMap::new();
     for (from, into) in &decision.accepted_merges {
-        if let (Some(f), Some(i)) = (canon(from), canon(into))
-            && f != i
+        let (f, i) = (require(from)?, require(into)?);
+        if rejected.contains(&f) || rejected.contains(&i) {
+            return Err(ProjectError::Invalid(format!(
+                "合并“{f}”到“{i}”与拒绝角色的选择冲突，请重新核对"
+            )));
+        }
+        if f != i
+            && let Some(previous) = merged.insert(f.clone(), i.clone())
+            && previous != i
         {
-            merged.insert(f, i);
+            return Err(ProjectError::Invalid(format!(
+                "“{f}”有多个合并目标，请只保留一个"
+            )));
         }
     }
     reject_cycles(&merged)?;
-    let target = |name: String| {
-        let mut n = name;
-        for _ in 0..=merged.len() {
-            match merged.get(&n) {
-                Some(next) => n = next.clone(),
-                None => break,
-            }
+    // 先消除链式跳转，台词和整条链上的别名都归最终角色。
+    let mut targets = HashMap::new();
+    for (from, into) in &merged {
+        let mut dest = into;
+        while let Some(next) = merged.get(dest) {
+            dest = next;
         }
-        n
-    };
-    let rejected: Vec<String> = decision
-        .rejected_characters
-        .iter()
-        .filter_map(|n| canon(n))
-        .collect();
-    let is_new = |n: &str| roster.resolve(n).is_some_and(|e| e.existing_id.is_none());
+        targets.insert(from.as_str(), dest.as_str());
+    }
 
     let mut lines = Vec::new();
-    let mut used: HashMap<String, u32> = HashMap::new();
+    let mut used = HashSet::new();
+    let mut corrected = 0;
     for d in project.casting_drafts()? {
-        let key = d
-            .speaker_name
-            .as_deref()
-            .and_then(canon)
-            .map(target)
-            .filter(|k| !(rejected.contains(k) && is_new(k)));
+        let speaker = if let Some(name) = corrections.get(&d.segment_id) {
+            let name = require(name)?;
+            if rejected.contains(&name) {
+                return Err(ProjectError::Invalid(format!(
+                    "纠正目标“{name}”已被拒绝，请重新核对"
+                )));
+            }
+            corrected += 1;
+            Some(name)
+        } else {
+            d.speaker_name
+                .as_deref()
+                .and_then(canon)
+                .filter(|n| !rejected.contains(n))
+        };
+        let key = speaker.map(|name| targets.get(name.as_str()).map_or(name, |s| s.to_string()));
         if let Some(k) = &key {
-            *used.entry(k.clone()).or_default() += 1;
+            used.insert(k.clone());
         }
         lines.push(PlanLine {
             segment_id: d.segment_id,
@@ -110,29 +176,46 @@ fn build_plan(project: &Project, decision: &ReviewDecision) -> Result<ApplyPlan,
             confidence: d.confidence,
         });
     }
+    if corrected != corrections.len() {
+        return Err(ProjectError::Invalid(
+            "纠正的台词已锁定或不在本次草稿中，请重新核对".into(),
+        ));
+    }
+    // 按角色表顺序收集，避免 HashMap 遍历顺序影响持久化结果。
+    let mut inherited: HashMap<&str, Vec<String>> = HashMap::new();
+    for e in roster.entries() {
+        if let Some(dest) = targets.get(e.name.as_str()) {
+            inherited
+                .entry(dest)
+                .or_default()
+                .extend(std::iter::once(e.name.clone()).chain(e.aliases.iter().cloned()));
+        }
+    }
     let characters = roster
         .entries()
         .iter()
         .filter(|e| !merged.contains_key(&e.name))
-        .filter(|e| e.existing_id.is_some() || used.contains_key(&e.name))
+        .filter(|e| e.existing_id.is_some() || used.contains(&e.name))
         .filter(|e| e.existing_id.is_some() || !crate::prompt::is_reserved_name(&e.name))
         .map(|e| {
+            // 局部称谓的区分后缀只在草稿里用，工程里的角色名和别名都用显示名。
+            let name = if e.existing_id.is_some() {
+                e.name.clone()
+            } else {
+                crate::display_name(&e.name).to_owned()
+            };
             let mut aliases = e.aliases.clone();
-            for (from, into) in &merged {
-                if *into != e.name {
-                    continue;
-                }
-                if let Some(f) = roster.resolve(from) {
-                    aliases
-                        .extend(std::iter::once(f.name.clone()).chain(f.aliases.iter().cloned()));
-                }
-            }
-            aliases.retain(|a| *a != e.name);
-            aliases.dedup();
+            aliases.extend(inherited.remove(e.name.as_str()).unwrap_or_default());
+            let mut seen = HashSet::from([normalize_name(&name)]);
+            let aliases: Vec<String> = aliases
+                .iter()
+                .map(|a| crate::display_name(a).to_owned())
+                .filter(|a| seen.insert(normalize_name(a)))
+                .collect();
             PlanCharacter {
                 key: e.name.clone(),
                 existing_id: e.existing_id,
-                name: e.name.clone(),
+                name,
                 aliases,
                 gender: e.gender,
                 age: e.age,

@@ -143,6 +143,21 @@ struct ProcessWorkerHandleTests {
         #expect(await reader.waitForStreamEnd())
     }
 
+    /// 子进程完全不读 stdin，写入超过管道容量的帧也必须立即让出调度者。
+    @Test func stalledReaderDoesNotBlockSendOrTermination() async throws {
+        let launcher = ProcessWorkerLauncher(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["5"])
+        let handle = try launcher.launch()
+        let reader = EventReader(handle.events)
+        let returned = Observed(false)
+        DispatchQueue.global().async {
+            handle.send(Self.job("blocked", String(repeating: "x", count: 512 * 1024)))
+            returned.update { $0 = true }
+        }
+        #expect(await returned.wait { $0 })
+        handle.terminate()
+        #expect(await reader.wait(timeout: .seconds(2), where: Self.isExit) != nil)
+    }
+
     @Test func terminateKills() async throws {
         let dir = try Self.makeModelDir()
         defer { try? FileManager.default.removeItem(at: dir) }

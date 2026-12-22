@@ -3,6 +3,24 @@
 
 //! 核心推送给界面的事件。Swift 实现监听器后注册，自己切到 MainActor 再更新界面。
 
+/// 云端暂停的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CloudPauseReason {
+    /// 凭据错、服务不可用、连不上等。
+    Unavailable,
+    /// 持续限流，超出限流预算。
+    RateLimited,
+}
+
+impl From<aw_render::CloudPauseReason> for CloudPauseReason {
+    fn from(r: aw_render::CloudPauseReason) -> Self {
+        match r {
+            aw_render::CloudPauseReason::Unavailable => Self::Unavailable,
+            aw_render::CloudPauseReason::RateLimited => Self::RateLimited,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreEvent {
     /// 过时：只由 `render_batch` 使用（M0/M1 测试），新代码用 `Renderer` 的事件。
@@ -36,8 +54,16 @@ pub enum CoreEvent {
         ready_segments: u32,
         failed_segments: u32,
     },
-    /// 渲染器：引擎不可用（或项目读写失败），循环已暂停，调 `resume()` 继续。
+    /// 渲染器：本机引擎不可用（或项目读写失败），循环已暂停，调 `resume()` 继续。
     EngineUnavailable { message: String },
+    /// 渲染器：只暂停了云端句子（云端不可用或持续限流超出预算），本机句子照常合成；只通知一次。
+    /// `detail` 是引擎给的中文原因；`limited_requests` 是本轮被限流的请求数（不可用时为 0）。
+    /// 处理好后调 `resume()` 继续。
+    CloudPaused {
+        reason: CloudPauseReason,
+        detail: String,
+        limited_requests: u32,
+    },
     /// 渲染器：存放位置不可用（磁盘满、外置盘断开、只读），循环已暂停，句子不计失败；
     /// 用户处理后调 `resume()` 继续。`message` 是中文，可以直接显示。
     StorageUnavailable { message: String },

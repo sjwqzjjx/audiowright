@@ -1,0 +1,23 @@
+{
+  "segments": [
+    {"index":0,"kind":"narration","speaker":null},
+    {"index":1,"kind":"dialogue","speaker":"林遥"},
+    {"index":2,"kind":"dialogue","speaker":"林舟"},
+    {"index":3,"kind":"narration","speaker":null},
+    {"index":4,"kind":"dialogue","speaker":"守塔人"},
+    {"index":5,"kind":"dialogue","speaker":"季青"},
+    {"index":6,"kind":"dialogue","speaker":"守塔人"},
+    {"index":7,"kind":"dialogue","speaker":"林舟"},
+    {"index":8,"kind":"dialogue","speaker":"守塔人"},
+    {"index":9,"kind":"narration","speaker":null},
+    {"index":10,"kind":"dialogue","speaker":"林舟"},
+    {"index":11,"kind":"dialogue","speaker":"季青"},
+    {"index":12,"kind":"dialogue","speaker":"林遥"}
+  ],
+  "characters": [
+    {"name":"林舟","aliases":["阿舟"]},
+    {"name":"季青","aliases":["小季"]},
+    {"name":"林遥","aliases":["林遙"]},
+    {"name":"守塔人","aliases":[]}
+  ]
+}

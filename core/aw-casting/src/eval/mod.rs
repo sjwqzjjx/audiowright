@@ -9,13 +9,18 @@
 
 use std::path::Path;
 
-use aw_cloud::LlmEngine;
 use aw_text::Lang;
 use serde::Deserialize;
 
-use crate::{
-    Line, LineKind, Roster, StepError, cast_batch, make_batches, normalize_name, rule_hints,
-};
+pub mod audit;
+pub mod compact;
+mod long;
+mod matching;
+
+pub use long::{Book, Metrics, Predictions, run_fixture};
+pub use matching::group_score;
+
+use crate::{Line, LineKind, normalize_name, rule_hints};
 
 /// 不算“名字”的 gold 别名。
 pub const EXCLUDED_ALIASES: &[&str] = &[
@@ -153,6 +158,7 @@ pub fn rebuild_lines(raw: &[&str]) -> Vec<Line> {
             para,
             text: text.to_string(),
             segment_ids: vec![i as i64],
+            note: None,
         });
     }
     out
@@ -299,73 +305,6 @@ pub fn score_with(fixture: &Fixture, predicted: &[Option<String>], scoring: Scor
     (hits, total)
 }
 
-/// 分组口径（验收用）的 (命中, 台词总数)：不看名字，只看分组。预测角色与 gold 角色一对一配对，
-/// 取命中台词最多的配法；同一个人始终归到同一个角色就算对（无名角色叫 “the convict” 还是
-/// “the man” 不影响），两个人混成一个角色、一个人拆成两个角色时，只有配上的那一组算对。
-/// 听众听到的就是这个：同一个人一种声音，不同的人不同声音。
-pub fn group_score(fixture: &Fixture, predicted: &[Option<String>]) -> (u32, u32) {
-    let mut gold_names: Vec<&str> = Vec::new();
-    let mut pred_names: Vec<String> = Vec::new();
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let mut total = 0;
-    for g in fixture
-        .gold
-        .segments
-        .iter()
-        .filter(|g| g.kind == "dialogue")
-    {
-        let Some(speaker) = &g.speaker else { continue };
-        total += 1;
-        let Some(Some(p)) = predicted.get(g.index) else {
-            continue;
-        };
-        let gi = index_of(&mut gold_names, speaker.as_str());
-        let pi = index_of(&mut pred_names, normalize_name(p));
-        pairs.push((pi, gi));
-    }
-    let mut counts = vec![vec![0u32; gold_names.len()]; pred_names.len()];
-    for (pi, gi) in pairs {
-        counts[pi][gi] += 1;
-    }
-    (best_assignment(&counts), total)
-}
-
-fn index_of<T: PartialEq>(items: &mut Vec<T>, item: T) -> usize {
-    items.iter().position(|x| *x == item).unwrap_or_else(|| {
-        items.push(item);
-        items.len() - 1
-    })
-}
-
-/// 一对一配对的最大命中数：按预测角色逐个处理，状态是已用掉的 gold 角色集合（每段角色很少）。
-fn best_assignment(counts: &[Vec<u32>]) -> u32 {
-    let golds = counts.first().map_or(0, Vec::len);
-    if golds > 20 {
-        // 不会出现；退回贪心，避免状态爆炸
-        return counts
-            .iter()
-            .map(|row| row.iter().copied().max().unwrap_or(0))
-            .sum();
-    }
-    let mut best = std::collections::HashMap::from([(0u32, 0u32)]);
-    for row in counts {
-        let mut next = best.clone();
-        for (&mask, &value) in &best {
-            for (gi, &c) in row.iter().enumerate() {
-                if c > 0 && mask & (1 << gi) == 0 {
-                    let key = mask | (1 << gi);
-                    let v = value + c;
-                    if next.get(&key).is_none_or(|&old| old < v) {
-                        next.insert(key, v);
-                    }
-                }
-            }
-        }
-        best = next;
-    }
-    best.values().copied().max().unwrap_or(0)
-}
-
 /// 全等口径的 (命中, 台词总数)。
 pub fn score(fixture: &Fixture, predicted: &[Option<String>]) -> (u32, u32) {
     score_with(fixture, predicted, Scoring::Exact)
@@ -377,28 +316,6 @@ pub fn rules_only(f: &Fixture) -> Vec<Option<String>> {
         .into_iter()
         .map(|h| h.and_then(|h| h.candidate))
         .collect()
-}
-
-/// 跑一段：与 App 相同的分批两步流程；返回每行的说话人（角色表规范名）。
-pub async fn run_fixture(
-    engine: &dyn LlmEngine,
-    f: &Fixture,
-) -> Result<Vec<Option<String>>, StepError> {
-    let hints = rule_hints(&f.lines, f.lang);
-    let mut roster = Roster::new(Vec::new());
-    let mut out = vec![None; f.lines.len()];
-    for b in make_batches(0, &f.lines, 40, 10) {
-        let slice = &hints[b.start..b.start + b.lines.len()];
-        let outcome = cast_batch(engine, f.lang, &b, slice, &mut roster).await?;
-        for (i, cast) in outcome.lines.into_iter().enumerate() {
-            out[b.start + i] = cast.and_then(|c| c.speaker);
-        }
-    }
-    // 后面的批可能给前面的角色补了别名、合并了名字：统一换成最终规范名
-    Ok(out
-        .into_iter()
-        .map(|s| s.map(|n| roster.resolve(&n).map_or(n, |e| e.name.clone())))
-        .collect())
 }
 
 #[cfg(test)]

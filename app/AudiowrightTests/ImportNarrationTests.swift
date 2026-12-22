@@ -150,6 +150,52 @@ final class ImportNarrationTests: XCTestCase {
         try await waitUntil("整书排进了队列", timeout: 10) { (m.renderer?.queued ?? 0) > 0 }
     }
 
+    func testImportRecastDefersQueueUntilFinalReview() async throws {
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let llm = ScriptedCastingLlm()
+        let m = makeModel(engine: engine, llm: llm)
+        let summary = try await created(Self.novel, mode: .multi)
+        await m.finishImport(summary, narration: .multi)
+        let casting = try XCTUnwrap(m.casting)
+        try await waitUntil("首次审核") { casting.phase == .review }
+        let store = casting.store
+        let tag = try XCTUnwrap(store.segments.first { $0.kind == .narration })
+        let changed = await store.updateText(tag.id, "苏晚说。")
+        XCTAssertTrue(changed)
+        m.afterEdit()
+        try await waitUntil("识别补选章") { casting.canResume }
+        let before = llm.callCount
+        m.settings.openAIBaseURL = "https://other.example.org/v1"
+        m.settings.openAIModel = "second"
+        await m.resumeCasting()
+        XCTAssertEqual(m.castingConsentHost, "other.example.org")
+        m.declineCastingConsent()
+        XCTAssertEqual(llm.callCount, before)
+        XCTAssertEqual(casting.phase, .review)
+        XCTAssertTrue(m.awaitingCastingApply)
+        XCTAssertNil(m.costConfirm)
+        XCTAssertTrue(try store.project.queue().isEmpty)
+        XCTAssertEqual(engine.callCount, 0)
+        await m.resumeCasting()
+        await m.confirmCastingConsent()
+        try await waitUntil("补选待审核") { casting.phase == .review && casting.redoChapters.isEmpty }
+        XCTAssertGreaterThan(llm.callCount, before)
+        XCTAssertTrue(m.awaitingCastingApply)
+        XCTAssertNil(m.costConfirm)
+        XCTAssertNil(casting.lastApplied)
+        XCTAssertTrue(try store.project.queue().isEmpty)
+        // 远程补选可以预热本机旁白和章标题，尚未确认的台词和付费声音必须等最终应用。
+        let narration = Set(store.segments.filter { $0.kind == .narration || $0.kind == .heading }.map(\.textSpoken))
+        let dialogue = Set(store.segments.filter { $0.kind == .dialogue }.map(\.textSpoken))
+        XCTAssertFalse(dialogue.isEmpty)
+        XCTAssertEqual(Set(engine.requests.map(\.text)).subtracting(narration), [])
+        XCTAssertEqual(try store.project.cloudSpend().spentMicroYuan, 0)
+        await m.applyCasting()
+        XCTAssertFalse(m.awaitingCastingApply)
+        try await waitUntil("最终审核后才合成台词") { engine.requests.contains { dialogue.contains($0.text) } }
+        try await waitUntil("排入全书队列") { (m.renderer?.queued ?? 0) > 0 }
+    }
+
     func testMultiImportWithOpenAIAsksConsentFirst() async throws {
         let m = makeModel(engine: FakeEngine(delay: .milliseconds(5))) { s in
             s.openAIBaseURL = "https://llm.example.com/v1"

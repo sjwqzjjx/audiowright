@@ -44,6 +44,28 @@ extension RenderController {
         spendLimitMessage = nil
         spendLimitMicro = nil
         stalledSinceMs = nil
+        cloudPausedMessage = nil
+    }
+
+    /// 横幅上的按钮：清掉云端暂停。核心只有一个 `resume`（同时清掉云端暂停和退避、也放开整体暂停），
+    /// 没有只恢复云端的接口。所以整体已暂停（手动暂停或其他提示）时只清掉提示、不调 resume：
+    /// 暂停期间什么都不合成，之后用户点“继续渲染”时核心的 resume 会一并恢复云端。
+    /// 选角挡着时 `resume` 不动作，提示保留，选角结束后的继续会一并放开云端。
+    func resumeCloud() {
+        if state == .paused {
+            cloudPausedMessage = nil
+            return
+        }
+        resume()
+    }
+
+    /// 云端横幅按钮的文字：整体已暂停时只是清除提示。
+    var cloudResumeTitle: String { state == .paused ? "清除提示" : "继续" }
+
+    var cloudResumeHelp: String {
+        if let reason = resumeBlockedReason, state != .paused { return reason }
+        return state == .paused ? "合成已暂停：只清掉这条提示，点“继续渲染”时云端会一并恢复"
+                                : "清掉云端暂停，云端句子接着合成"
     }
 
     /// 提高了上限（确认了费用）之后继续。
@@ -73,7 +95,7 @@ extension RenderController {
                 return total
             }.value
             await store.reloadVoiceAndCharacters()
-            await restart()
+            await restart(clearingAlerts: true)
             await store.refreshAfterStaleChange()
             return changed
         } catch {

@@ -18,6 +18,8 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
 
     @ObservationIgnored private let makeEngine: @Sendable () -> any TtsEngine
     @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var pending: [TtsAudio] = []
+    @ObservationIgnored private var assembling = false
     @ObservationIgnored private var task: Task<Void, Never>?
     /// 不能试听的原因（选角进行中，合成保持暂停）；nil = 可以。
     @ObservationIgnored var blockedReason: (@MainActor () -> String?)?
@@ -27,6 +29,11 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     }
 
     /// 试听：text 为 nil 时用示例句；key 区分同一声音的不同按钮（例如角色试听），默认用声音 id。
+    /// 试听文字上限（字）：整段送去合成太慢，也不必要。
+    static let auditionLimit = 220
+
+    static func auditionText(_ text: String) -> String { String(text.prefix(auditionLimit)) }
+
     func toggle(voiceID: String, language: String, text: String? = nil, key: String? = nil) {
         let id = key ?? voiceID
         if playingID == id || loadingID == id {
@@ -50,7 +57,62 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
                 play(audio, voiceID: id)
             } catch is CancellationError {
             } catch {
+                guard !Task.isCancelled else { return }
                 loadingID = nil
+                errorText = "试听失败：\(CoreErrorText.message(error))"
+            }
+        }
+    }
+
+    /// 整段试听仅接受本机音色。音频只留在内存里，按实际帧数限制长度。
+    func audition(_ lines: [TtsRequest], key: String, started: @escaping @MainActor () -> Void) {
+        if playingID == key || loadingID == key { stop(); return }
+        stop()
+        if let reason = blockedReason?() { errorText = reason; return }
+        guard !lines.isEmpty, lines.allSatisfy({ req in VoiceCatalog.all.contains { $0.id == req.voiceId } })
+        else { errorText = "未找到可以本机试听的句子。"; return }
+        loadingID = key
+        errorText = nil
+        let engine = makeEngine()
+        assembling = true
+        task = Task {
+            defer {
+                if !Task.isCancelled {
+                    assembling = false
+                    if player == nil { loadingID = nil }
+                }
+            }
+            do {
+                var duration = 0.0
+                for req in lines {
+                    try Task.checkCancellation()
+                    var audio = try await engine.synthesize(req: req)
+                    try Task.checkCancellation()
+                    guard audio.sampleRate > 0, !audio.pcmF32le.isEmpty, audio.pcmF32le.count % 4 == 0 else {
+                        stop()
+                        errorText = "声音格式不正确，无法试听。"
+                        return
+                    }
+                    let rate = Double(audio.sampleRate)
+                    let room = Int((30 - duration) * rate)
+                    let frames = audio.pcmF32le.count / 4
+                    if frames > room && duration >= 15 { break }
+                    if frames > room { audio.pcmF32le = audio.pcmF32le.prefix(room * 4) }
+                    // 首句生成后立即播放。后续句先放队列，前一句已播完则直接续播。
+                    if player == nil {
+                        play(audio, voiceID: key)
+                        guard playingID == key else { stop(); return }
+                        if duration == 0 { started() }
+                    } else {
+                        pending.append(audio)
+                    }
+                    duration += Double(min(frames, room)) / rate
+                    if frames >= room { break }
+                }
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                stop()
                 errorText = "试听失败：\(CoreErrorText.message(error))"
             }
         }
@@ -59,6 +121,8 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
     func stop() {
         task?.cancel()
         task = nil
+        assembling = false
+        pending.removeAll()
         player?.stop()
         player = nil
         playingID = nil
@@ -70,7 +134,7 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
         do {
             let next = try AVAudioPlayer(data: WAV.float32(audio.pcmF32le, sampleRate: audio.sampleRate))
             next.delegate = self
-            next.play()
+            guard next.play() else { errorText = "试听失败：播放设备不可用"; return }
             player = next
             playingID = voiceID
         } catch {
@@ -83,7 +147,18 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
         Task { @MainActor in
             guard let current = self.player, ObjectIdentifier(current) == id else { return }
             self.player = nil
+            guard flag, let key = self.playingID else {
+                self.stop()
+                self.errorText = "试听中断，请重试。"
+                return
+            }
             self.playingID = nil
+            if !self.pending.isEmpty {
+                self.play(self.pending.removeFirst(), voiceID: key)
+                if self.playingID == nil { self.stop() }
+            } else if self.assembling {
+                self.loadingID = key
+            }
         }
     }
 }

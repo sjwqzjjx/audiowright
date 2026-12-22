@@ -25,6 +25,7 @@ extension ProjectStore {
                 }
                 touched.insert(chapter)
             case let .chapterReady(chapter):
+                onChapterReady?(chapter)
                 touched.insert(chapter)
             default:
                 break

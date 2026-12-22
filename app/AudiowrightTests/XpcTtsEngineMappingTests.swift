@@ -66,8 +66,10 @@ final class XpcTtsEngineMappingTests: XCTestCase {
     func testErrorMapping() {
         let unavailable: [InferenceError.Kind] = [.serviceUnavailable, .modelNotFound, .modelLoadFailed, .workerCrashed]
         let failed: [InferenceError.Kind] = [.invalidRequest, .unsupportedVoice, .unsupportedLanguage, .synthesisFailed]
-        XCTAssertEqual(unavailable.count + failed.count + 1, 9)  // InferenceError.Kind 共 9 种
+        XCTAssertEqual(unavailable.count + failed.count + 2, 10)  // InferenceError.Kind 共 10 种
         XCTAssertEqual(XpcTtsEngine.engineError(from: InferenceError(.cancelled, "x")), .Cancelled)
+        XCTAssertEqual(XpcTtsEngine.engineError(from: InferenceError(.timedOut, "合成超时，工作进程已回收")),
+                       .TimedOut(message: "合成超时，工作进程已回收"))
         for kind in unavailable {
             XCTAssertEqual(XpcTtsEngine.engineError(from: InferenceError(kind, "msg")),
                            .Unavailable(message: "msg"))

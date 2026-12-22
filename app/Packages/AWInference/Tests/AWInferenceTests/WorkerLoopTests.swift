@@ -97,6 +97,55 @@ struct WorkerLoopTests {
         _ = await h.task.value
     }
 
+    @Test func cancellationWaitsForUncooperativeSynthesizer() async throws {
+        struct SlowExit: SpeechSynthesizer {
+            let sampleRate = 24000
+            let active = Observed(0)
+            let peak = Observed(0)
+            let started = Observed(false)
+            let release = Observed(false)
+
+            func synthesize(_ job: WorkerJob, firstAudio: @escaping FirstAudio) async throws -> [Float] {
+                active.update { $0 += 1 }
+                defer { active.update { $0 -= 1 } }
+                peak.update { $0 = max($0, active.current) }
+                await firstAudio()
+                await firstAudio()
+                if job.id == "a" {
+                    started.update { $0 = true }
+                    // 即使收到取消，仍要等测试允许退出才返回成功。
+                    _ = await release.wait { $0 }
+                }
+                return [0.25]
+            }
+        }
+        let synth = SlowExit()
+        let h = try Harness(loader: { _, _ in synth })
+        defer { h.cleanup() }
+        try h.load()
+        try h.pipe.send(h.job("a", "第一句"))
+        try #require(await synth.started.wait { $0 })
+        try h.pipe.send(.cancel(id: "a"))
+        try h.pipe.send(.cancel(id: "a"))
+        try h.pipe.send(h.job("b", "抢占"))
+        _ = try #require(await h.out.wait {
+            if case .failed("b", let error) = $0 { error.kind == .invalidRequest } else { false }
+        })
+        #expect(!h.out.messages.contains { if case .failed("a", _) = $0 { true } else { false } })
+        synth.release.update { $0 = true }
+        _ = try #require(await h.out.wait {
+            if case .failed("a", let error) = $0 { error.kind == .cancelled } else { false }
+        })
+        try h.pipe.send(h.job("c", "下一句"))
+        _ = try #require(await h.out.wait { if case .result("c", _) = $0 { true } else { false } })
+        h.pipe.finish()
+        #expect(await h.task.value == 0)
+        #expect(synth.peak.current == 1)
+        #expect(h.out.messages.filter { $0 == .firstAudio(id: "a") }.count == 1)
+        #expect(h.out.messages.filter { if case .failed("a", _) = $0 { true } else { false } }.count == 1)
+        #expect(!h.out.messages.contains { if case .result("a", _) = $0 { true } else { false } })
+    }
+
     @Test func failingSynthesisReported() async throws {
         let h = try Harness(); defer { h.cleanup() }
         try h.load()
@@ -125,7 +174,7 @@ struct WorkerLoopTests {
     @Test func unencodableResultBecomesFailure() async throws {
         struct NaNSynth: SpeechSynthesizer {
             var sampleRate: Int { 0 }  // audioSeconds = inf/NaN，JSON 编码会失败
-            func synthesize(_ job: WorkerJob) async throws -> [Float] { [] }
+            func synthesize(_ job: WorkerJob, firstAudio: @escaping FirstAudio) async throws -> [Float] { [] }
         }
         let h = try Harness(loader: { _, _ in NaNSynth() }); defer { h.cleanup() }
         try h.load()

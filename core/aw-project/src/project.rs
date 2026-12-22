@@ -142,6 +142,9 @@ impl Project {
     }
 
     /// 规范化规则升级后，按当前版本重算所有非人工覆盖的句子。返回朗读文本变了的句数。
+    /// 这是打开工程时的自动维护，不进撤销历史（否则会清掉重做分支，撤销后句子的规范化版本
+    /// 退回旧值而书级版本已是最新，以后再也不会重算）。旧历史是按旧规则记的，撤销会把原文
+    /// 和新算的朗读文本拼错，所以一并清空并留一条说明。
     fn renormalize_if_outdated(&self) -> Result<u32, ProjectError> {
         let version: u32 = self.conn.query_row(
             "SELECT normalizer_version FROM book WHERE id = ?1",
@@ -151,35 +154,50 @@ impl Project {
         if version >= NORMALIZER_VERSION {
             return Ok(0);
         }
-        let changed = self.recompute_spoken(None)?;
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = self.recompute_in(&tx, None)?;
+        tx.execute(
             "UPDATE book SET normalizer_version = ?1 WHERE id = ?2",
             params![NORMALIZER_VERSION, self.book_id],
         )?;
+        if tx.execute("DELETE FROM edit_log", [])? > 0 {
+            tx.execute(
+                "UPDATE edit_state SET revision = revision + 1, \
+                 notice = '朗读文本规则已升级并重算，之前的撤销记录已清空'",
+                [],
+            )?;
+        }
+        tx.commit()?;
         Ok(changed)
     }
 
-    /// 重算非覆盖句子的朗读文本。`only_containing` 给出时只看原文含这些词的句子。
-    /// 朗读文本变了的句子置为 Stale。返回变了的句数。
-    pub(crate) fn recompute_spoken(
+    pub(crate) fn recompute_in(
         &self,
+        tx: &rusqlite::Transaction<'_>,
         only_containing: Option<&[&str]>,
     ) -> Result<u32, ProjectError> {
         let lexicon = self.load_lexicon()?;
-        let tx = self.conn.unchecked_transaction()?;
+        let roles = self.role_lexicons()?;
+        // 大书修改单个词条时，在 SQLite 中先排除无关的行，不复制整本正文。
+        let needle = only_containing.and_then(|terms| match terms {
+            [s] => Some(*s),
+            _ => None,
+        });
         let rows = {
             let mut stmt = tx.prepare(
-                "SELECT s.id, s.kind, s.text_raw, s.text_spoken, s.lang FROM segment s \
+                "SELECT s.id, s.kind, s.text_raw, s.text_spoken, s.lang, s.character_id FROM segment s \
                  JOIN chapter c ON c.id = s.chapter_id \
-                 WHERE c.book_id = ?1 AND s.spoken_override = 0 AND s.kind != 'Pause'",
+                 WHERE c.book_id = ?1 AND s.spoken_override = 0 AND s.kind != 'Pause' \
+                 AND (?2 IS NULL OR instr(s.text_raw,?2)>0)",
             )?;
-            stmt.query_map([self.book_id], |r| {
+            stmt.query_map(params![self.book_id, needle], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -192,13 +210,18 @@ impl Project {
             )?;
             let mut bump =
                 tx.prepare_cached("UPDATE segment SET normalizer_version = ?1 WHERE id = ?2")?;
-            for (id, kind, raw, old, lang) in rows {
+            for (id, kind, raw, old, lang, role) in rows {
                 if only_containing.is_some_and(|terms| !terms.iter().any(|t| raw.contains(t))) {
                     continue;
                 }
                 let kind = SegmentKind::parse(&kind)?;
                 let lang = Lang::from_code(&lang).unwrap_or(Lang::Zh);
-                let spoken = spoken_for(kind, &raw, lang, &lexicon);
+                let spoken = spoken_for(
+                    kind,
+                    &raw,
+                    lang,
+                    role.and_then(|id| roles.get(&id)).unwrap_or(&lexicon),
+                );
                 if spoken == old {
                     bump.execute(params![NORMALIZER_VERSION, id])?;
                 } else {
@@ -212,7 +235,6 @@ impl Project {
                 }
             }
         }
-        tx.commit()?;
         Ok(changed)
     }
 }

@@ -42,7 +42,7 @@ extension AppModel {
                                           cloud: cloudOptions(spendLimitWritten: spendLimitWritten), secrets: credentials)
         renderer = controller
         controller.queueVisible = showQueue
-        if paused { controller.pause() }
+        if paused { controller.waitForCastingReview() }
         // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
         await controller.start()
     }
@@ -54,10 +54,12 @@ extension AppModel {
         }
         closeExport()
         preview.stop()
-        await casting?.shutdown()
+        let closing = casting
         casting = nil
         castingConsentHost = nil
+        activeCastingEndpoint = nil
         awaitingCastingApply = false
+        await closing?.shutdown()
         costConfirm = nil
         player?.shutdown()
         player = nil
@@ -87,6 +89,8 @@ extension AppModel {
 
     /// 改完一句文字后：句子变成待合成 / 过时，唤醒渲染器重新聚焦当前章。
     func afterEdit() {
+        // 暂停 / 待审核的选角：改过正文的章要重新选角（新开朗读的章由面板阶段变化时刷新），面板跟着更新
+        if let casting, casting.phase != .idle, !casting.isRunning { Task { await casting.refreshRedoChapters() } }
         guard let chapter = project?.selectedChapterID else { return }
         renderer?.focus(chapter: chapter)
     }

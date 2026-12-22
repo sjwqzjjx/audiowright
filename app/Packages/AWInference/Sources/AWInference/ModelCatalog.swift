@@ -73,19 +73,26 @@ public struct ModelCatalog: Sendable {
     }
 
     private func snapshotDirectory(_ id: ModelID) -> URL? {
-        let fm = FileManager.default
-        let repo = root.appendingPathComponent("models--" + id.huggingFaceRepo.replacingOccurrences(of: "/", with: "--"))
-        let blobs = (try? fm.contentsOfDirectory(atPath: repo.appendingPathComponent("blobs").path)) ?? []
-        if blobs.contains(where: { $0.hasSuffix(".incomplete") }) { return nil }
-        let snapshotsDir = repo.appendingPathComponent("snapshots")
-        guard let names = try? fm.contentsOfDirectory(atPath: snapshotsDir.path) else { return nil }
-        let dated: [(URL, Date)] = names.compactMap { name in
-            let url = snapshotsDir.appendingPathComponent(name)
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            return (url, date ?? .distantPast)
+        snapshots(for: id.huggingFaceRepo).first {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("config.json").path)
         }
-        return dated.sorted { $0.1 > $1.1 }
-            .map(\.0)
-            .first { fm.fileExists(atPath: $0.appendingPathComponent("config.json").path) }
+    }
+
+    /// 合成和回听共用离线缓存。优先使用显式目录，同时支持启动脚本传入的 hub 上一级目录。
+    func snapshots(for repository: String) -> [URL] {
+        let fm = FileManager.default
+        let name = "models--" + repository.replacingOccurrences(of: "/", with: "--")
+        return [root, root.appendingPathComponent("hub")].flatMap { base -> [URL] in
+            let repo = base.appendingPathComponent(name)
+            let blobs = (try? fm.contentsOfDirectory(atPath: repo.appendingPathComponent("blobs").path)) ?? []
+            guard !blobs.contains(where: { $0.hasSuffix(".incomplete") }) else { return [] }
+            let directory = repo.appendingPathComponent("snapshots")
+            let urls = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                    options: .skipsHiddenFiles)) ?? []
+            func modified(_ url: URL) -> Date {
+                (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            }
+            return urls.sorted { modified($0) > modified($1) }
+        }
     }
 }

@@ -18,7 +18,8 @@ extension AppModel {
         let hooks = PlayerHooks(
             hint: { [weak self] id in self?.renderer?.hintPlayback(id) },
             nextChapter: { [weak self] id in ChapterPlayer.nextNarrated(after: id, in: self?.project?.chapters ?? []) },
-            chapterChanged: { [weak self] id in await self?.selectChapter(id, fromPlayer: true) })
+            chapterChanged: { [weak self] id in await self?.selectChapter(id, fromPlayer: true) },
+            blockedReason: { [weak self] id in self?.renderer?.playbackBlockedReason(id) })
         let player = ChapterPlayer(project: store.project, output: output, hooks: hooks)
         self.player = player
         nowPlaying.attach(player: player, model: self)
@@ -34,6 +35,22 @@ extension AppModel {
         } else {
             await player.play(chapter: chapter)
         }
+    }
+
+    /// 逐句回听的渲染保护：低内存档暂停渲染并卸载空闲的 TTS 工作进程，高内存档为 nil。
+    func readbackRenderHold() -> ReadbackRenderHold? {
+        let client = client
+        return renderer?.readbackHold(unloadIdle: {
+            guard let client else { return }
+            _ = try? await client.unloadIdleWorkers()
+        })
+    }
+
+    /// 逐句回听里试听前：暂停章节播放（保留位置）、停掉单句和声音试听，避免两路同时出声。
+    func pausePlaybackForAudition() {
+        player?.pause()
+        preview.stop()
+        voicePreview.stop()
     }
 
     /// 从某句开始播（句子行的“从这里播放”）。

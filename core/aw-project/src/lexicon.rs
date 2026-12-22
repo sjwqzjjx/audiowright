@@ -49,34 +49,40 @@ impl Project {
     /// 加一条。返回朗读文本因此改变的句数。
     pub fn lexicon_add(&self, term: &str, reading: &str) -> Result<u32, ProjectError> {
         let term = validate(term)?;
-        self.conn
-            .execute(
-                "INSERT INTO lexicon (book_id, term, reading) VALUES (?1, ?2, ?3)",
-                params![self.book_id, term, reading],
-            )
-            .map_err(map_unique)?;
-        self.recompute_spoken(Some(&[term.as_str()]))
+        let tx = self.edit("添加词条")?;
+        tx.execute(
+            "INSERT INTO lexicon (book_id, term, reading) VALUES (?1, ?2, ?3)",
+            params![self.book_id, term, reading],
+        )
+        .map_err(map_unique)?;
+        let n = self.recompute_in(&tx, Some(&[term.as_str()]))?;
+        tx.commit()?;
+        Ok(n)
     }
 
     /// 改一条（原词也可以改）。返回朗读文本因此改变的句数。
     pub fn lexicon_update(&self, id: i64, term: &str, reading: &str) -> Result<u32, ProjectError> {
         let term = validate(term)?;
         let old = self.entry(id)?;
-        self.conn
-            .execute(
-                "UPDATE lexicon SET term = ?1, reading = ?2 WHERE id = ?3",
-                params![term, reading, id],
-            )
-            .map_err(map_unique)?;
-        self.recompute_spoken(Some(&[old.term.as_str(), term.as_str()]))
+        let tx = self.edit("修改词条")?;
+        tx.execute(
+            "UPDATE lexicon SET term = ?1, reading = ?2 WHERE id = ?3",
+            params![term, reading, id],
+        )
+        .map_err(map_unique)?;
+        let n = self.recompute_in(&tx, Some(&[old.term.as_str(), term.as_str()]))?;
+        tx.commit()?;
+        Ok(n)
     }
 
     /// 删一条。返回朗读文本因此改变的句数。
     pub fn lexicon_remove(&self, id: i64) -> Result<u32, ProjectError> {
         let old = self.entry(id)?;
-        self.conn
-            .execute("DELETE FROM lexicon WHERE id = ?1", [id])?;
-        self.recompute_spoken(Some(&[old.term.as_str()]))
+        let tx = self.edit("删除词条")?;
+        tx.execute("DELETE FROM lexicon WHERE id = ?1", [id])?;
+        let n = self.recompute_in(&tx, Some(&[old.term.as_str()]))?;
+        tx.commit()?;
+        Ok(n)
     }
 
     fn entry(&self, id: i64) -> Result<LexiconEntry, ProjectError> {

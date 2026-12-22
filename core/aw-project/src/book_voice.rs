@@ -24,7 +24,7 @@ impl Project {
         if self.default_voice_id()?.as_deref() == voice {
             return Ok(0);
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.edit("更换默认声音")?;
         tx.execute(
             "UPDATE book SET default_voice_id = ?1 WHERE id = ?2",
             params![voice, self.book_id],

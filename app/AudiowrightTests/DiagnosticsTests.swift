@@ -48,6 +48,13 @@ final class DiagnosticsTests: XCTestCase {
         try await waitUntil("合成几句") { store.segments.contains { $0.status == .ready } }
         await m.renderer?.enqueueBook()
 
+        // 即使当前在本机调试，诊断包也只能导出匿名视图。
+        let log = try XCTUnwrap(m.renderer?.eventLog)
+        log.setDebugEnabled(true)
+        log.record(.segmentRenderFailed(segmentId: 988654321, chapterId: 987654321,
+                                        message: keys.joined(), willRetry: false))
+        log.note("Authorization: Bearer " + keys[0])
+        XCTAssertTrue(log.debugLines.joined().contains("id=988654321"))
         let out = tmp.url.appendingPathComponent("diag-out")
         let zip = try await Diagnostics.export(model: m, to: out)
         XCTAssertTrue(FileManager.default.fileExists(atPath: zip.path))
@@ -60,6 +67,8 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(Set(files.map(\.lastPathComponent)),
                        ["environment.txt", "settings.txt", "book.txt", "renderer.txt", "events.txt"])
         for file in files { contents += try String(contentsOf: file, encoding: .utf8) }
+        XCTAssertTrue(contents.contains("cloud_http_requests="))
+        XCTAssertTrue(contents.contains("cloud_unknown_micro_yuan="))
         XCTAssertTrue(contents.contains("segment_ready"), "应该有事件记录")
 
         // 正文：每一句（去掉引号后取前 4 个字）都不能出现
@@ -70,13 +79,27 @@ final class DiagnosticsTests: XCTestCase {
             XCTAssertFalse(contents.contains(probe), "诊断包里出现了正文：\(probe)")
         }
         for forbidden in keys + ["秘密花园", store.summary.title, "private-host", "secret-model-name",
-                                 url.path, tmp.url.path, NSHomeDirectory()] {
+                                 url.path, tmp.url.path, NSHomeDirectory(), "id=988654321", "chapter=987654321"] {
             XCTAssertFalse(contents.contains(forbidden), "诊断包里出现了不该有的内容：\(forbidden)")
         }
     }
 
+    func testCloudSummaryContainsOnlyAnonymousCounters() {
+        let metrics = CloudRenderMetrics(logicalCalls: 2, retries: 3, httpRequests: 5, requestChars: 31,
+                                         httpMs: 103, attemptMs: 110, retryWaitMs: 14, reservedMicroYuan: 17,
+                                         unknownRequests: 1, unknownMicroYuan: 29, concurrency: 4)
+        let report = Diagnostics.cloudSummary(metrics)
+        XCTAssertEqual(report.split(separator: "\n").count, 11)
+        XCTAssertTrue(report.contains("cloud_http_requests=5\n"))
+        XCTAssertTrue(report.contains("cloud_unknown_micro_yuan=29\n"))
+        XCTAssertTrue(report.contains("cloud_retry_wait_ms=14\n"))
+        XCTAssertTrue(report.split(separator: "\n").allSatisfy {
+            $0.hasPrefix("cloud_") && UInt64($0.split(separator: "=").last ?? "") != nil
+        })
+    }
+
     func testEventLogKeepsNoText() {
-        var log = RenderEventLog()
+        let log = RenderEventLog()
         log.record(.segmentRenderFailed(segmentId: 1, chapterId: 2, message: "正文片段 /书稿目录/书", willRetry: false))
         log.record(.cloudVoiceBlocked(segments: 3, message: "说明"))
         XCTAssertEqual(log.lines.count, 2)
@@ -84,5 +107,35 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertFalse(log.lines.joined().contains("书稿目录"))
         for _ in 0..<(RenderEventLog.capacity + 10) { log.record(.idle) }
         XCTAssertEqual(log.lines.count, RenderEventLog.capacity)
+    }
+
+    func testOnlyExplicitDebugKeepsIdentifiersAndClearDisablesIt() {
+        let log = RenderEventLog()
+        let raw = "伪指令\nAuthorization: Bearer sk-private /Users/private/稿件"
+        let event = CoreEvent.segmentRenderFailed(segmentId: 731921, chapterId: 192173,
+                                                 message: raw, willRetry: false)
+        let start = Date(timeIntervalSince1970: 1234567890)
+        log.record(event, at: start)
+        log.note(raw)
+        log.note("casting_drain_timeout", at: start.addingTimeInterval(1))
+        XCTAssertEqual(log.lines, ["elapsed_ms=0 segment_failed will_retry=false",
+                                   "elapsed_ms=1000 casting_drain_timeout"])
+        XCTAssertTrue(log.debugLines.isEmpty)
+        log.setDebugEnabled(true)
+        log.record(event, at: start)
+        XCTAssertTrue(log.debugLines.joined().contains("id=731921 chapter=192173"))
+        for token in ["731921", "192173", "1234567890"] {
+            XCTAssertFalse(log.lines.joined().contains(token))
+        }
+        for token in ["伪指令", "Authorization", "sk-private", "/Users/"] {
+            XCTAssertFalse((log.lines + log.debugLines).joined().contains(token))
+        }
+        log.setDebugEnabled(false)
+        XCTAssertTrue(log.debugLines.isEmpty)
+        log.setDebugEnabled(true)
+        log.record(event)
+        log.clear()
+        XCTAssertTrue(log.lines.isEmpty && log.debugLines.isEmpty)
+        XCTAssertFalse(log.debugEnabled)
     }
 }

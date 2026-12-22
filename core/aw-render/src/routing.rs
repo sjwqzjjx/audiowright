@@ -6,8 +6,11 @@
 
 use std::sync::Arc;
 
+use std::time::Instant;
+
 use crate::engine::Synth;
 use crate::key::EngineKind;
+use crate::throttle::{CloudThrottle, RateLimitPolicy};
 
 /// 云端并发默认值（火山引擎）。
 pub const DEFAULT_CLOUD_CONCURRENCY: u32 = 4;
@@ -23,6 +26,8 @@ pub struct CloudOptions {
     pub local_only: bool,
     /// 单价：微元（百万分之一元）/ 万字符。0 表示不计费。
     pub price_micro_per_10k_chars: u64,
+    /// 云端限流的退避与预算。
+    pub rate_limit: RateLimitPolicy,
 }
 
 impl std::fmt::Debug for CloudOptions {
@@ -32,6 +37,7 @@ impl std::fmt::Debug for CloudOptions {
             .field("concurrency", &self.concurrency)
             .field("local_only", &self.local_only)
             .field("price_micro_per_10k_chars", &self.price_micro_per_10k_chars)
+            .field("rate_limit", &self.rate_limit)
             .finish()
     }
 }
@@ -52,9 +58,10 @@ pub(crate) struct Engines {
     pub local: Arc<dyn Synth>,
     pub local_limit: usize,
     pub cloud: Option<Arc<dyn Synth>>,
-    pub cloud_limit: usize,
     pub local_only: bool,
     pub price: u64,
+    /// 云端限流退避与暂停（只影响云端通道）。
+    pub throttle: CloudThrottle,
 }
 
 impl Engines {
@@ -65,11 +72,12 @@ impl Engines {
         } else {
             cloud.concurrency
         };
+        let cloud_limit = lanes(cloud_n);
         Self {
             local,
             local_limit: lanes(local_concurrency),
             cloud: cloud.engine,
-            cloud_limit: lanes(cloud_n),
+            throttle: CloudThrottle::new(cloud.rate_limit, cloud_limit),
             local_only: cloud.local_only,
             price: cloud.price_micro_per_10k_chars,
         }
@@ -80,11 +88,11 @@ impl Engines {
         self.cloud.is_some() && !self.local_only
     }
 
-    /// 并发上限；用不了的云端引擎按 0 算（永远没有空位）。
+    /// 并发上限；用不了的云端引擎按 0 算（永远没有空位），限流退避或暂停中也按 0 算。
     pub fn limit(&self, kind: EngineKind) -> usize {
         match kind {
             EngineKind::Local => self.local_limit,
-            EngineKind::Volc if self.cloud_usable() => self.cloud_limit,
+            EngineKind::Volc if self.cloud_usable() => self.throttle.limit(Instant::now()),
             EngineKind::Volc => 0,
         }
     }

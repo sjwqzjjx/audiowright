@@ -30,7 +30,14 @@ fn skips_chapters_not_narrated() {
     let dir = tempfile::tempdir().expect("临时目录");
     let s = open(dir.path(), "第一章 开始\n“你好。”\n第二章 继续\n“再见。”\n");
     let all = s.dialogue_stats();
-    let second = s.preview().nodes.iter().filter(|n| n.title.contains("第二章")).map(|n| n.id).next().expect("第二章");
+    let second = s
+        .preview()
+        .nodes
+        .iter()
+        .filter(|n| n.title.contains("第二章"))
+        .map(|n| n.id)
+        .next()
+        .expect("第二章");
     s.set_narrate(second, false).expect("不朗读");
     let after = s.dialogue_stats();
     assert_eq!(all.dialogue_segments, 2);
@@ -40,7 +47,10 @@ fn skips_chapters_not_narrated() {
 #[test]
 fn plain_prose_has_no_dialogue() {
     let dir = tempfile::tempdir().expect("临时目录");
-    let s = open(dir.path(), "第一章 概论\n本章介绍基本概念。\n第二章 方法\n这里说明方法。\n");
+    let s = open(
+        dir.path(),
+        "第一章 概论\n本章介绍基本概念。\n第二章 方法\n这里说明方法。\n",
+    );
     let stats = s.dialogue_stats();
     assert_eq!(stats.dialogue_segments, 0);
     assert_eq!(stats.dialogue_chars, 0);

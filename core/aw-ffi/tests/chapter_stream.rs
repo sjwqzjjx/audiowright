@@ -274,3 +274,38 @@ fn waiting_segment_that_fails_is_skipped() {
     assert_eq!(last.state, BlockState::End);
     assert!(!rest.is_empty());
 }
+
+#[test]
+fn mixed_rate_prefix_resume_remaps_the_played_frames() {
+    let f = create();
+    let ch = narrated(&f)[1].id;
+    let ids = segment_ids(&f, ch);
+    ready_chapter(&f, ch, &[1]);
+    let stream = ChapterStream::open(f.project.clone(), ch, 0).unwrap();
+    let (prefix, waiting) = pull(&stream, 500);
+    assert_eq!(
+        waiting.state,
+        BlockState::WaitingForRender { segment_id: ids[1] }
+    );
+    make_ready(&f.path, ids[1], 0);
+    let p = aw_project::Project::open(&f.path).unwrap();
+    let key = p.candidate(ids[1]).unwrap().render_key.unwrap();
+    let pcm: Vec<u8> = (0..44_100)
+        .flat_map(|i| (0.2 * (i as f32 * 0.05).sin()).to_le_bytes())
+        .collect();
+    aw_render::AudioCache::new(&f.path)
+        .write(&key, 44_100, &pcm)
+        .unwrap();
+    let resumed = stream.next_block(60_000).unwrap();
+    assert_eq!(resumed.start_ms, waiting.end_ms);
+    assert_eq!(resumed.sample_rate, 48_000);
+    let all = ChapterStream::open(f.project.clone(), ch, 0)
+        .unwrap()
+        .next_block(60_000)
+        .unwrap();
+    assert_eq!(
+        all.pcm_f32le.len() / 4,
+        prefix.len() * 2 + resumed.pcm_f32le.len() / 4
+    );
+    assert_eq!(stream.next_block(1000).unwrap().state, BlockState::End);
+}

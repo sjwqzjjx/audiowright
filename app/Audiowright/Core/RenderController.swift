@@ -43,10 +43,17 @@ final class RenderController {
     var cloudBlock: CloudBlock?
     /// 本书云端花费到了上限：渲染已暂停。
     var spendLimitMessage: String?
+    /// 云端不可用或持续限流（`CoreEvent.cloudPaused`）：核心只暂停了云端句子，本机照常合成。
+    /// 存的是界面文字（`CoreErrorText.cloudPause`）。
+    /// 点“继续”（`resumeCloud` / `resume`）清掉。
+    var cloudPausedMessage: String?
     /// 到上限时本书的上限（微元）：低于设置里的每本书上限时，说明只是还没确认费用。
     var spendLimitMicro: UInt64?
-    /// 选角运行中：说话人还会变，渲染保持暂停，“继续渲染”和试听都不可用。
+    /// 本机选角独占推理资源，远程选角仍可试听已确定的本机声音。
     private(set) var isHeldForCasting = false
+    private var waitingForReview = false
+    private var remoteCasting = false
+    var limitedToLocal: Bool { waitingForReview || remoteCasting }
     /// 渲染卡住：距上次进展的毫秒数；有新进展时清掉。
     var stalledSinceMs: UInt64?
 
@@ -63,19 +70,34 @@ final class RenderController {
     @ObservationIgnored private var forceRestart = false
     /// 选角运行时暂停渲染；选角结束后只在这里记着的暂停才自动继续。
     @ObservationIgnored var pausedForCasting = false
-    /// 渲染器自己因云端被拦 / 花费到上限暂停：重启后不保持暂停（用户已处理）。
+    /// 渲染器自己因云端被拦 / 花费到上限暂停：内部重启后仍保持，用户继续或处理提示后才清。
     @ObservationIgnored var pausedForAlert = false
-    /// 启动窗口里（旧渲染器已停、新的还没建好）用户点了暂停：启动完成后补上。
-    @ObservationIgnored private var pendingPause = false
+    /// 低内存档逐句回听期间暂停渲染（见 RenderController+Readback）。
+    var isHeldForReadback = false
+    /// 是回听暂停的：回听结束后只自动继续这种暂停。
+    @ObservationIgnored var pausedForReadback = false
+    /// 播放判定用的句子快照（没加载的章，后台读库填充，见 RenderController+Playback）。
+    @ObservationIgnored var playbackLookup: [Int64: PlaybackLookup] = [:]
+    @ObservationIgnored var playbackLookupPending: Set<Int64> = []
+    /// 手动暂停独立于选角、启动窗口和云端提示，只有用户继续才清除。
+    @ObservationIgnored private(set) var manuallyPaused = false
     /// 渲染器的代次：旧渲染器关掉后迟到的事件不再处理。
     @ObservationIgnored private var generation = 0
     /// 测试钩子：渲染器已建好、还没改状态时调用（用来复现启动时的事件竞态）。
     @ObservationIgnored var afterRendererStarted: (@MainActor () async -> Void)?
     /// 测试钩子：渲染器在后台建好、还没赋值时调用（复现赋值之前的事件竞态）。
     @ObservationIgnored var beforeRendererAssigned: (@MainActor () async -> Void)?
+    /// 最近一次启动时带给核心的暂停状态（测试用来确认启动时就已暂停，没有先派发的空档）。
+    @ObservationIgnored private(set) var lastLaunchPause: (paused: Bool, cloudPaused: Bool)?
+    /// 只恢复本机、云端保持暂停的自动继续次数（测试用）。
+    @ObservationIgnored private(set) var localResumeCount = 0
+    /// 内部重启时等在飞云端请求做完再停的次数（测试用；关闭项目不等）。
+    @ObservationIgnored private(set) var settlingStopCount = 0
     /// 启动渲染器的次数（测试用来确认真的重启了）。
     @ObservationIgnored private(set) var launchCount = 0
     @ObservationIgnored private var closed = false
+    /// 内部重启时等过云端在飞请求：启动后重读句子状态。
+    @ObservationIgnored private var cloudSettled = false
     /// 队列查询次数（测试用来确认只在抽屉打开时查、且节流）。
     @ObservationIgnored private(set) var queueQueryCount = 0
     /// 队列抽屉是否打开；关着时不查队列，打开时立刻查一次。
@@ -101,6 +123,15 @@ final class RenderController {
 
     var isRunning: Bool { renderer != nil }
     var fraction: Double { queued == 0 ? 0 : Double(ready) / Double(queued) }
+
+    /// 统计读取需要等待调度器。换项目或重启期间丢弃过期的快照。
+    func cloudMetrics() async -> CloudRenderMetrics? {
+        guard !closed, let current = renderer else { return nil }
+        let token = generation
+        let metrics = await Task.detached { try? current.cloudMetrics() }.value
+        guard !Task.isCancelled, !closed, token == generation, current === renderer else { return nil }
+        return metrics
+    }
 
     // MARK: - 生命周期（串行）
     //
@@ -134,20 +165,39 @@ final class RenderController {
     @discardableResult
     func apply(cloud options: CloudRenderOptions) async -> Bool {
         desiredCloud = options
-        return await serially { await self.reconcile() }
+        // 用户改了云端设置：云端提示由新渲染器重新判定
+        return await serially { await self.reconcile(clearingAlerts: true) }
+    }
+
+    /// 历史可能改变默认声音或朗读模式。停掉旧渲染器再恢复，避免旧配置抢先写入。
+    func replayEdit(revision: Int64, redo: Bool) async -> Bool {
+        await serially {
+            guard !self.closed else { return false }
+            await self.stopRenderer(settlingCloud: true)
+            let done = await self.store.write { project in
+                try project.replayEdit(revision: revision, redo: redo)
+                return true
+            }
+            await self.store.reloadVoiceAndCharacters()
+            _ = await self.reconcile()
+            return done == true
+        }
     }
 
     /// 无条件重启（朗读模式变了、应用了选角、换成本机声音后）。
+    /// clearingAlerts：用户已处理云端提示（换成本机声音）时为 true；其余内部重启保留提示与暂停。
     @discardableResult
-    func restart() async -> Bool {
+    func restart(clearingAlerts: Bool = false) async -> Bool {
         forceRestart = true
-        return await serially { await self.reconcile() }
+        return await serially { await self.reconcile(clearingAlerts: clearingAlerts) }
     }
 
     /// 关闭：等前面排着的操作做完，停掉渲染器（在飞的句子取消并改回待合成）；之后不再启动。
     func shutdown() async {
         closed = true
         await serially { await self.stopRenderer() }
+        eventLog.clear()
+        clearPlaybackLookups()
     }
 
     private func serially<T: Sendable>(_ op: @escaping @MainActor () async -> T) async -> T {
@@ -161,7 +211,9 @@ final class RenderController {
     }
 
     /// 让渲染器达到想要的状态：没在跑就启动；档位或声音变了就停、改、再启动。
-    private func reconcile() async -> Bool {
+    /// 内部重启（撤销 / 重做、换声音、换档位、应用选角）保留云端暂停、花费上限等提示和暂停，
+    /// 只有用户点“继续”或处理了提示（clearingAlerts）才清掉。
+    private func reconcile(clearingAlerts: Bool = false) async -> Bool {
         guard !closed else {
             await stopRenderer()
             return false
@@ -169,13 +221,13 @@ final class RenderController {
         let target = desiredProfile
         let voice = desiredVoice.flatMap { $0 == store.voiceID ? nil : $0 }
         desiredVoice = nil
-        let cloudTarget = desiredCloud
+        let cloudTarget = limitedToLocal && desiredCloud?.volc != nil ? nil : desiredCloud
         let force = forceRestart
         forceRestart = false
         if renderer != nil, target == profile, voice == nil, cloudTarget == cloud, !force { return true }
-        let wasPaused = state == .paused && !pausedForAlert
         lastError = nil
-        await stopRenderer()
+        // 内部重启：已发出的云端请求等它做完（不白白放弃、重复付费）
+        await stopRenderer(settlingCloud: true)
         var stale = false
         if let voice { stale = await store.writeVoice(voice) }
         // 每次启动前都按当前档位核对一次：项目关着时档位变了（改了内存上限、8 GB 机器自动降档），
@@ -183,17 +235,16 @@ final class RenderController {
         stale = await markStale(unless: target) || stale
         profile = target
         cloud = cloudTarget
-        clearAlerts()
+        if clearingAlerts { clearAlerts() } else { stalledSinceMs = nil }
         guard !closed else { return false }
-        let startPaused = wasPaused || pendingPause || isHeldForCasting
-        pendingPause = false
         do {
-            try await launch(paused: startPaused)
+            try await launch()
         } catch {
             lastError = "渲染器没有启动：\(CoreErrorText.message(error))"
             return false
         }
-        if stale { await store.refreshAfterStaleChange() }
+        if stale || cloudSettled { await store.refreshAfterStaleChange() }
+        cloudSettled = false
         return true
     }
 
@@ -210,16 +261,21 @@ final class RenderController {
         }
     }
 
-    /// paused：建好后、聚焦当前章之前就暂停（暂停中重启、启动窗口里点了暂停、选角中、多人导入等选角）。
-    private func launch(paused: Bool) async throws {
+    private func launch() async throws {
         generation += 1
         let current = generation
         let listener = EventCoalescer { [weak self] events in
             guard let self, self.generation == current else { return }
             self.handle(events)
         }
+        // 暂停状态在启动时就交给核心，第一次取句之前生效：内部重启不会先派发云端请求，
+        // 回听占用时也不会先拉起 TTS 工作进程
+        let startPaused = shouldStayPaused
+        let cloudPaused = cloudPausedMessage != nil
+        lastLaunchPause = (startPaused, cloudPaused)
         let config = RendererConfig(concurrency: UInt32(max(profile.lanes, 1)), voiceIdDefault: store.voiceID,
-                                    lookahead: 8, modelProfile: profile.modelID.rawValue)
+                                    lookahead: 8, modelProfile: profile.modelID.rawValue,
+                                    startPaused: startPaused, cloudPaused: cloudPaused)
         let project = store.project
         let engine = engine
         let cloud = cloud
@@ -237,36 +293,125 @@ final class RenderController {
         await afterRendererStarted?()
         // 启动期间事件可能已经把状态改成暂停（云端被拦、到上限）或不可用：只从“已停止”改成合成中
         if state == .stopped { state = .running }
-        if paused { pause() }
+        // 启动期间状态可能又变了（点了暂停、开始或结束选角、回听结束、点了继续），聚焦前按最新状态对齐。
+        // 保留下来的云端被拦 / 花费上限提示：新渲染器同样停住，等用户处理。
+        if shouldStayPaused {
+            pauseRenderer()
+        } else if startPaused {
+            resumeInternally()
+        } else if cloudPaused, cloudPausedMessage == nil {
+            made.resume()
+        }
         // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
         focus(chapter: store.selectedChapterID)
     }
 
-    private func stopRenderer() async {
+    /// 要不要让渲染器停着：手动暂停、选角、云端提示的暂停、回听占用。
+    private var shouldStayPaused: Bool {
+        manuallyPaused || castingBlocksRendering || pausedForAlert || isHeldForReadback
+    }
+
+    /// 内部重启时最多等在飞的云端请求这么久，到点还没回来的按已发出放弃并提示。
+    static let cloudSettleTimeoutMs: UInt64 = 15_000
+
+    /// 停掉渲染器。settlingCloud：内部重启（撤销、换声音、换档位、应用选角），
+    /// 已发出的云端请求等它做完再停，结果照常进缓存、记花费；关闭项目时不等，直接放弃。
+    private func stopRenderer(settlingCloud: Bool = false) async {
         guard let r = renderer else { return }
         renderer = nil
         generation += 1
-        await r.shutdown()
+        if settlingCloud {
+            settlingStopCount += 1
+            let abandoned = await r.shutdownSettlingCloud(timeoutMs: Self.cloudSettleTimeoutMs)
+            if abandoned > 0 {
+                eventLog.note("cloud_abandoned_on_restart")
+                lastError = Self.abandonedCloudNotice(abandoned)
+            }
+            // 等到的云端结果在旧渲染器上完成，事件已不再处理：重读界面里的句子状态
+            if cloud?.volc != nil { cloudSettled = true }
+        } else {
+            await r.shutdown()
+        }
         state = .stopped
     }
 
+    /// 内部重启时没等到结果的云端请求：已按已发出计入花费，告诉用户。
+    static func abandonedCloudNotice(_ count: UInt32) -> String {
+        "重启合成时有 \(count) 句云端请求没等到结果，已按已发出计入 \(count) 句的花费，这些句子会重新合成"
+    }
+
     // MARK: - 选角期间
+
+    var castingBlocksRendering: Bool {
+        isHeldForCasting || (waitingForReview && !remoteCasting) || (limitedToLocal && cloud?.volc != nil)
+    }
+
+    /// 新导入的多人书还没有确认声音，只在远程选角开始后预热本机旁白。
+    func waitForCastingReview() {
+        waitingForReview = true
+    }
+
+    func beginRemoteCasting() {
+        remoteCasting = true
+        updateCastingPolicy()
+    }
+
+    func finishCastingReview(restarting: Bool = false) {
+        waitingForReview = false
+        remoteCasting = false
+        if !restarting { updateCastingPolicy() }
+    }
+
+    /// 已经提交的本机合成无需排空。带付费通道的渲染器先停止取句，再异步切换配置。
+    private func updateCastingPolicy() {
+        if castingBlocksRendering { pauseRenderer() }
+        // 配置还在切换时也要排入串行链，由 reconcile 取最后一次的目标。
+        if cloud?.volc != nil || desiredCloud?.volc != nil {
+            Task { await start() }
+            if castingBlocksRendering || cloud != desiredCloud && !limitedToLocal { return }
+        }
+        focus(chapter: store.selectedChapterID)
+        if state == .paused, !manuallyPaused, resumeBlockedReason == nil { resumeInternally() }
+    }
+
+    /// 预热只使用已加载的句子。未锁定台词、未分配声音的角色和云端覆盖都等审核。
+    func stableLocalSegment(_ segment: SegmentInfo) -> Bool {
+        if segment.kind == .dialogue {
+            guard segment.speakerLocked, store.narrationMode == .multi,
+                  segment.voiceOverride != nil || store.character(segment.characterId)?.voiceId != nil else { return false }
+        } else if segment.kind != .narration && segment.kind != .heading {
+            return false
+        }
+        let voice = store.effectiveVoice(segment)
+        return VoiceCatalog.all.contains { $0.id == voice }
+    }
 
     /// 选角开始：暂停渲染并保持（用户点的“继续”被拒），再等在飞的句子合成完（最多 drainTimeout），LLM 才开始。
     /// 返回是否等到清空（false = 超时，记进事件日志）。
     @discardableResult
     func holdForCasting(drainTimeout: Duration = .seconds(120)) async -> Bool {
         beginCastingHold()
-        // 在飞的句子以库里的“合成中”为准（渲染器提交前先写库，事件要晚 100 毫秒才到）
+        return await drainInFlight(timeout: drainTimeout, timeoutNote: "casting_drain_timeout") {
+            self.isHeldForCasting
+        }
+    }
+
+    /// 等在飞的句子合成完（最多 timeout）。返回是否等到清空。
+    /// 在飞的句子以库里的“合成中”为准（渲染器提交前先写库，事件要晚 100 毫秒才到）。
+    /// stillNeeded 返回 false（例如回听已经结束）或所在任务被取消时立即停止等待，返回 false。
+    func drainInFlight(timeout: Duration, timeoutNote: String,
+                       stillNeeded: @MainActor () -> Bool = { true }) async -> Bool {
         let project = store.project
-        let deadline = ContinuousClock.now + drainTimeout
+        let deadline = ContinuousClock.now + timeout
         while renderer != nil, ContinuousClock.now < deadline {
+            // 被取消后 Task.sleep 立即返回，不检查就会不停读库直到超时
+            guard !Task.isCancelled, stillNeeded() else { return false }
             let rendering = try? await Task.detached { try project.bookRenderStatus().rendering }.value
             if rendering ?? 0 == 0 { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
         guard renderer != nil else { return true }
-        eventLog.note("casting_drain_timeout")
+        eventLog.note(timeoutNote)
         return false
     }
 
@@ -274,17 +419,25 @@ final class RenderController {
     func beginCastingHold() {
         guard !isHeldForCasting else { return }
         isHeldForCasting = true
-        if state != .paused {
-            pause()
+        if state != .paused, !state.isUnavailable {
+            pauseRenderer()
             pausedForCasting = true
         }
     }
 
     /// 选角结束：放开；是选角暂停的才自动继续。
-    func releaseCastingHold() {
+    func releaseCastingHold(keepLocalUntilReview: Bool = false) {
+        if remoteCasting, !waitingForReview, !keepLocalUntilReview {
+            remoteCasting = false
+            updateCastingPolicy()
+        }
         guard isHeldForCasting else { return }
         isHeldForCasting = false
-        if pausedForCasting { resume() }
+        // 选角暂停的、此时仍在回听：交给回听结束时继续
+        if pausedForCasting, isHeldForReadback { pausedForReadback = true }
+        let shouldResume = pausedForCasting && !manuallyPaused && resumeBlockedReason == nil
+        pausedForCasting = false
+        if shouldResume { resumeInternally() }
     }
 
     // MARK: - 排队
@@ -295,8 +448,12 @@ final class RenderController {
     func enqueueBook() async { await blocking { try $0.enqueueBook() } }
 
     func regenerate(_ segmentID: Int64) async {
+        if limitedToLocal, store.segment(segmentID).map(stableLocalSegment) != true {
+            lastError = "请在选角审核后再重新合成这句"
+            return
+        }
         store.failureReasons[segmentID] = nil
-        await blocking { try $0.regenerate(segmentId: segmentID) }
+        await blocking(bulk: false) { try $0.regenerate(segmentId: segmentID) }
     }
 
     /// 删掉不被任何句子引用的缓存文件，在渲染线程上做（不会和正在写的文件冲突）。
@@ -306,25 +463,69 @@ final class RenderController {
     }
 
     /// 试听计划：这些句子在“换一版”之后优先合成，结果进正常缓存（非阻塞）。
+    /// 选角或云端暂停时，排除当前不能合成的句子。
     func enqueuePreview(_ ids: [Int64]) {
-        renderer?.enqueuePreview(segmentIds: ids)
+        guard limitedToLocal || cloudPausedMessage != nil else { return submitPreview(ids) }
+        Task { submitPreview(await warmupAllowed(ids)) }
+    }
+
+    private func submitPreview(_ ids: [Int64]) {
+        guard !ids.isEmpty, let renderer else { return }
+        renderer.enqueuePreview(segmentIds: ids)
         if state == .idle { state = .running }
+    }
+
+    /// 选角期间能提前合成的句子（保持原顺序）。没加载的章从库里读句子再判定，不能因为查不到就放行。
+    func warmupAllowed(_ ids: [Int64]) async -> [Int64] {
+        guard limitedToLocal || cloudPausedMessage != nil else { return ids }
+        let missing = ids.filter { store.segment($0) == nil }
+        let project = store.project
+        let fetched = missing.isEmpty ? [:] : await Task.detached {
+            Dictionary(missing.compactMap { id in (try? project.segment(id: id)).map { (id, $0) } },
+                       uniquingKeysWith: { a, _ in a })
+        }.value
+        return ids.filter { id in
+            guard let segment = store.segment(id) ?? fetched[id] else { return false }
+            return allowsLocalWarmup(segment) && !cloudPaused(for: segment)
+        }
+    }
+
+    /// 选角期间这句能不能先用本机合成：预热、试听、播放提示都走这一个判定。
+    func allowsLocalWarmup(_ segment: SegmentInfo) -> Bool {
+        !castingBlocksRendering && (!limitedToLocal || stableLocalSegment(segment))
+    }
+
+    /// 和核心 engine_for_voice 一致，未列入声音目录的火山音色也走云端。
+    func cloudPaused(for segment: SegmentInfo) -> Bool {
+        cloudPausedMessage != nil && store.effectiveVoice(segment).hasPrefix("volc:")
     }
 
     /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
     func hintPlayback(_ segmentID: Int64) {
+        // 普通播放提示会连带取后面八句，预热期间只允许单句。
+        if limitedToLocal || cloudPausedMessage != nil { return enqueuePreview([segmentID]) }
         renderer?.hintPlayback(segmentId: segmentID)
     }
 
     /// 当前章：渲染器优先做这一章里待合成 / 过时的句子（不入队、不碰失败句）。
     /// 同时会唤醒空闲的渲染循环，所以改字之后也用它让渲染器重新取句。
-    func focus(chapter: Int64?) { renderer?.focusChapter(chapterId: chapter) }
+    func focus(chapter: Int64?) {
+        expirePlaybackLookups()
+        renderer?.focusChapter(chapterId: limitedToLocal ? nil : chapter)
+        guard remoteCasting, chapter != nil, chapter == store.selectedChapterID, !castingBlocksRendering else { return }
+        let ids = Array(store.segments.lazy.filter {
+            ($0.status == .pending || $0.status == .stale) && self.allowsLocalWarmup($0)
+        }.prefix(24).map(\.id))
+        if !ids.isEmpty { enqueuePreview(ids) }
+    }
 
     func pause() {
-        guard let renderer else {
-            if !closed { pendingPause = true }
-            return
-        }
+        manuallyPaused = true
+        pauseRenderer()
+    }
+
+    func pauseRenderer() {
+        guard let renderer else { return }
         renderer.pause()
         state = .paused
     }
@@ -332,18 +533,34 @@ final class RenderController {
     /// 不能继续渲染的原因（按钮置灰并显示）；nil = 可以继续。
     var resumeBlockedReason: String? {
         if isHeldForCasting { return "选角进行中，合成已暂停；选角结束后自动继续" }
+        if isHeldForReadback { return "逐句回听中，为避免内存不足暂停合成；回听结束后自动继续" }
+        if castingBlocksRendering { return "正在等待选角确认，暂时不能继续合成" }
         if cloudBlock != nil { return "有句子用到云端声音但云端用不了：先换成本机声音或去设置" }
         if spendLimitMessage != nil { return "云端费用还没确认或已到上限：先处理上方的提示" }
         return nil
     }
 
     func resume() {
-        guard !isHeldForCasting else { return }
-        pendingPause = false
-        pausedForCasting = false
+        guard !castingBlocksRendering, !isHeldForReadback else { return }
+        cloudPausedMessage = nil
+        manuallyPaused = false
         pausedForAlert = false
-        renderer?.resume()
-        if renderer != nil { state = .running }
+        resumeInternally()
+    }
+
+    /// 选角、回听结束后的自动继续：不是用户点的“继续”，云端暂停提示保留。
+    /// 云端暂停时用一条“只恢复本机”的命令，核心里云端始终停着，没有先放开再补停的空档。
+    func resumeInternally() {
+        guard !castingBlocksRendering, !isHeldForReadback else { return }
+        pausedForCasting = false
+        guard let renderer else { return }
+        if cloudPausedMessage != nil {
+            renderer.resumeLocal()
+            localResumeCount += 1
+        } else {
+            renderer.resume()
+        }
+        state = .running
     }
 
     /// 引擎不可用时界面上的“重试连接”：渲染器在跑就 resume，没启动起来就再启动一次。
@@ -378,7 +595,11 @@ final class RenderController {
         scheduleQueueRefresh()
     }
 
-    private func blocking(_ call: @escaping @Sendable (Renderer) throws -> some Sendable) async {
+    private func blocking(bulk: Bool = true, _ call: @escaping @Sendable (Renderer) throws -> some Sendable) async {
+        guard !bulk || !limitedToLocal else {
+            lastError = "选角期间只预热本机旁白和已确认的声音，请稍后再批量合成"
+            return
+        }
         guard let r = renderer else {
             lastError = closed ? "项目已经关闭" : "渲染器没有在运行，请先点“重试连接”"
             return
@@ -396,8 +617,10 @@ final class RenderController {
 
     // MARK: - 事件
 
-    private func handle(_ events: [CoreEvent]) {
+    /// 处理一批渲染事件（测试里可直接注入）。
+    func handle(_ events: [CoreEvent]) {
         store.apply(events)
+        notePlaybackEvents(events)
         for event in events {
             eventLog.record(event)
             switch event {
@@ -407,6 +630,10 @@ final class RenderController {
                 failed = f
             case .idle:
                 if state == .running { state = .idle }
+            case let .cloudPaused(reason, detail, limitedRequests):
+                // 只暂停了云端：状态不变，本机进度照常（本机做完后核心照样发 Idle，状态行据此说明云端未完成）
+                cloudPausedMessage = CoreErrorText.cloudPause(reason: reason, detail: detail,
+                                                              limitedRequests: limitedRequests)
             case .engineUnavailable(let message):
                 state = .engineUnavailable(message)
             case .storageUnavailable(let message):

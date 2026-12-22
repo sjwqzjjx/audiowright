@@ -16,8 +16,13 @@ use crate::ProjectError;
 /// v5：M2 选角（句子的情绪、强度、说话人锁定，角色扩展列，选角任务与草稿表）；
 /// v6：草稿角色的“互为别名”合并建议；
 /// v7：M2 多声音（单句换声音、按书累计的云端花费与上限，单位微元 = 百万分之一元）；
-/// v8：书的朗读模式（单人 / 多人）与云端选角首次发送确认过的主机名。
-pub const SCHEMA_VERSION: u32 = 8;
+/// v8：书的朗读模式（单人 / 多人）与云端选角首次发送确认过的主机名；
+/// v9：选角计划版本，原文或范围变化后禁止复用旧草稿和游标；
+/// v10：选角按章失效（章的选角版本号 + 待补跑的章），改一句不再作废整本选角。
+/// v11：永久文本身份、编辑历史、场景锚点、表演与角色词典、选角缓存。
+/// v12：渲染修订下限、审核版本和跨重启的云端核账记录。兼容已打开的 v11 开发工程。
+/// v13：编辑历史按字节数封顶（每步记字节数、超限说明），撤销恢复的音频交给渲染器按当前配置复核。
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -198,6 +203,42 @@ UPDATE book SET narration_mode = 'multi' WHERE id IN (
     WHERE k.is_narrator = 0 AND s.kind = 'Dialogue');
 ";
 
+/// v9 → v10：章的选角版本号（正文或朗读开关变化时 + 1，拒绝该章在飞的旧批结果）；
+/// 已跑过却被改动、需要整章补跑的章。
+const MIGRATE_V10: &str = "
+ALTER TABLE chapter ADD COLUMN casting_epoch INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE casting_redo_chapter (
+    chapter_id INTEGER PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE
+);
+";
+
+/// v12 → v13：每步历史的字节数（按字节封顶）、最近一次超限说明、待复核的恢复音频。
+/// 加列前先看列在不在：开发中的工程可能被降过版本号重新迁移。
+fn migrate_v13(tx: &Connection) -> Result<(), ProjectError> {
+    for (table, column, ty) in [
+        ("edit_log", "bytes", "INTEGER NOT NULL DEFAULT 0"),
+        ("edit_state", "notice", "TEXT"),
+    ] {
+        let exists = tx
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists(params![table, column])?;
+        if !exists {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty};"))?;
+        }
+    }
+    tx.execute_batch(MIGRATE_V13)?;
+    Ok(())
+}
+
+const MIGRATE_V13: &str = "
+UPDATE edit_log SET bytes = (SELECT coalesce(sum(length(CAST(prior AS BLOB))), 0)
+    + coalesce(sum(length(CAST(subsequent AS BLOB))), 0)
+    FROM edit_delta WHERE edit_id = edit_log.id);
+CREATE TABLE IF NOT EXISTS ready_check (
+    segment_id INTEGER PRIMARY KEY REFERENCES segment(id) ON DELETE CASCADE
+);
+";
+
 pub fn create_schema(conn: &Connection) -> Result<(), ProjectError> {
     conn.execute_batch(SCHEMA_V1)?;
     conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
@@ -235,6 +276,32 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     }
     if version < 8 {
         tx.execute_batch(MIGRATE_V8)?;
+    }
+    if version < 9 {
+        // 旧任务没有记录期间是否编辑过正文，不能把当前文本当成它们的原始输入。
+        tx.execute_batch(
+            "ALTER TABLE casting_job ADD COLUMN plan_version INTEGER NOT NULL DEFAULT 0;",
+        )?;
+        crate::casting_store::expire_plan(&tx, crate::casting_store::UPGRADE_EXPIRED)?;
+    }
+    if version < 10 {
+        tx.execute_batch(MIGRATE_V10)?;
+    }
+    if version < 11 {
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('segment') WHERE name='text_uid'")?
+            .exists([])?
+        {
+            tx.execute_batch(include_str!("identity.sql"))?;
+        }
+        tx.execute_batch(include_str!("editing.sql"))?;
+        tx.execute_batch(include_str!("casting_cache.sql"))?;
+    }
+    if version < 12 {
+        tx.execute_batch(include_str!("safeguards.sql"))?;
+    }
+    if version < 13 {
+        migrate_v13(&tx)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

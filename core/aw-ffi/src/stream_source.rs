@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aw_dsp::{DspError, Segment, SegmentAnalysis, WavSource};
+use aw_dsp::{
+    DEFAULT_SAMPLE_RATE, DspError, PROJECT_RATE, Segment, SegmentAnalysis, SegmentSource, WavSource,
+};
 use aw_project::{AssemblyDigest, AssemblySegment};
 
 use crate::assemble::{
@@ -175,6 +177,24 @@ impl StreamSource {
             return planned_chapter(&self.project_dir, &input);
         }
         let analyses = &mut self.analyses;
+        let mut rate = DEFAULT_SAMPLE_RATE;
+        for s in &self.segments {
+            let Some(path) = &s.audio_path else { continue };
+            let source_rate = match analyses.get(&s.id) {
+                Some((prior, _, a)) if prior == path => a.plan.source_rate,
+                _ => WavSource::new(path)
+                    .open()
+                    .map_err(|e| AudioError::Audio {
+                        segment_id: Some(s.id),
+                        message: format!("第 {} 句：{e}", s.id),
+                    })?
+                    .sample_rate(),
+            };
+            if source_rate != DEFAULT_SAMPLE_RATE {
+                rate = PROJECT_RATE;
+                break;
+            }
+        }
         let mut analyzer = |seg: &Segment<WavSource>, src: &WavSource, rate: u32| {
             if let Some((path, r, a)) = analyses.get(&seg.id)
                 && *path == src.path
@@ -189,6 +209,7 @@ impl StreamSource {
         Ok(Arc::new(plan_segments(
             &self.segments,
             false,
+            Some(rate),
             &mut analyzer,
         )?))
     }

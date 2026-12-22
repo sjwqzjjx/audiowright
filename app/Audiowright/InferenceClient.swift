@@ -76,6 +76,24 @@ final class InferenceClient: @unchecked Sendable {
         return status
     }
 
+    /// 请服务结束空闲的 TTS 工作进程（不影响在忙的，之后的请求会重新拉起），返回卸载的个数。
+    /// 低内存档逐句回听前调用，给识别模型腾内存。
+    func unloadIdleWorkers() async throws(InferenceError) -> Int {
+        do {
+            let conn = currentConnection()
+            return try await withCheckedThrowingContinuation { continuation in
+                let once = ResumeOnce(continuation)
+                guard let service = remote(conn, once) else { return }
+                service.unloadIdleWorkers { once.resume(returning: $0) }
+            }
+        } catch let lost as ConnectionLost {
+            resetConnection(lost.connection)
+            throw InferenceError(.serviceUnavailable, "推理服务连接失败：\(lost.detail)")
+        } catch {
+            throw InferenceError(.serviceUnavailable, "推理服务连接失败：\(error)")
+        }
+    }
+
     // MARK: - 合成
 
     private func attempt(_ request: SynthesisRequest) async throws -> SynthesisOutput {
@@ -83,7 +101,7 @@ final class InferenceClient: @unchecked Sendable {
             return try await callOnce(request)
         } catch let lost as ConnectionLost {
             if Task.isCancelled { throw InferenceError(.cancelled, "已取消") }
-            log.notice("连接错误，重试一次：\(lost.detail, privacy: .public)")
+            log.notice("推理连接中断，重试一次")
             lock.withLock { retries += 1 }
             resetConnection(lost.connection)
             do {
@@ -133,8 +151,8 @@ final class InferenceClient: @unchecked Sendable {
         let conn = connection
         lock.unlock()
         guard let conn else { return }
-        let proxy = conn.remoteObjectProxyWithErrorHandler { error in
-            log.notice("取消请求时连接出错：\(String(describing: error), privacy: .public)")
+        let proxy = conn.remoteObjectProxyWithErrorHandler { _ in
+            log.notice("取消推理请求时连接中断")
         }
         (proxy as? InferenceServiceXPC)?.cancel(requestID: id)
     }

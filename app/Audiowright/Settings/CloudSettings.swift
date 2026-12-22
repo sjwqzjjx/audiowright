@@ -48,9 +48,6 @@ struct CloudSettings: View {
             SettingsRow(title: "每本书花费上限", detail: "元；必填，不填不会用云端合成。到上限时暂停合成") {
                 SettingsTextField(placeholder: "必填，例如 20", text: $limit, width: 120)
             }
-            if let book = model.project {
-                SettingsRow(title: "本书已花费") { SpendLabel(store: book) }
-            }
         }
         HStack {
             if let note { Text(note).font(.system(size: 12)).foregroundStyle(p.red) }
@@ -61,6 +58,9 @@ struct CloudSettings: View {
         .onSubmit { save() }
         // 关掉设置或切到别的页签时也保存（只在有改动且填得对时写）
         .onDisappear { if dirty { save() } }
+        if let book = model.project {
+            CloudUsage(store: book).id(ObjectIdentifier(book))
+        }
     }
 
     private var status: String {
@@ -112,19 +112,85 @@ struct CloudSettings: View {
     }
 }
 
-/// 本书云端已花费 / 上限。
-private struct SpendLabel: View {
+/// 只在费用页可见时采样。项目切换后销毁旧的视图状态和确认框。
+private struct CloudUsage: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
-    let store: ProjectStore
-    @State private var text = "…"
+    @State private var usage: CloudUsageModel
+
+    init(store: ProjectStore) { _usage = State(initialValue: CloudUsageModel(store: store)) }
 
     var body: some View {
-        Text(text).font(.system(size: 12.5).monospacedDigit()).foregroundStyle(p.text2)
-            .task {
-                let info = await store.write { try $0.cloudSpend() }
-                guard let info else { return }
-                let limit = info.limitMicroYuan.map { " / 上限 \(formatMicroYuan(microYuan: $0))" } ?? ""
-                text = formatMicroYuan(microYuan: info.spentMicroYuan) + limit
+        SettingsSection(title: "本书云端用量", note: "花费和待核账记录随项目保存。主动取消、换一版或停止时已发出的请求按已发出计入花费，不用核账；只有超时、断线等结果不明的请求才进待核账。请求统计从本次渲染器启动开始，耗时按请求累加。") {
+            SettingsRow(title: "本书已花费") {
+                if let spend = usage.spend {
+                    let limit = spend.limitMicroYuan.map { " / 上限 " + money($0) } ?? ""
+                    Text(money(spend.spentMicroYuan) + limit)
+                } else {
+                    Text("暂未读取")
+                }
             }
+            if let m = usage.metrics {
+                SettingsRow(title: "本次合成", detail: "逻辑调用 \(m.logicalCalls) 次，重试 \(m.retries) 次，当前并发上限 \(m.concurrency)") {
+                    Text("HTTP \(m.httpRequests) 次 · \(m.requestChars) 字符")
+                }
+                SettingsRow(title: "累计耗时", detail: "尝试 \(m.attemptMs) 毫秒，等待重试 \(m.retryWaitMs) 毫秒") {
+                    Text("HTTP \(m.httpMs) 毫秒")
+                }
+                SettingsRow(title: "在途预留", detail: "另有 \(m.unknownRequests) 笔计费未决，预计 \(money(m.unknownMicroYuan))") {
+                    Text(money(m.reservedMicroYuan))
+                }
+            }
+            if usage.readFailed { Text("暂时无法读取本书账单").foregroundStyle(p.red) }
+            if let warning = usage.warning { Text(warning).foregroundStyle(p.red) }
+            if !usage.pending.isEmpty {
+                Divider()
+                Text(CloudUsageModel.pendingNote)
+                    .foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                ForEach(usage.pending, id: \.id) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        SettingsRow(title: description(item), detail: item.charged ? "音频未保存，已入账" : "计费未决") {
+                            Button("核账…") { usage.selected = item }
+                                .buttonStyle(GhostButtonStyle()).disabled(usage.updating)
+                        }
+                        Text(verbatim: "请求编号  " + item.id)
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(p.text3)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+        .font(.system(size: 12.5).monospacedDigit())
+        .task(id: usage.revision) {
+            while !Task.isCancelled, model.project === usage.store {
+                await usage.refresh(model: model)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .alert("已核对这笔服务账单？", isPresented: Binding(
+            get: { usage.selected != nil }, set: { if !$0 { usage.selected = nil } }
+        ), presenting: usage.selected) { item in
+            if item.charged {
+                Button("确认已入账并解锁") { resolve(item, charged: true) }
+            } else {
+                Button("已扣款，记账并解锁") { resolve(item, charged: true) }
+                Button("未扣款，解锁") { resolve(item, charged: false) }
+            }
+            Button("暂不处理", role: .cancel) {}
+        } message: { item in
+            Text(description(item) + "，请求号末八位 " + String(item.id.suffix(8)) + (item.charged ? "。已计入花费，不会重复记账。" : "。已扣款时按原估算金额记账。")
+                 + "解锁后如需合成，请重新排队。")
+        }
+    }
+
+    private func money(_ micro: UInt64) -> String { "¥" + Format.yuanExact(micro: micro) }
+
+    private func description(_ item: CloudChargeInfo) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(item.createdAt))
+        return "\(date.formatted(date: .numeric, time: .standard)) · \(item.chars) 字符 · \(money(item.microYuan))"
+    }
+
+    private func resolve(_ item: CloudChargeInfo, charged: Bool) {
+        Task { await usage.resolve(item, charged: charged, model: model) }
     }
 }

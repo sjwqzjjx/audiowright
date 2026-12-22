@@ -12,7 +12,10 @@ use crate::{Roster, RosterEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewCharacter {
+    /// 内部区分键：审核决定（拒绝、合并）用它指代角色。局部称谓带“〔章-批〕”后缀。
     pub name: String,
+    /// 界面显示与应用到工程的角色名（不带后缀）。
+    pub display_name: String,
     pub aliases: Vec<String>,
     pub gender: Gender,
     pub age: AgeGroup,
@@ -96,6 +99,7 @@ pub fn review(project: &Project) -> Result<CastingReview, ProjectError> {
                 .map_or((0, None), |(n, s)| (n, Some(s)));
             (e.existing_id.is_none() || line_count > 0).then(|| ReviewCharacter {
                 name: e.name.clone(),
+                display_name: crate::display_name(&e.name).to_owned(),
                 aliases: e.aliases.clone(),
                 gender: e.gender,
                 age: e.age,

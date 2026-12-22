@@ -9,135 +9,31 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use aw_dsp::{ConvertedStream, MasteredStream, OutputMeter, resampled_len};
+use aw_dsp::{ConvertedStream, MasteredStream, OutputMeter, PROJECT_RATE, resampled_len};
 use aw_export::{Chapter, FileKind, Gapless, M4bMeta, M4bWriter, format_cue};
 use aw_project::SegmentKind;
 
 use super::api::{
     AacFrameEncoder, ExportError, ExportFileKind, ExportListener, ExportOptions, ExportPhase,
-    ExportProgress, ExportedChapter, ExportedFile, TOO_LARGE_HINT, UnreadySegment,
+    ExportProgress, ExportedChapter, ExportedFile, UnreadySegment,
 };
 use super::layout::{FileChapter, FilePlan, plan_files};
+use super::mastering::{
+    OutputFormat, estimated_bytes, low_bitrate_warning, master_spec, too_large,
+};
 use super::naming::{Reserved, reserve_base};
 use super::settings::{self, ExportSettings, LoudnessPreset};
 use super::srt::{Cue, format_srt};
-use crate::assemble::{ChapterInput, Planned, load_chapter, planned_chapter};
+use crate::assemble::{ChapterInput, Planned, cached_analysis, load_chapter, plan_segments};
 use crate::project::Project;
 use crate::render::CancelToken;
 
 /// 未就绪报错时最多列出几句。
 const UNREADY_LIST_LIMIT: usize = 10;
-/// 按码率预估文件大小时留的余量（AAC 实际码率会略有波动，另有容器开销）。
-const SIZE_MARGIN: f64 = 1.05;
-
-/// 输出格式：采样率、声道数、AAC 码率。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OutputFormat {
-    sample_rate: u32,
-    channels: u32,
-    bitrate_kbps: u32,
-}
-
-/// 有损编码会把峰值抬高，母带时给 ACX / 播客的峰值上限再压低多少（dB）：按“每 kHz 采样率分到多少码率”
-/// （kbps ÷ kHz）分档，每项是（该档上限，余量），从小到大取第一个不超过上限的档。
-/// 低码率时编码器对噪声类内容（擦音）只保留能量、不保留波形，重建出的峰值和限幅前的波形无关，
-/// 只能留经验余量。同样 64 kbps，48 kHz 比 24 kHz 差得多；立体声是双单声道，编码器按和差编码，
-/// 几乎不额外占码率，所以不按声道分摊。
-/// 界面开放的码率落在 1.33、2.0、2.67、2.90、3.33、3.63、4.0、4.35、5.33、5.80 这些点上；
-/// 档的边界取在相邻实测点的中间（1.65、2.8、4.8），离每个实测点都有余地。
-/// App 测试（AudioToolbox AAC-LC、尖峰和擦音很多的内容）实测编码后峰值比限幅上限最多高：
-/// 1.33 约 3.0 dB，2.0 约 1.9 dB，2.67 约 0.9～1.7 dB，2.9～4.35 约 0.9 dB，5.3 以上约 0；余量再多留约 0.4 dB。
-/// 注意：码率很低时编码后的峰值主要由信号能量和编码噪声决定，再压低上限几乎没用（实测 48 kHz 立体声
-/// 64 kbps 的播客，上限从 -2 降到 -4.5 dBTP，编码后真峰值都是 -2.1），所以 44.1 / 48 kHz 下
-/// ACX / 播客只开放 ≥ [`MIN_STRICT_BITRATE_ABOVE_NATIVE`] 的码率（见 [`min_strict_bitrate`]）。
-const CODEC_HEADROOM: [(f64, f64); 4] = [(1.65, 3.5), (2.8, 2.5), (4.8, 1.3), (f64::INFINITY, 0.8)];
-
-/// ACX / 播客的最低码率（kbps），更低时界面不开放，接口照常导出但给警告：
-/// 44.1 / 48 kHz 下低于 128 kbps 时编码后的峰值压不住；24 kHz 立体声低于 64 kbps（每声道 24 kbps）时
-/// 编码后响度掉约 1.5 LU（实测 48 kbps 播客 -16.0 → -17.5 LUFS）。24 kHz 单声道不限。
-const MIN_STRICT_BITRATE_ABOVE_NATIVE: u32 = 128;
-const MIN_STRICT_BITRATE_NATIVE_STEREO: u32 = 64;
-
-fn min_strict_bitrate(fmt: OutputFormat, src_rate: u32) -> u32 {
-    if fmt.sample_rate > src_rate {
-        MIN_STRICT_BITRATE_ABOVE_NATIVE
-    } else if fmt.channels > 1 {
-        MIN_STRICT_BITRATE_NATIVE_STEREO
-    } else {
-        0
-    }
-}
-
-fn codec_headroom_db(fmt: OutputFormat) -> f64 {
-    let per_khz = f64::from(fmt.bitrate_kbps) * 1000.0 / f64::from(fmt.sample_rate.max(1));
-    CODEC_HEADROOM
-        .iter()
-        .find(|(upper, _)| per_khz <= *upper)
-        .map_or(0.0, |&(_, db)| db)
-}
-
-/// 导出用的母带规格：标准预设保持 M1 原样（不加余量）；ACX / 播客按真峰值限幅，并按码率留编码余量。
-/// 立体声（左右相同的双单声道）只有播客把 LUFS 目标降 10·log10(2) ≈ 3.01 dB：平台按文件测量
-/// （BS.1770 把各声道功率相加，AES TD1004 的 -16 LUFS 指立体声文件），不补偿的话立体声文件会响 3 LU。
-/// 标准是本程序自己的口径，立体声不补偿，每声道与单声道、App 内试听一样响；ACX 按各声道 RMS 计，不补偿。
-/// ACX 的要求虽是采样峰值，但编码会把样点间的峰值重建到样点上（实测 64 kbps 时编码后采样峰值
-/// 比编码前高 1 dB，接近编码前的真峰值），只限采样峰值压不住，所以导出时也按真峰值限。
-/// 重采样路径（44.1 / 48 kHz）上所有预设都按真峰值限幅（见 `aw_dsp::ConvertedStream`）。
-fn master_spec(preset: LoudnessPreset, fmt: OutputFormat) -> aw_dsp::MasterSpec {
-    let base = preset.dsp().spec();
-    match preset {
-        LoudnessPreset::Standard => base,
-        LoudnessPreset::Acx | LoudnessPreset::Podcast => {
-            let dual_mono_db = if preset == LoudnessPreset::Podcast {
-                10.0 * f64::from(fmt.channels.max(1)).log10()
-            } else {
-                0.0
-            };
-            aw_dsp::MasterSpec {
-                target_db: base.target_db - dual_mono_db,
-                true_peak: true,
-                ..base
-            }
-            .with_headroom(codec_headroom_db(fmt))
-        }
-    }
-}
-
-/// ACX / 播客用了过低的码率时的警告（界面不会给这样的组合，只有直接调接口才会碰到）。
-fn low_bitrate_warning(preset: LoudnessPreset, fmt: OutputFormat, src_rate: u32) -> Option<String> {
-    let min = min_strict_bitrate(fmt, src_rate);
-    let name = match preset {
-        LoudnessPreset::Standard => return None,
-        LoudnessPreset::Acx => "ACX",
-        LoudnessPreset::Podcast => "播客",
-    };
-    (fmt.bitrate_kbps < min).then(|| {
-        format!(
-            "码率 {} kbps 低于 {min} kbps：{} Hz {} 声道下编码后的峰值或响度可能达不到{name}的要求，建议改用 {min} kbps 或更高",
-            fmt.bitrate_kbps, fmt.sample_rate, fmt.channels
-        )
-    })
-}
-
-/// 按码率预估 `ms` 毫秒音频的字节数（含余量）。
-fn estimated_bytes(ms: u64, bitrate_kbps: u32) -> u64 {
-    (ms as f64 * f64::from(bitrate_kbps) / 8.0 * SIZE_MARGIN) as u64
-}
-
-fn too_large(name: &str, bytes: u64) -> ExportError {
-    let gb = bytes as f64 / 1024f64.powi(3);
-    ExportError::TooLarge {
-        message: format!(
-            "「{name}」预计约 {gb:.1} GB，超过 M4B 单个文件 4 GB 的上限{TOO_LARGE_HINT}"
-        ),
-    }
-}
 
 /// 导出要用的全部项目数据。用自己的只读连接读，不占界面共用的项目锁（读全书句子可能要几秒）。
 struct Context {
-    /// 导出专用的只读连接（读句子、字幕文本）。
-    reader: aw_project::Project,
-    project_dir: PathBuf,
+    revision: i64,
     out_dir: PathBuf,
     /// 导入时的书名（文件的元数据标题以它开头时换成设置里的书名）。
     book_title: String,
@@ -204,14 +100,17 @@ fn check_sizes(
 
 impl Context {
     /// 一次读章列表（带每章句数），先按估计时长预判 4 GB，再逐章读句子（每章一条按索引的查询）。
-    fn load(project: &Project, opts: &ExportOptions) -> Result<Self, ExportError> {
+    fn load(
+        reader: &aw_project::Project,
+        revision: i64,
+        opts: &ExportOptions,
+    ) -> Result<Self, ExportError> {
         let out_dir = PathBuf::from(&opts.out_dir);
         if !out_dir.is_dir() {
             return Err(ExportError::Invalid {
                 message: format!("输出目录不存在：{}", opts.out_dir),
             });
         }
-        let reader = project.open_reader()?;
         let book = reader.book()?;
         let chapters = reader.chapters()?;
         let files = plan_files(
@@ -221,7 +120,7 @@ impl Context {
             opts.split,
             opts.volume_ids.as_deref(),
         )?;
-        let stored = settings::load(&reader)?;
+        let stored = settings::load(reader)?;
         // 0 表示用书上保存的码率（没保存过时 64）
         let bitrate_kbps = if opts.bitrate_kbps == 0 {
             stored.settings.bitrate_kbps
@@ -235,15 +134,14 @@ impl Context {
         check_sizes(&files, &est_ms, bitrate_kbps)?;
         let mut inputs = HashMap::new();
         for c in files.iter().flat_map(|f| &f.chapters) {
-            inputs.insert(c.chapter_id, load_chapter(&reader, c.chapter_id)?);
+            inputs.insert(c.chapter_id, load_chapter(reader, c.chapter_id)?);
         }
         let project_dir = reader.path().to_path_buf();
         let mut warnings = Vec::new();
         let cover_path = settings::cover_file(&stored, &project_dir, stored.settings.cover);
         let cover = read_cover(cover_path, &mut warnings);
         Ok(Self {
-            reader,
-            project_dir,
+            revision,
             out_dir,
             book_title: book.title,
             settings: stored.settings,
@@ -334,10 +232,8 @@ impl Drop for TempFile {
 struct Encoding {
     writer: M4bWriter,
     priming: u32,
-    /// 章音频的采样率（母带测量、增益、章节与字幕时间都按它算）。
-    src_rate: u32,
-    /// 已编码的章样本数（章采样率）。
-    src_samples: u64,
+    /// 文件内累计的 48 kHz 工程帧，跨章不经过毫秒取整。
+    project_frames: u64,
     /// 输出采样率与声道数。
     sample_rate: u32,
     channels: u32,
@@ -394,7 +290,7 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn begin(&self, out: &Path, kind: FileKind, src_rate: u32) -> Result<Encoding, ExportError> {
+    fn begin(&self, out: &Path, kind: FileKind) -> Result<Encoding, ExportError> {
         let sample_rate = self.ctx.settings.sample_rate.hz();
         let channels = self.ctx.settings.channels.count();
         let setup = self
@@ -410,8 +306,7 @@ impl Job<'_> {
         Ok(Encoding {
             writer: M4bWriter::create_with_kind(out, sample_rate, asc, kind)?,
             priming: setup.priming_samples,
-            src_rate,
-            src_samples: 0,
+            project_frames: 0,
             sample_rate,
             channels,
             pcm_samples: 0,
@@ -419,14 +314,16 @@ impl Job<'_> {
     }
 
     /// 一章做好计划、测好响度（Measuring 阶段）。
-    fn prepare(&self, chapter: &FileChapter) -> Result<std::sync::Arc<Planned>, ExportError> {
+    fn prepare(&self, chapter: &FileChapter) -> Result<Planned, ExportError> {
         let input = &self.ctx.inputs[&chapter.chapter_id];
-        let planned = planned_chapter(&self.ctx.project_dir, input)?;
-        if !planned.complete {
-            return Err(ExportError::Invalid {
-                message: format!("「{}」在导出过程中有句子变了，请重试", chapter.title),
-            });
-        }
+        // 快照路径只在本次任务内有效，不写入播放的计划缓存；逐句分析按缓存文件名和处理
+        // 采样率复用（快照是同名硬链接），导出不必把全书重新解码分析一遍。
+        let planned = plan_segments(&input.segments, true, None, &mut |seg, src, rate| {
+            if self.cancel.is_cancelled() {
+                return Err(aw_dsp::DspError::Cancelled);
+            }
+            cached_analysis(seg, src, rate)
+        })?;
         planned.measured(&|| self.cancel.is_cancelled())?;
         Ok(planned)
     }
@@ -449,12 +346,12 @@ impl Job<'_> {
             levels,
             spec,
         );
-        let src_end = enc.src_samples + planned.plan.total_samples;
-        let mut stream = if enc.sample_rate == enc.src_rate {
+        let end = enc.project_frames + planned.plan.total_frames;
+        let out_end = resampled_len(end, PROJECT_RATE, enc.sample_rate);
+        let mut stream = if enc.sample_rate == planned.sample_rate() {
             ChapterStream::Direct(Box::new(mastered))
         } else {
             // 输出长度按整个文件累计取整，章与章之间不积累误差
-            let out_end = resampled_len(src_end, enc.src_rate, enc.sample_rate);
             ChapterStream::Converted(Box::new(ConvertedStream::new(
                 mastered.without_limiter(),
                 enc.sample_rate,
@@ -473,38 +370,41 @@ impl Job<'_> {
             let bytes = interleaved_le(&block, enc.channels);
             enc.writer.push_frames(&self.encoder.encode(bytes)?)?;
         }
-        enc.src_samples = src_end;
+        if enc.pcm_samples != out_end {
+            return Err(ExportError::Invalid {
+                message: format!(
+                    "音频帧数不符，预计 {out_end} 帧，实际 {} 帧",
+                    enc.pcm_samples
+                ),
+            });
+        }
+        enc.project_frames = end;
         Ok(meter.map_or_else(Vec::new, |m| preset.check(&m.stats())))
     }
 
-    /// 本章每个有声句一条字幕（时间加上章起点）。
-    fn cues(
-        &self,
-        chapter_id: i64,
-        planned: &Planned,
-        offset_ms: u64,
-    ) -> Result<Vec<Cue>, ExportError> {
-        let texts: HashMap<i64, (SegmentKind, String)> = self
-            .ctx
-            .reader
-            .segments(chapter_id, 0, u32::MAX)?
-            .into_iter()
-            .map(|s| (s.id, (s.kind, s.text_raw)))
-            .collect();
-        Ok(planned
+    /// 字幕与章标使用同一工程零点，最后一步才截到毫秒。
+    fn cues(&self, chapter_id: i64, planned: &Planned, offset: u64) -> Vec<Cue> {
+        let segments = &self.ctx.inputs[&chapter_id].segments;
+        planned
             .plan
             .timeline
             .iter()
-            .filter_map(|e| match texts.get(&e.segment_id) {
-                Some((SegmentKind::Pause, _)) | None => None,
-                Some((_, text)) => Some(Cue {
-                    start_ms: offset_ms + e.start_ms,
-                    end_ms: offset_ms + e.end_ms,
-                    text: text.clone(),
-                }),
+            .zip(segments)
+            .filter(|(_, s)| s.kind != SegmentKind::Pause)
+            .map(|(e, s)| {
+                debug_assert_eq!(e.segment_id, s.id);
+                Cue {
+                    start_ms: project_ms(offset + e.start_frame),
+                    end_ms: project_ms(offset + e.end_frame),
+                    text: s.text_raw.clone(),
+                }
             })
-            .collect())
+            .collect()
     }
+}
+
+fn project_ms(frame: u64) -> u64 {
+    frame / u64::from(PROJECT_RATE / 1000)
 }
 
 /// cue 表的扩展名（`<名>.cue.txt`）。
@@ -572,38 +472,29 @@ fn write_file(
         let e = match &mut enc {
             Some(e) => e,
             None => {
-                let e = job.begin(&out, plan.kind, planned.sample_rate())?;
+                let e = job.begin(&out, plan.kind)?;
                 warnings.extend(low_bitrate_warning(
                     job.ctx.settings.loudness,
                     e.format(job.ctx.bitrate_kbps),
-                    e.src_rate,
                 ));
                 enc.insert(e)
             }
         };
-        if e.src_rate != planned.sample_rate() {
-            return Err(ExportError::Invalid {
-                message: format!(
-                    "「{}」的采样率和前面的章不一样，不能放进同一个文件",
-                    ch.title
-                ),
-            });
-        }
         let chapter_ms = planned.samples_to_ms(planned.plan.total_samples);
         let projected = e.writer.audio_bytes() + estimated_bytes(chapter_ms, job.ctx.bitrate_kbps);
         if projected > aw_export::MAX_AUDIO_BYTES {
             return Err(too_large(&plan.base_name, projected));
         }
         tracker.emit(ExportPhase::Encoding);
-        // 章节与字幕时间按章采样率算：换输出采样率不改变它们
-        let start_ms = e.src_samples * 1000 / u64::from(e.src_rate);
+        let start_frame = e.project_frames;
         chapters.push(ExportedChapter {
             chapter_id: ch.chapter_id,
             title: ch.title.clone(),
-            start_ms,
+            start_frame,
+            start_ms: project_ms(start_frame),
         });
         if job.ctx.srt {
-            cues.extend(job.cues(ch.chapter_id, &planned, start_ms)?);
+            cues.extend(job.cues(ch.chapter_id, &planned, start_frame));
         }
         warnings.extend(
             job.encode_chapter(&planned, e)?
@@ -643,22 +534,33 @@ fn finish_file(
         .as_ref()
         .map(|p| write_temp(p, &format_srt(cues)))
         .transpose()?;
-    let marks: Vec<Chapter> = match plan.kind {
-        FileKind::M4b => chapters
-            .iter()
-            .map(|c| Chapter {
-                title: c.title.clone(),
-                start_ms: c.start_ms,
-            })
-            .collect(),
-        FileKind::M4a => Vec::new(),
+    let marked = match plan.kind {
+        FileKind::M4b => chapters.as_slice(),
+        FileKind::M4a => &[],
     };
+    let marks: Vec<Chapter> = marked
+        .iter()
+        .map(|c| Chapter {
+            title: c.title.clone(),
+            start_ms: c.start_ms,
+        })
+        .collect();
     let cue_temp = paths
         .cue
         .as_ref()
         .map(|p| write_temp(p, &format_cue(&marks)))
         .transpose()?;
-    enc.writer.finish(&marks, &file_meta(job.ctx, plan))?;
+    let frames: Vec<_> = marked
+        .iter()
+        .map(|c| {
+            (
+                c.title.as_str(),
+                resampled_len(c.start_frame, PROJECT_RATE, enc.sample_rate),
+            )
+        })
+        .collect();
+    enc.writer
+        .finish_frames(&frames, &file_meta(job.ctx, plan))?;
     // 音频写好以后再把字幕和 cue 表改名到位；任何一个失败就删掉已经到位的，不留半套文件
     let mut placed: Vec<&Path> = vec![out];
     for (temp, dest) in [(&srt_temp, &paths.srt), (&cue_temp, &paths.cue)] {
@@ -674,6 +576,10 @@ fn finish_file(
     }
     let rate = u64::from(enc.sample_rate);
     Ok(ExportedFile {
+        revision: job.ctx.revision,
+        project_frames: enc.project_frames,
+        output_frames: enc.pcm_samples,
+        sample_rate: enc.sample_rate,
         path: out.to_string_lossy().into_owned(),
         kind: match plan.kind {
             FileKind::M4b => ExportFileKind::M4b,
@@ -721,8 +627,25 @@ pub(crate) fn export(
     if cancel.is_cancelled() {
         return Err(ExportError::cancelled());
     }
-    let ctx = Context::load(project, opts)?;
-    ctx.check_ready()?;
+    let (ctx, _audio) = {
+        let reader = project.open_reader()?;
+        let _guard = reader.lock_cache_cleanup()?;
+        let mut ctx =
+            reader.read_export_snapshot(|revision| Context::load(&reader, revision, opts))?;
+        ctx.check_ready()?;
+        let audio = reader.freeze_export_audio(
+            &mut ctx
+                .inputs
+                .values_mut()
+                .flat_map(|input| &mut input.segments)
+                .filter_map(|s| s.audio_path.as_mut())
+                .take_while(|_| !cancel.is_cancelled()),
+        )?;
+        if cancel.is_cancelled() {
+            return Err(ExportError::cancelled());
+        }
+        (ctx, audio)
+    };
     let job = Job {
         ctx: &ctx,
         encoder,
@@ -769,101 +692,6 @@ mod tests {
         assert_eq!(retitle(FileKind::M4b, "三体", "三体", ""), "三体");
     }
 
-    fn fmt(rate: u32, ch: u32, kbps: u32) -> OutputFormat {
-        OutputFormat {
-            sample_rate: rate,
-            channels: ch,
-            bitrate_kbps: kbps,
-        }
-    }
-
-    fn near(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
-    }
-
-    /// 审查 I2：编码余量按码率给，标准预设不加（保持 M1 逐位不变）。
-    #[test]
-    fn master_spec_adds_codec_headroom_by_bitrate() {
-        let ceiling = |p, rate, kbps| master_spec(p, fmt(rate, 1, kbps)).ceiling_db;
-        assert_eq!(ceiling(LoudnessPreset::Standard, 24_000, 48), -3.0);
-        assert_eq!(
-            master_spec(LoudnessPreset::Standard, fmt(24_000, 1, 64)),
-            aw_dsp::LoudnessPreset::Standard.spec()
-        );
-        // 余量按“每 kHz 采样率的码率”分档：同样 64 kbps，48 kHz 比 24 kHz 留得多
-        assert!(near(ceiling(LoudnessPreset::Acx, 24_000, 48), -5.5)); // 2.0
-        assert!(near(ceiling(LoudnessPreset::Acx, 24_000, 64), -5.5)); // 2.67
-        assert!(near(ceiling(LoudnessPreset::Acx, 24_000, 128), -3.8)); // 5.33
-        assert!(near(ceiling(LoudnessPreset::Podcast, 24_000, 64), -3.5));
-        assert!(near(ceiling(LoudnessPreset::Podcast, 24_000, 32), -4.5)); // 1.33
-        assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 64), -6.5)); // 1.33
-        assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 96), -5.5)); // 2.0
-        assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 128), -5.5)); // 2.67
-        assert!(near(ceiling(LoudnessPreset::Acx, 44_100, 128), -4.3)); // 2.90
-        assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 192), -4.3)); // 4.0
-        assert!(near(ceiling(LoudnessPreset::Acx, 44_100, 192), -4.3)); // 4.35
-        assert!(near(ceiling(LoudnessPreset::Acx, 48_000, 256), -3.8)); // 5.33
-        // 编码会把样点间峰值“搬”到样点上，ACX 只限采样峰值压不住，导出时也按真峰值限
-        assert!(master_spec(LoudnessPreset::Acx, fmt(24_000, 1, 64)).true_peak);
-        assert!(master_spec(LoudnessPreset::Podcast, fmt(24_000, 1, 64)).true_peak);
-        assert!(!master_spec(LoudnessPreset::Standard, fmt(24_000, 1, 64)).true_peak);
-    }
-
-    /// 复审 M1：余量表的每个边界含在本档里，刚过边界落到下一档；表从小到大排列、余量递减。
-    #[test]
-    fn codec_headroom_table_boundaries() {
-        // per_khz = kbps × 1000 / 采样率；采样率取 1000 时 per_khz 就是 kbps，方便逐点核对
-        let at = |kbps: u32| codec_headroom_db(fmt(1_000, 1, kbps));
-        assert!(
-            CODEC_HEADROOM
-                .windows(2)
-                .all(|w| w[0].0 < w[1].0 && w[0].1 > w[1].1)
-        );
-        for (i, &(upper, db)) in CODEC_HEADROOM.iter().enumerate() {
-            if !upper.is_finite() {
-                continue;
-            }
-            let rate = 1_000_000;
-            let kbps = (upper * 1000.0).round() as u32; // per_khz 正好是边界
-            assert!(
-                near(codec_headroom_db(fmt(rate, 1, kbps)), db),
-                "边界 {upper}"
-            );
-            let next = CODEC_HEADROOM[i + 1].1;
-            assert!(
-                near(codec_headroom_db(fmt(rate, 1, kbps + 1)), next),
-                "过边界 {upper}"
-            );
-        }
-        assert!(near(at(1), 3.5));
-        assert!(near(at(1_000), 0.8));
-        // 界面开放的码率点离边界都至少 0.1 kbps/kHz
-        for kbps in [32u32, 48, 64, 96, 128, 160, 192, 256] {
-            for rate in [24_000u32, 44_100, 48_000] {
-                let r = f64::from(kbps) * 1000.0 / f64::from(rate);
-                let gap = CODEC_HEADROOM
-                    .iter()
-                    .map(|(u, _)| (u - r).abs())
-                    .fold(f64::INFINITY, f64::min);
-                assert!(gap >= 0.1, "{kbps} kbps @ {rate} Hz（{r:.2}）离边界太近");
-            }
-        }
-    }
-
-    /// 复审 I1（方案 a）：立体声只有播客降 3.01 dB；标准、ACX 不变。
-    #[test]
-    fn only_podcast_compensates_stereo_loudness() {
-        let target = |p, ch| master_spec(p, fmt(24_000, ch, 64)).target_db;
-        let dual = 10.0 * 2f64.log10();
-        assert!(near(target(LoudnessPreset::Podcast, 2), -16.0 - dual));
-        assert!(near(target(LoudnessPreset::Podcast, 1), -16.0));
-        assert_eq!(target(LoudnessPreset::Standard, 2), -18.0);
-        assert_eq!(
-            target(LoudnessPreset::Acx, 2),
-            target(LoudnessPreset::Acx, 1)
-        );
-    }
-
     const BOOK: &str = "测试书\n第一章 开始\n\u{3000}\u{3000}天气很好。他说：“走吧。”\n\
         第二章 继续\n\u{3000}\u{3000}第二章正文。又一句。\n";
 
@@ -898,7 +726,10 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p = Arc::clone(&project);
         std::thread::spawn(move || {
-            let _ = tx.send(Context::load(&p, &opts).map(|c| c.inputs.len()));
+            let reader = p.open_reader().unwrap();
+            let _ = tx.send(reader.read_export_snapshot(|rev| {
+                Context::load(&reader, rev, &opts).map(|c| c.inputs.len())
+            }));
         });
         let loaded = rx.recv_timeout(Duration::from_secs(5));
         drop(guard);

@@ -97,6 +97,10 @@ enum M2Flow {
         var resumes = 0
         var lastLog = Date.distantPast
         while Date() < deadline {
+            if !casting.isRunning, let m = casting.metrics {
+                print("M25-METRICS \(label) 第\(resumes + 1)次运行 角色表 \(m.rosterRequests) 次 \(m.rosterMs) ms，"
+                      + "台词 \(m.lineRequests) 次 \(m.lineMs) ms，输入 \(m.inputChars) 字符，输出 \(m.outputChars) 字符")
+            }
             switch casting.phase {
             case .review:
                 return resumes

@@ -29,6 +29,7 @@ fn start(
         concurrency: 4,
         local_only: false,
         price_micro_per_10k_chars: PRICE,
+        ..Default::default()
     };
     Renderer::start_with_cloud(path, local.clone(), opts, rec.clone(), common::config(2)).unwrap()
 }
@@ -178,6 +179,7 @@ fn charge_failure_keeps_audio_and_bills_later() {
         concurrency: 1,
         local_only: false,
         price_micro_per_10k_chars: PRICE,
+        ..Default::default()
     };
     let r = Renderer::start_with_cloud(&path, local.clone(), opts, rec.clone(), common::config(1))
         .unwrap();
@@ -224,6 +226,7 @@ fn lowered_limit_applies_without_resume() {
         concurrency: 1,
         local_only: false,
         price_micro_per_10k_chars: PRICE,
+        ..Default::default()
     };
     let r = Renderer::start_with_cloud(&path, local.clone(), opts, rec.clone(), common::config(1))
         .unwrap();
@@ -274,4 +277,85 @@ fn estimate_counts_unready_cloud_segments_only() {
     common::shutdown(r);
     let e3 = estimate_cloud_cost(&p, &opts).unwrap();
     assert_eq!(e3.segments, 4);
+}
+
+#[test]
+fn reservation_failure_never_reaches_the_engine_and_preview_can_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 1);
+    let ch = common::chapter_ids(&path)[0];
+    let id = common::segments(&path, ch)[1].id;
+    let p = Project::open(&path).unwrap();
+    p.set_segment_voice_override(id, Some(VOLC)).unwrap();
+    let db = rusqlite::Connection::open(path.join("project.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_charge BEFORE INSERT ON cloud_charge
+        BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    let local = Arc::new(FakeEngine::new(1));
+    let cloud = Arc::new(FakeEngine::new(1));
+    let rec = Arc::new(Recorder::default());
+    let r = start(&path, &local, &cloud, &rec);
+    r.enqueue_preview(vec![id]);
+    rec.wait("不能预留则暂停", |es| {
+        es.iter()
+            .any(|e| matches!(e, RenderEvent::EngineUnavailable { .. }))
+    });
+    assert_eq!(cloud.calls(), 0);
+    assert_eq!(r.cloud_metrics().unwrap().reserved_micro, 0);
+    assert_eq!(
+        p.candidate(id).unwrap().status,
+        aw_project::SegmentStatus::Pending
+    );
+    db.execute_batch("DROP TRIGGER refuse_charge;").unwrap();
+    r.resume();
+    rec.wait("恢复试听", |es| {
+        es.iter()
+            .any(|e| matches!(e, RenderEvent::SegmentReady { .. }))
+    });
+    common::shutdown(r);
+    assert_eq!(cloud.calls(), 1);
+    assert!(p.pending_cloud_charges().unwrap().is_empty());
+}
+
+#[test]
+fn billed_cache_failure_still_blocks_after_restart_without_double_counting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 1);
+    let ch = common::chapter_ids(&path)[0];
+    let id = common::segments(&path, ch)[1].id;
+    let p = Project::open(&path).unwrap();
+    p.set_segment_voice_override(id, Some(VOLC)).unwrap();
+    let local = Arc::new(FakeEngine::new(1));
+    let cloud = Arc::new(FakeEngine::new(1));
+    let rec = Arc::new(Recorder::default());
+    let cache = path.join(aw_project::AUDIO_CACHE_DIR);
+    if cache.is_dir() {
+        std::fs::rename(&cache, path.join("empty-cache")).unwrap();
+    }
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, "占用目录位置").unwrap();
+    for _ in 0..2 {
+        rec.clear();
+        let r = start(&path, &local, &cloud, &rec);
+        r.enqueue_chapter(ch).unwrap();
+        rec.wait("音频未保存", |es| {
+            es.iter().any(|e| {
+                matches!(e,
+            RenderEvent::SegmentFailed {segment_id, will_retry: false, ..} if *segment_id == id)
+            })
+        });
+        assert_eq!(r.cloud_metrics().unwrap().unknown_micro, 0);
+        common::shutdown(r);
+        if cache.is_file() {
+            std::fs::rename(&cache, path.join("obstruction")).unwrap();
+        }
+    }
+    assert_eq!(cloud.calls(), 1);
+    let row = p.pending_cloud_charges().unwrap().pop().unwrap();
+    assert!(row.charged);
+    assert_eq!(p.cloud_spend().unwrap().spent_micro, row.micro);
+    p.resolve_cloud_charge(&row.id, true).unwrap();
+    assert_eq!(p.cloud_spend().unwrap().spent_micro, row.micro);
 }

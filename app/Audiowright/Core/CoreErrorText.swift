@@ -24,6 +24,7 @@ enum CoreErrorText {
             switch e {
             case .Unavailable(let m): return "本机引擎不可用：\(m)"
             case .Failed(let m): return "合成失败：\(m)"
+            case .TimedOut(let m): return m
             case .Cancelled: return "已取消"
             }
         case let e as ExportError:
@@ -82,9 +83,21 @@ enum CoreErrorText {
         return reason
     }
 
-    /// 渲染器 EngineUnavailable 事件的状态说明。数据库出错导致的暂停自带“渲染暂停：”，不再加前缀。
+    /// 渲染器 EngineUnavailable 事件（本机引擎或数据库）的状态说明。数据库出错导致的暂停自带“渲染暂停：”，
+    /// 不再加前缀。云端暂停走单独的 `CloudPaused` 事件（见 `cloudPause`）。
     static func engineUnavailable(_ message: String) -> String {
         message.hasPrefix("渲染暂停") ? message : "本机引擎不可用：\(message)"
+    }
+
+    /// 云端暂停（`CoreEvent.cloudPaused`）的界面文字：“云端已暂停（原因）：本机句子照常合成，…”。
+    static func cloudPause(reason: CloudPauseReason, detail: String, limitedRequests: UInt32) -> String {
+        switch reason {
+        case .unavailable:
+            return "云端已暂停（\(detail)）：本机句子照常合成，处理好后点“继续”"
+        case .rateLimited:
+            return "云端已暂停（持续限流，\(limitedRequests) 次请求被拒：\(detail)）：本机句子照常合成，"
+                + "稍等几分钟后点“继续”，或在设置里调低火山引擎并发"
+        }
     }
 
     private static func projectMessage(_ e: ProjectError) -> String {

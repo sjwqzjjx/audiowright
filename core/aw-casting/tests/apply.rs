@@ -5,11 +5,13 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use aw_casting::{
     AssignContext, CastingConfig, CastingError, CastingRunner, CastingScope, ReviewDecision,
-    apply_review, builtin_voices, same_rule_pattern_segments, segment_rule_candidate,
+    apply_review, apply_review_with_corrections, builtin_voices, same_rule_pattern_segments,
+    segment_rule_candidate,
 };
 use aw_cloud::LlmJsonRequest;
 use aw_project::{Project, SegmentKind};
@@ -209,4 +211,321 @@ fn reserved_names_from_llm_are_ignored() {
         .filter(|c| c.name == "旁白")
         .count();
     assert_eq!(narrators, 1, "不建第二个旁白");
+}
+
+#[test]
+fn conflicting_merges_fail_in_both_orders_and_leave_review_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::open(&cast(dir.path())).unwrap();
+    let before = p.casting_drafts().unwrap();
+    let mut decision = ReviewDecision {
+        accepted_merges: vec![
+            ("小林".into(), "林舟".into()),
+            ("小林".into(), "苏晴".into()),
+        ],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let err = apply_review(&p, &decision, &ctx()).unwrap_err();
+        assert!(err.to_string().contains("多个合并目标"));
+        decision.accepted_merges.reverse();
+    }
+    decision.accepted_merges.pop();
+    decision.rejected_characters.push("林舟".into());
+    assert!(apply_review(&p, &decision, &ctx()).is_err());
+    assert_eq!(p.casting_drafts().unwrap(), before);
+    assert_eq!(p.characters().unwrap().len(), 1);
+}
+
+#[test]
+fn merge_chain_keeps_every_name_and_alias_at_the_final_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_book(dir.path(), 1, 2);
+    let p = Project::open(&path).unwrap();
+    let ch = p.chapters().unwrap()[0].id;
+    let id = p
+        .segments(ch, 0, 100)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == SegmentKind::Dialogue)
+        .unwrap()
+        .id;
+    let characters =
+        [("小林", "林哥"), ("林先生", "林总"), ("林舟", "阿舟")].map(|(name, alias)| {
+            aw_project::DraftCharacter {
+                name: name.into(),
+                aliases: vec![alias.into()],
+                gender: aw_project::Gender::Unknown,
+                age: aw_project::AgeGroup::Unknown,
+                description: String::new(),
+                first_seen_segment: None,
+                merge_into: vec![],
+            }
+        });
+    p.create_casting_job("fake", r#""Book""#).unwrap();
+    p.save_casting_batch(
+        &[aw_project::DraftLine {
+            segment_id: id,
+            speaker_name: Some("小林".into()),
+            emotion: aw_project::Emotion::Neutral,
+            intensity: 0.5,
+            confidence: 0.9,
+            rule_candidate: None,
+            batch_no: 0,
+        }],
+        &characters,
+        aw_project::BatchTarget {
+            chapter_id: ch,
+            epoch: p.chapter_casting_epoch(ch).unwrap(),
+            next_batch: Some(1),
+        },
+    )
+    .unwrap();
+    p.update_casting_job(aw_project::CastingState::PendingReview, None, None)
+        .unwrap();
+    let decision = ReviewDecision {
+        accepted_merges: vec![
+            ("林先生".into(), "林舟".into()),
+            ("小林".into(), "林先生".into()),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(apply_review(&p, &decision, &ctx()).unwrap().created, 1);
+    let lin = p
+        .characters()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "林舟")
+        .unwrap();
+    assert_eq!(p.segment(id).unwrap().character_id, Some(lin.id));
+    assert_eq!(lin.aliases.len(), 5);
+    for name in ["小林", "林哥", "林先生", "林总", "阿舟"] {
+        assert!(lin.aliases.iter().any(|s| s == name), "{name}");
+    }
+}
+
+#[test]
+fn unknown_and_rejected_preserve_performance_and_require_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cast_with(dir.path(), &["林舟"], &["未知", "林舟"]);
+    let p = Project::open(&path).unwrap();
+    let drafts = p.casting_drafts().unwrap();
+    assert!(drafts.iter().any(|d| d.speaker_name.is_none()));
+    assert!(drafts.iter().any(|d| d.speaker_name.is_some()));
+    let narrator = p.characters().unwrap()[0].id;
+    for d in &drafts {
+        p.set_segment_emotion(d.segment_id, aw_project::Emotion::Sad, 0.7)
+            .unwrap();
+    }
+    let decision = ReviewDecision {
+        rejected_characters: vec!["林舟".into()],
+        ..Default::default()
+    };
+    let stats = apply_review(&p, &decision, &ctx()).unwrap();
+    assert_eq!((stats.created, stats.updated_segments), (0, 0));
+    for d in drafts {
+        let s = p.segment(d.segment_id).unwrap();
+        assert_eq!(s.character_id, Some(narrator));
+        assert_eq!(
+            (s.emotion, s.intensity),
+            (Some(aw_project::Emotion::Sad), Some(0.7))
+        );
+        assert_eq!(s.confidence, 0.0);
+        assert!(!s.speaker_locked);
+    }
+}
+
+#[test]
+fn manual_locks_after_inference_exclude_drafts_and_empty_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::open(&cast(dir.path())).unwrap();
+    let narrator = p.characters().unwrap()[0].id;
+    let mut locked = vec![];
+    for d in p.casting_drafts().unwrap() {
+        if d.speaker_name.as_deref() == Some("小林") {
+            p.set_segment_speaker(d.segment_id, narrator).unwrap();
+            locked.push(d.segment_id);
+        }
+    }
+    assert!(!locked.is_empty());
+    assert!(
+        p.casting_drafts()
+            .unwrap()
+            .iter()
+            .all(|d| !locked.contains(&d.segment_id))
+    );
+    let stats = apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
+    assert_eq!(stats.created, 2);
+    assert!(p.characters().unwrap().iter().all(|c| c.name != "小林"));
+    for id in locked {
+        let s = p.segment(id).unwrap();
+        assert!(s.speaker_locked);
+        assert_eq!(s.character_id, Some(narrator));
+    }
+}
+
+/// 标签与台词是不同的句子。改标签后原章不能应用，补跑只请求改过的章。
+#[test]
+fn changed_speaker_tag_requires_recast_before_applying() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_book(dir.path(), 2, 4);
+    let run = |resume, who: &'static [&'static str]| {
+        let llm = Arc::new(FakeLlm::scripted(vec![]).with_fallback(common::auto_responder(who)));
+        let (listener, rx) = events();
+        let _runner = if resume {
+            CastingRunner::resume(
+                &path,
+                llm.clone(),
+                "fake",
+                listener,
+                CastingConfig::default(),
+            )
+        } else {
+            CastingRunner::start(
+                &path,
+                CastingScope::Book,
+                llm.clone(),
+                "fake",
+                listener,
+                CastingConfig::default(),
+            )
+        }
+        .unwrap();
+        assert!(matches!(
+            wait_terminal(&rx).last(),
+            Some(aw_casting::CastingEvent::ReadyForReview { .. })
+        ));
+        llm.requests()
+    };
+    assert_eq!(run(false, &["林舟", "苏晴"]).len(), 4);
+    let p = Project::open(&path).unwrap();
+    let ch = p.chapters().unwrap()[0].id;
+    let segments = p.segments(ch, 0, 100).unwrap();
+    let tag = segments
+        .iter()
+        .find(|s| s.text_raw.contains("林舟说"))
+        .unwrap();
+    let line = segments
+        .iter()
+        .find(|s| s.kind == SegmentKind::Dialogue)
+        .unwrap();
+    p.update_segment_text(tag.id, "苏晴说：").unwrap();
+    drop(p);
+    let p = Project::open(&path).unwrap();
+    assert!(apply_review(&p, &ReviewDecision::default(), &ctx()).is_err());
+    assert_eq!(p.segment(line.id).unwrap().character_id, line.character_id);
+    assert_eq!(p.casting_redo_chapters().unwrap(), vec![ch]);
+    let other = p.casting_drafts().unwrap();
+    assert_eq!(other.len(), 4);
+    assert!(
+        other
+            .iter()
+            .all(|d| p.segment(d.segment_id).unwrap().chapter_id != ch)
+    );
+    let requests = run(true, &["苏晴", "林舟"]);
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| !r.user.contains("第1章第")));
+    assert!(p.casting_redo_chapters().unwrap().is_empty());
+    let fresh = p.casting_drafts().unwrap();
+    assert!(other.iter().all(|d| fresh.contains(d)));
+    let llm = Arc::new(FakeLlm::scripted(vec![]));
+    let (listener, _) = events();
+    let result = CastingRunner::resume(
+        &path,
+        llm.clone(),
+        "fake",
+        listener,
+        CastingConfig::default(),
+    );
+    assert!(matches!(result, Err(CastingError::NothingToResume)));
+    assert!(llm.requests().is_empty());
+    apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
+    let su = p
+        .characters()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "苏晴")
+        .unwrap();
+    assert_eq!(p.segment(line.id).unwrap().character_id, Some(su.id));
+}
+
+#[test]
+fn corrections_validate_draft_and_role_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::open(&cast(dir.path())).unwrap();
+    let drafts = p.casting_drafts().unwrap();
+    let id = drafts[0].segment_id;
+    let before = p.segment(id).unwrap();
+    for (bad_id, name) in [(i64::MAX, "苏晴"), (drafts[1].segment_id, "不存在")] {
+        let corrections = HashMap::from([(id, "苏晴".into()), (bad_id, name.into())]);
+        assert!(
+            apply_review_with_corrections(&p, &ReviewDecision::default(), &ctx(), &corrections)
+                .is_err()
+        );
+        assert_eq!(p.segment(id).unwrap(), before);
+        assert_eq!(p.casting_drafts().unwrap(), drafts);
+        assert_eq!(p.characters().unwrap().len(), 1);
+    }
+    let corrections = HashMap::from([(id, "苏晴".into())]);
+    let reject = ReviewDecision {
+        rejected_characters: vec!["苏晴".into()],
+        ..Default::default()
+    };
+    assert!(apply_review_with_corrections(&p, &reject, &ctx(), &corrections).is_err());
+    p.set_segment_speaker(id, before.character_id.unwrap())
+        .unwrap();
+    assert!(
+        apply_review_with_corrections(&p, &ReviewDecision::default(), &ctx(), &corrections)
+            .is_err()
+    );
+    assert!(p.casting_job().unwrap().is_some());
+}
+
+#[test]
+fn corrected_speaker_is_certain_and_survives_another_cast() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cast(dir.path());
+    let p = Project::open(&path).unwrap();
+    let draft = p
+        .casting_drafts()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.speaker_name.as_deref() == Some("林舟"))
+        .unwrap();
+    let id = draft.segment_id;
+    let corrections = HashMap::from([(id, "苏晴".into())]);
+    apply_review_with_corrections(&p, &ReviewDecision::default(), &ctx(), &corrections).unwrap();
+    let su = p
+        .characters()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "苏晴")
+        .unwrap();
+    let check = || {
+        let s = p.segment(id).unwrap();
+        assert_eq!(s.character_id, Some(su.id));
+        assert_eq!(s.confidence, 1.0);
+        assert!(s.speaker_locked);
+    };
+    check();
+    let (listener, rx) = events();
+    let llm = FakeLlm::scripted(vec![]).with_fallback(common::auto_responder(&["林舟"]));
+    let _runner = CastingRunner::start(
+        &path,
+        CastingScope::Book,
+        Arc::new(llm),
+        "fake",
+        listener,
+        CastingConfig::default(),
+    )
+    .unwrap();
+    wait_terminal(&rx);
+    assert!(
+        p.casting_drafts()
+            .unwrap()
+            .iter()
+            .all(|d| d.segment_id != id)
+    );
+    apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
+    check();
 }

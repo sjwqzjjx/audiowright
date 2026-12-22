@@ -31,6 +31,7 @@ fn start_routed(path: &std::path::Path, s: Setup<'_>, rec: &Arc<Recorder>) -> Re
         concurrency: s.cloud_lanes,
         local_only: s.local_only,
         price_micro_per_10k_chars: 0,
+        ..Default::default()
     };
     Renderer::start_with_cloud(
         path,

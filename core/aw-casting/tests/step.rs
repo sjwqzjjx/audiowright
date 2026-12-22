@@ -23,6 +23,7 @@ fn l(kind: char, para: u32, text: &str, id: i64) -> Line {
         para,
         text: text.into(),
         segment_ids: vec![id],
+        note: None,
     }
 }
 
@@ -324,4 +325,120 @@ async fn truncated_twice_still_gets_a_third_try() {
         .unwrap();
     let reqs = llm.requests();
     assert_eq!(reqs[2].max_tokens, reqs[0].max_tokens * 4);
+}
+
+/// 第一人称叙述者是一个角色（台词归到同一人，不是“未知”），但仍不凭原著记忆补名。
+#[test]
+fn prompts_treat_first_person_narrator_as_a_character() {
+    let (b, lines) = sample();
+    let hints = rule_hints(&lines, Lang::Zh);
+    for (lang, label, memory, tag) in [
+        (
+            Lang::En,
+            "I (narrator)",
+            "Do not guess names from memory",
+            "I said",
+        ),
+        (Lang::Zh, "我（叙述者）", "不得根据原著记忆补名", "我说"),
+    ] {
+        let (roster_system, _) = aw_casting::roster_prompt(lang, &b, &hints, &[]);
+        assert!(roster_system.contains(label), "{roster_system}");
+        assert!(roster_system.contains(memory), "{roster_system}");
+        let (lines_system, _) = aw_casting::lines_prompt(lang, &b, &hints, &[]);
+        assert!(lines_system.contains(tag), "{lines_system}");
+    }
+}
+
+#[tokio::test]
+async fn truncated_attribution_splits_dialogue_and_reuses_roster() {
+    let (b, lines) = sample();
+    let truncated = || Err(LlmError::InvalidOutput(aw_cloud::TRUNCATED_MESSAGE.into()));
+    let llm = FakeLlm::scripted(vec![
+        Ok(roster_json(&["萧寒", "柳三娘"])),
+        truncated(),
+        truncated(),
+        truncated(),
+        Ok(lines_json(&["柳三娘"])),
+        Ok(lines_json(&["萧寒"])),
+    ]);
+    let out = cast_batch(
+        &llm,
+        Lang::Zh,
+        &b,
+        &rule_hints(&lines, Lang::Zh),
+        &mut Roster::default(),
+    )
+    .await
+    .unwrap();
+    let requests = llm.requests();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.schema_name == "casting_roster")
+            .count(),
+        1
+    );
+    assert!(
+        requests[4..]
+            .iter()
+            .all(|r| r.schema_json.contains("\"minItems\":1"))
+    );
+    assert_eq!(out.lines.len(), 4);
+    assert_eq!(
+        out.lines[1].as_ref().unwrap().speaker.as_deref(),
+        Some("柳三娘")
+    );
+    assert_eq!(
+        out.lines[2].as_ref().unwrap().speaker.as_deref(),
+        Some("萧寒")
+    );
+    assert!(out.lines[0].is_none() && out.lines[3].is_none());
+}
+
+#[tokio::test]
+async fn split_shares_attempt_budget_and_rolls_back_partial_roster() {
+    let (b, lines) = sample();
+    let truncated = || Err(LlmError::InvalidOutput(aw_cloud::TRUNCATED_MESSAGE.into()));
+    let llm = FakeLlm::scripted(vec![
+        truncated(),
+        truncated(),
+        truncated(),
+        Ok(roster_json(&["柳三娘"])),
+        Ok(roster_json(&["萧寒"])),
+        Ok(lines_json(&["萧寒"])),
+        Ok(lines_json(&["柳三娘", "萧寒"])),
+    ]);
+    let mut roster = Roster::default();
+    let result = cast_batch(
+        &llm,
+        Lang::Zh,
+        &b,
+        &rule_hints(&lines, Lang::Zh),
+        &mut roster,
+    )
+    .await;
+    assert!(matches!(result, Err(StepError::Budget)), "{result:?}");
+    assert!(roster.entries().is_empty());
+    assert_eq!(llm.requests().len(), 6);
+    assert!(llm.requests().iter().all(|r| r.max_tokens <= 8192));
+}
+
+#[tokio::test]
+async fn rate_limit_exhausted_by_adapter_does_not_retry() {
+    let (b, lines) = sample();
+    let err = LlmError::RateLimited {
+        retry_after_ms: 5000,
+    };
+    let llm = FakeLlm::scripted(vec![Err(err.clone())]);
+    let result = cast_batch(
+        &llm,
+        Lang::Zh,
+        &b,
+        &rule_hints(&lines, Lang::Zh),
+        &mut Roster::default(),
+    )
+    .await;
+    assert_eq!(result, Err(StepError::Llm(err)));
+    assert_eq!(llm.requests().len(), 1);
 }

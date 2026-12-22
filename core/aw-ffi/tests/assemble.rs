@@ -5,7 +5,7 @@
 
 mod common;
 
-use aw_ffi::SegmentKind;
+use aw_ffi::{SegmentKind, StreamOptions};
 use common::{create, make_ready, narrated, ready_chapter, segment_ids};
 
 #[test]
@@ -15,6 +15,7 @@ fn timeline_complete_when_all_ready() {
     ready_chapter(&f, ch, &[]);
     let t = f.project.chapter_timeline(ch).expect("时间线");
     assert!(t.complete);
+    assert_eq!(t.first_unready_id, None);
     let segs = f.project.segments(ch, 0, 1000).expect("句子");
     assert_eq!(t.entries.len(), segs.len());
     assert_eq!(
@@ -37,12 +38,48 @@ fn timeline_prefix_when_partial() {
     let ids = segment_ids(&f, ch);
     let t = f.project.chapter_timeline(ch).expect("时间线");
     assert!(!t.complete);
+    assert_eq!(t.first_unready_id, Some(ids[2]));
     assert_eq!(
         t.entries.iter().map(|e| e.segment_id).collect::<Vec<_>>(),
         ids[..2].to_vec()
     );
     // 不含前缀计划的章尾停顿
     assert_eq!(t.duration_ms, t.entries[1].end_ms);
+}
+
+/// 目标句已有音频也得等前缀。前面一句补齐后，下一处缺口才是播放要等的句子。
+#[test]
+fn playback_frontier_moves_and_clears_when_last_sentence_fails() {
+    let f = create();
+    // 第二章末句前没有显式停顿，前缀不应包含章尾停顿。
+    let ch = narrated(&f)[1].id;
+    let ids = segment_ids(&f, ch);
+    let last = *ids.last().unwrap();
+    ready_chapter(&f, ch, &[1, ids.len() - 1]);
+    let timeline = || {
+        f.project
+            .chapter_timeline_with(ch, StreamOptions { skip_failed: true })
+            .unwrap()
+    };
+    assert_eq!(timeline().first_unready_id, Some(ids[1]));
+    make_ready(&f.path, ids[1], 0);
+    let before = timeline();
+    assert_eq!(before.first_unready_id, Some(last));
+    assert!(!before.complete);
+
+    // 前缀内容不变，但跳过末句后要改用整章计划，恢复章尾停顿。
+    let p = aw_project::Project::open(&f.path).unwrap();
+    let rev = p.candidate(last).unwrap().rev;
+    assert!(p.mark_failed(last, rev, "测试失败").unwrap());
+    let after = timeline();
+    assert_eq!(after.first_unready_id, None);
+    assert!(after.complete);
+    assert_eq!(after.skipped[0].segment_id, last);
+    assert!(after.duration_ms > before.duration_ms);
+    assert_eq!(
+        f.project.chapter_timeline(ch).unwrap().first_unready_id,
+        Some(last)
+    );
 }
 
 #[test]

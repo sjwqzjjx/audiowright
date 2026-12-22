@@ -41,7 +41,9 @@ extension Scheduler {
         guard let current else { return false }
         let model = current.info
         let waiting = queue.prefix { pending[$0]?.model.id == model.id }.count
-        while activeWorkerCount < effectiveLanes && loadingWorkerCount(for: model.id) < waiting
+        guard !workers.values.contains(where: { $0.state == .loading && $0.waitingForLoadRecovery }) else { return false }
+        // terminate 只是发出信号，直到 exited 才能补位。
+        while workers.count < effectiveLanes && loadingWorkerCount(for: model.id) < waiting
                 && fitsMemoryBudget(model.id) {
             switch launchWorker(model) {
             case .launched: continue
@@ -52,7 +54,7 @@ extension Scheduler {
     }
 
     /// 再启动一个 id 模型的进程后，所有尚未退出的进程（含 stopping）的估算峰值之和不超过内存上限。
-    /// stopping 的进程不占通道，但占内存：切换模型时新进程要等旧进程退出（.exited 后会重新派发）。
+    /// 切换模型时也要计入正在退出的进程。
     /// 没有任何进程时总允许启动一个，避免显式指定超出预算的模型时永远挂起。
     private func fitsMemoryBudget(_ id: ModelID) -> Bool {
         guard !workers.isEmpty else { return true }
@@ -73,11 +75,6 @@ extension Scheduler {
         return pressureUntil == nil ? lanes : min(lanes, 1)
     }
 
-    /// 不含 stopping 的工作进程数（它们都占着内存）。
-    var activeWorkerCount: Int {
-        workers.values.filter { $0.state != .stopping }.count
-    }
-
     private func loadingWorkerCount(for id: ModelID) -> Int {
         workers.values.filter { $0.model.id == id && $0.state == .loading }.count
     }
@@ -94,6 +91,13 @@ extension Scheduler {
         item.workerID = workerID
         pending[requestID] = item
         worker.state = .busy
+        let history = speeds[worker.model.id]?[item.request.language] ?? SynthesisTiming()
+        // 各通道共用同一块 GPU：按当前忙碌通道数（含这一句）放宽期限
+        let busy = workers.values.filter { $0.state == .busy && $0.id != workerID }.count + 1
+        let attempt = history.attempt(at: now(), length: item.request.text.count,
+                                      firstLimit: firstAudioTimeout, limit: synthesisTimeout, busyLanes: busy)
+        worker.timing = attempt
+        worker.deadline = attempt.firstDeadline
         worker.requestID = requestID
         worker.idleSince = nil
         workers[workerID] = worker
@@ -128,8 +132,8 @@ extension Scheduler {
                 await self.handle(event, workerID: id)
             }
         }
-        workers[id] = Worker(id: id, handle: handle, model: model, state: .loading, requestID: nil,
-                             idleSince: nil, peakMemoryMB: nil, eventTask: task)
+        workers[id] = Worker(id: id, handle: handle, model: model, state: .loading,
+                             deadline: now() + loadTimeout, eventTask: task)
         schedulerLog.info("启动工作进程 pid=\(handle.pid) 模型=\(model.id.rawValue, privacy: .public)")
         handle.send(.load(modelDir: model.directory.path, modelID: model.id))
         return .launched
@@ -167,11 +171,12 @@ extension Scheduler {
         }
     }
 
-    /// 标为 stopping 并结束进程（只发一次 terminate）；记录在 .exited 到达时移除，不触发重试。
+    /// 标为 stopping 并结束进程（只发一次 terminate）；记录在 .exited 到达时移除。
     func stopWorker(_ workerID: Int) {
         guard var worker = workers[workerID], !worker.killed else { return }
         worker.state = .stopping
         worker.killed = true
+        worker.deadline = nil
         workers[workerID] = worker
         worker.handle.terminate()
     }
@@ -193,6 +198,12 @@ extension Scheduler {
         guard workers[workerID] != nil else { return }
         switch event {
         case .message(let message, let payload):
+            // 每秒一次的 tick 之间也可能过期，迟到的首块或结果不能挽救已超时的请求。
+            let instant = now()
+            if let deadline = workers[workerID]?.deadline, deadline <= instant {
+                expireWorkers(at: instant)
+            }
+            guard workers[workerID]?.killed == false else { return }
             handle(message, payload: payload, workerID: workerID)
         case .exited(let status):
             workerExited(workerID, status: status)
@@ -204,16 +215,26 @@ extension Scheduler {
         case .ready:
             guard var worker = workers[workerID], worker.state == .loading else { return }
             worker.state = .idle
+            worker.deadline = nil
             worker.idleSince = now()
             workers[workerID] = worker
             dispatch()
         case .loadFailed(let reason):
-            guard let worker = workers[workerID] else { return }
+            guard let worker = workers[workerID], worker.state == .loading else { return }
             schedulerLog.error("模型加载失败 pid=\(worker.handle.pid)：\(reason, privacy: .public)")
             stopWorker(workerID)
-            failQueued(where: { $0.model.id == worker.model.id },
-                       with: InferenceError(.modelLoadFailed, "模型 \(worker.model.id.rawValue) 加载失败：\(reason)"))
+            handleLoadFailure(worker.model.id, reason: "加载失败：\(reason)")
             dispatch()
+        case .transcript:
+            return
+        case .firstAudio(let id):
+            guard var worker = workers[workerID], worker.requestID == id,
+                  pending[id]?.interruption == nil, var timing = worker.timing,
+                  timing.firstAudio == nil else { return }
+            timing.firstAudio = now()
+            worker.timing = timing
+            worker.deadline = timing.endDeadline
+            workers[workerID] = worker
         case .result(let id, let metadata):
             finish(id, on: workerID, with: .success(SynthesisOutput(pcm: payload, metadata: metadata)),
                    peakMemoryMB: metadata.workerPeakMemoryMB)
@@ -223,15 +244,25 @@ extension Scheduler {
     }
 
     /// 回复请求并让工作进程回到空闲。id 与进程当前请求不符时忽略（例如已因取消超时结束的请求）。
-    /// 请求在等取消确认时，不论结果如何都以 .cancelled 结束。
+    /// 执行超时的进程即使在宽限期内回复也要回收，等退出后再重试。
     private func finish(_ id: String, on workerID: Int, with result: Result<SynthesisOutput, InferenceError>,
                         peakMemoryMB: Int?) {
         guard var worker = workers[workerID], worker.requestID == id else {
             schedulerLog.notice("忽略不匹配的回复 id=\(id, privacy: .public)")
             return
         }
+        if pending[id]?.interruption == .timedOut {
+            stopWorker(workerID)
+            return
+        }
         if let peakMemoryMB { worker.peakMemoryMB = peakMemoryMB }
+        if case .success = result, let item = pending[id], item.interruption == nil, let timing = worker.timing {
+            speeds[worker.model.id, default: [:]][item.request.language, default: SynthesisTiming()]
+                .record(timing, length: item.request.text.count, end: now())
+        }
+        worker.timing = nil
         worker.requestID = nil
+        worker.deadline = nil
         let retiring = worker.state == .stopping
         if !retiring {
             worker.state = .idle
@@ -239,7 +270,7 @@ extension Scheduler {
         }
         workers[workerID] = worker
         if let item = pending.removeValue(forKey: id) {
-            item.reply.resume(returning: item.cancelDeadline == nil ? result : .failure(Self.cancelledError))
+            item.reply.resume(returning: item.interruption == nil ? result : .failure(Self.cancelledError))
         }
         // 标了退役，或模型已切换：做完这一句就结束，让出通道。
         if retiring || worker.model.id != current?.info.id { stopWorker(workerID) }

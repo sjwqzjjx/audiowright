@@ -19,6 +19,9 @@ struct PreviewControls: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("试听：\(title) · 第 \(preview.segmentIndex + 1) / \(chapter.segmentIds.count) 句（\(index + 1) / \(preview.plan.count) 章）\(preview.isWaiting ? " · 等待合成…" : "")")
                     .font(.system(size: 12)).foregroundStyle(p.text2).lineLimit(2)
+                if let skipped = preview.castingSkipNotice {
+                    Text(skipped).font(.system(size: 11.5)).foregroundStyle(p.text3)
+                }
                 HStack(spacing: 6) {
                     Button { preview.skipChapter() } label: { Text("下一章").frame(maxWidth: .infinity) }
                         .buttonStyle(GhostButtonStyle(height: 28))
@@ -35,6 +38,9 @@ struct PreviewControls: View {
                 .help(blocked ?? "每章先合成几句（开头旁白和主要角色各一句），一章一章播，先听听声音搭配")
             if let blocked { Text(blocked).font(.system(size: 11.5)).foregroundStyle(p.text3) }
             if blocked == nil, let error = preview.error { Text(error).font(.system(size: 11.5)).foregroundStyle(p.text3) }
+            if blocked == nil, let skipped = preview.castingSkipNotice {
+                Text(skipped).font(.system(size: 11.5)).foregroundStyle(p.text3)
+            }
         }
     }
 }

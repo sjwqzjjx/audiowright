@@ -184,6 +184,8 @@ impl<'a, S: SegmentSource> PreMasterStream<'a, S> {
             .get(item.audio.trim.clone())
             .ok_or(changed)?
             .to_vec();
+        // 累计换算与单句四舍五入至多差一帧，在句尾淡出区补齐或截短。
+        audio.resize(item.audio_len as usize, 0.0);
         let gain = db_to_linear(item.audio.gain_db) as f32;
         audio.iter_mut().for_each(|v| *v *= gain);
         apply_fades(&mut audio, self.plan.sample_rate);

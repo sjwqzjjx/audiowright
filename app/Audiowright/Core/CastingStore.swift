@@ -23,11 +23,120 @@ final class CastingStore {
     private(set) var total: UInt32 = 0
     private(set) var recent: [RecentLine] = []
     private(set) var engineLabel = ""
+    /// 已跑过却改了正文、或新打开了朗读，需要重新选角的章（按书中顺序）。只在暂停 / 待审核时有意义。
+    private(set) var redoChapters: [Int64] = []
     private(set) var review: CastingReview?
+    var chapterOnly = false
+    var reviewConflicts = false
+    private var taskScope: CastingScope?
+    var canResume: Bool {
+        if case .paused = phase { return !closed }
+        return phase == .review && !redoChapters.isEmpty && !applying && !closed
+    }
+
+    var originalRange: String {
+        switch taskScope {
+        case .book: return "原任务全书朗读范围"
+        case .chapters(let ids):
+            let names = store.chapters.filter { ids.contains($0.id) }.map(\.displayTitle)
+            return "原任务指定章节「\(names.joined(separator: "、"))」"
+        case nil: return "原任务范围不可用"
+        }
+    }
+
+    func canRerun(_ id: Int64) -> Bool {
+        guard !closed, !applying, phase == .review, redoChapters.isEmpty,
+              let chapter = store.chapters.first(where: { $0.id == id }) else { return false }
+        switch taskScope {
+        case .book: return chapter.narrate
+        case .chapters(let ids): return ids.contains(id)
+        case nil: return false
+        }
+    }
+
+    func rerun(_ id: Int64, engine: any LlmEngine, label: String) async {
+        guard canRerun(id), let scope = taskScope else { return }
+        let invalid = Set(risks.filter { $0.chapterId == id }.flatMap(\.segmentIds))
+        let draft = await store.write { try $0.draftSpeakers(chapterId: id) }
+        guard canRerun(id), let draft else { return }
+        corrections = corrections.filter { !invalid.contains($0.key) && draft[$0.key] == nil }
+        previousSwap = nil
+        await launch(label: label, secondsPerBatch: CastingEndpoint.secondsPerBatch) { project, listener in
+            try CastingRunner.rerunChapter(project: project, engine: engine, engineLabel: label, listener: listener,
+                                           expected: scope, chapterId: id)
+        }
+        await reloadEngineLabel()
+    }
+
+    var resumeRangeLabel: String {
+        if phase == .review, !redoChapters.isEmpty {
+            let titles = store.chapters.filter { redoChapters.contains($0.id) }.map(\.displayTitle)
+            return "原选角范围内需要补选的章节，当前为「\(titles.joined(separator: "、"))」"
+        }
+        switch taskScope {
+        case .book: return "上次全书任务中尚未完成的朗读章节"
+        case .chapters(let ids):
+            let titles = store.chapters.filter { ids.contains($0.id) }.map(\.displayTitle)
+            return "上次指定章节的剩余内容「\(titles.joined(separator: "、"))」"
+        case nil: return "无法读取任务范围，请放弃并重新选角"
+        }
+    }
+    /// 续跑时换过模型：核心把任务的引擎标签记成“原模型 ＋ 新模型”。
+    var displayEngine: String {
+        engineLabel.replacingOccurrences(of: #" \[[0-9a-f]{24}\]"#, with: "", options: .regularExpression)
+    }
+    var mixesModels: Bool { engineLabel.contains(Self.modelJoiner) }
+    static let modelJoiner = "＋"
+
+    /// 选角面板上关于改过正文或新开朗读的章的说明；没有这类章时为 nil。
+    var redoNotice: String? {
+        guard !redoChapters.isEmpty else { return nil }
+        let head = "有 \(redoChapters.count) 章改过正文或新开了朗读，需要重新选角。"
+        switch phase {
+        case .paused: return head + "续跑时会自动补跑这些章"
+        case .review: return head + "请先补选这些章，再统一审核应用"
+        case .idle, .running: return nil
+        }
+    }
+
+    private(set) var risks: [CastingRisk] = []
+    private(set) var corrections: [Int64: String] = [:]
+    private(set) var metrics: CastingMetrics?
+    private(set) var batches: [CastingBatchMetrics] = []
+    private(set) var reviewVersion: Int64?
+    private(set) var prohibited: Set<MergeSuggestion> = []
+    private(set) var previousSwap: ([Int64: String], Set<MergeSuggestion>)?
+    private(set) var previewChapter: Int64?
+    private(set) var reviewDuration: Duration?
+    private var reviewBegan: ContinuousClock.Instant?
+    private var castingBegan: ContinuousClock.Instant?
+    private(set) var sceneWait: Duration?
+
+    func heardScene() {
+        if let castingBegan, sceneWait == nil {
+            sceneWait = castingBegan.duration(to: .now)
+            metrics?.firstSceneAudibleMs = Self.ms(sceneWait)
+        }
+    }
+
+    private static func ms(_ duration: Duration?) -> UInt64? {
+        guard let c = duration?.components else { return nil }
+        return UInt64(max(0, c.seconds * 1000 + c.attoseconds / 1_000_000_000_000_000))
+    }
+
+    func chapterReady(_ id: Int64) {
+        guard let castingBegan, previewChapter == id, metrics?.firstChapterAudibleMs == nil else { return }
+        metrics?.firstChapterAudibleMs = Self.ms(castingBegan.duration(to: .now))
+    }
+    private(set) var applying = false
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var reviewRead = 0
     /// 审核时不要的新角色（名字）。
     var rejected: Set<String> = []
     /// 审核时接受的合并建议。
     var acceptedMerges: Set<MergeSuggestion> = []
+    /// 纠正说话人时连带取消了已勾选的合并：审核面板上说明原因。
+    private(set) var mergeNotice: String?
     var error: String?
     private(set) var lastApplied: ApplyCastingResult?
 
@@ -48,7 +157,10 @@ final class CastingStore {
     @ObservationIgnored private var batchesAtStart: UInt32 = 0
     @ObservationIgnored private var secondsPerBatch: Double = 10
 
-    init(store: ProjectStore) { self.store = store }
+    init(store: ProjectStore) {
+        self.store = store
+        store.onChapterReady = { [weak self] chapter in self?.chapterReady(chapter) }
+    }
 
     var isRunning: Bool { phase == .running }
     var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
@@ -74,6 +186,7 @@ final class CastingStore {
                 phase = .idle
                 return
             }
+            taskScope = job.scope
             engineLabel = job.engineLabel
             switch job.state {
             case .running:
@@ -82,7 +195,7 @@ final class CastingStore {
             case .paused: phase = .paused(job.error)
             case .pendingReview: phase = .review
             }
-            if phase != .running { await loadReview() }
+            if phase == .review { await loadReview() } else { await refreshRedoChapters() }
         } catch {
             self.error = CoreErrorText.message(error)
         }
@@ -91,15 +204,53 @@ final class CastingStore {
     // MARK: - 运行
 
     func start(engine: any LlmEngine, label: String, secondsPerBatch: Double, scope: CastingScope = .book) async {
+        guard phase == .idle, !closed else { return }
+        taskScope = scope
+        let review = reviewConflicts
         await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
-            try CastingRunner.start(project: project, scope: scope, engine: engine, engineLabel: label, listener: listener)
+            try CastingRunner.startWithReview(project: project, scope: scope, engine: engine, engineLabel: label,
+                                              listener: listener, review: review)
         }
     }
 
-    /// 从暂停处续跑（可以换引擎）。
+    /// 沿用原任务与授权范围，续跑或补选待审核时改过的章。
     func resume(engine: any LlmEngine, label: String, secondsPerBatch: Double) async {
+        guard canResume else { return }
+        guard let taskScope else { error = resumeRangeLabel; return }
         await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
-            try CastingRunner.resume(project: project, engine: engine, listener: listener)
+            try CastingRunner.resumeLabeled(project: project, engine: engine, engineLabel: label,
+                                            listener: listener, expected: taskScope)
+        }
+        // 核心可能把标签合成“原模型 ＋ 新模型”：以任务里记下的为准
+        await reloadEngineLabel()
+    }
+
+    private func reloadEngineLabel() async {
+        let project = store.project
+        let run = generation
+        let job = try? await Task.detached { () throws -> CastingJobInfo? in try project.castingJob() }.value
+        guard let job = job ?? nil, run == generation, !closed, !job.engineLabel.isEmpty else { return }
+        engineLabel = job.engineLabel
+    }
+
+    /// 暂停时重读待补选章，待审核时连同角色、风险和纠正一起刷新。
+    func refreshRedoChapters() async {
+        switch phase {
+        case .review:
+            await loadReview()
+            return
+        case .paused: break
+        case .idle, .running: return
+        }
+        let project = store.project
+        let run = generation
+        do {
+            let ids = try await Task.detached { try project.castingRedoChapters() }.value
+            guard run == generation, !closed else { return }
+            redoChapters = ids
+        } catch {
+            guard run == generation, !closed else { return }
+            self.error = CoreErrorText.message(error)
         }
     }
 
@@ -107,7 +258,12 @@ final class CastingStore {
                         make: @escaping @Sendable (Project, CastingListener) throws -> CastingRunner) async {
         guard runner == nil, phase != .running else { return }
         error = nil
-        let bridge = CastingBridge { [weak self] event in self?.handle(event) }
+        generation += 1
+        let run = generation
+        let bridge = CastingBridge { [weak self] event in
+            guard let self, !self.closed, self.generation == run else { return }
+            self.handle(event)
+        }
         let project = store.project
         let previous = phase
         // 先置“运行中”再建任务：等待期间主线程可能已经处理了任务的终态事件
@@ -116,7 +272,19 @@ final class CastingStore {
         startedAt = .now
         batchesAtStart = done
         recent = []
-        review = nil
+        // 补选期间保留未改章节的审核选择。新结果到达时再按有效台词过滤。
+        if previous == .idle {
+            castingBegan = .now
+            sceneWait = nil
+            previewChapter = nil
+            reviewDuration = nil
+            reviewBegan = nil
+            review = nil
+            risks = []
+            corrections = [:]
+        }
+        metrics = nil
+        batches = []
         phase = .running
         runningElsewhere = false
         pendingPause = false
@@ -126,11 +294,15 @@ final class CastingStore {
         guard phase == .running, !closed else { return }
         do {
             let made = try await Task.detached { try make(project, bridge) }.value
-            if phase == .running, !closed {
+            if phase == .running, !closed, generation == run {
                 runner = made
                 if pendingPause { made.pause() }
                 pendingPause = false
             } else {
+                if !closed, generation == run {
+                    metrics = made.metrics()
+                    batches = made.batchMetrics()
+                }
                 Task.detached { await made.shutdown() }
             }
         } catch {
@@ -150,6 +322,7 @@ final class CastingStore {
 
     /// 运行中：取消（清空草稿）；暂停 / 待审核：放弃任务。
     func cancel() async {
+        guard !applying else { return }
         if let runner {
             runner.cancel()
             return
@@ -174,11 +347,16 @@ final class CastingStore {
         case let .paused(reason):
             phase = .paused(reason)
             finishRunner()
-            Task { await loadReview() }
+            Task { await refreshRedoChapters() }
         case .readyForReview:
-            phase = .review
-            finishRunner()
-            Task { await loadReview() }
+            let run = generation
+            Task {
+                guard run == generation, !closed else { return }
+                await loadReview()
+                guard run == generation, !closed else { return }
+                phase = .review
+                finishRunner()
+            }
         case .cancelled:
             reset()
             finishRunner()
@@ -187,6 +365,8 @@ final class CastingStore {
 
     private func finishRunner() {
         if let r = runner {
+            metrics = r.metrics()
+            batches = r.batchMetrics()
             runner = nil
             Task.detached { await r.shutdown() }
         }
@@ -194,6 +374,12 @@ final class CastingStore {
     }
 
     private func reset() {
+        generation += 1
+        risks = []
+        corrections = [:]
+        metrics = nil
+        error = nil
+        taskScope = nil
         phase = .idle
         done = 0
         total = 0
@@ -201,6 +387,12 @@ final class CastingStore {
         review = nil
         rejected = []
         acceptedMerges = []
+        prohibited = []
+        previousSwap = nil
+        reviewVersion = nil
+        reviewBegan = nil
+        mergeNotice = nil
+        redoChapters = []
     }
 
     /// 关闭项目前：停掉运行中的任务（记为已暂停，下次可续跑）。还在等渲染器清空、任务没建好时，
@@ -218,45 +410,181 @@ final class CastingStore {
     // MARK: - 审核
 
     func loadReview() async {
+        reviewRead += 1
+        let read = reviewRead
         let project = store.project
+        let run = generation
         do {
-            let fresh = try await Task.detached { try project.castingReview() }.value
+            let (fresh, issues, redo, version) = try await Task.detached {
+                let version = try project.reviewVersion()
+                let result = (try project.castingReview(), try project.castingRisks(), try project.castingRedoChapters(), version)
+                guard try project.reviewVersion() == version else { throw ReviewConflict() }
+                return result
+            }.value
+            guard read == reviewRead, run == generation, !closed else { return }
+            let versionChanged = reviewVersion != version
+            if versionChanged { previousSwap = nil }
+            reviewVersion = version
+            if reviewBegan == nil { reviewBegan = .now }
+            redoChapters = redo
             review = fresh
+            if versionChanged && !corrections.isEmpty {
+                // 别的窗口可能在两次刷新之间改章并完成补选，句子 ID 没变也不能复用旧纠正。
+                let previous = Dictionary(risks.map { ($0.chapterId, $0.chapterEpoch) },
+                                          uniquingKeysWith: { first, _ in first })
+                let invalid = Set(redo)
+                let unchanged = issues.filter { !invalid.contains($0.chapterId) && previous[$0.chapterId] == $0.chapterEpoch }
+                let ids = Set(unchanged.flatMap(\.segmentIds))
+                corrections = corrections.filter { ids.contains($0.key) }
+            }
+            risks = issues
             let names = Set(fresh.characters.map(\.name))
             rejected = rejected.intersection(names)
-            acceptedMerges = acceptedMerges.filter { names.contains($0.from) }
+            prohibited = prohibited.intersection(fresh.mergeSuggestions)
+            acceptedMerges = acceptedMerges.intersection(fresh.mergeSuggestions).subtracting(prohibited)
         } catch {
+            guard read == reviewRead, run == generation, !closed else { return }
             self.error = CoreErrorText.message(error)
         }
     }
 
+    /// 审核角色的显示名（内部键 → displayName）。
+    var reviewNames: ReviewNames { ReviewNames(review?.characters ?? [], chapters: store.chapters) }
+
+    var availableSpeakers: [String] {
+        let existing = store.characters.filter { !$0.isNarrator }.map(\.name)
+        return Set(existing + (review?.characters.map(\.name) ?? [])).subtracting(rejected).sorted()
+    }
+
+    /// 把一组台词纠正给 name。台词改给 X 之后 X 就不能再并进别的角色（否则纠正白做），
+    /// 所以已勾选的“X 并进 Y”会被取消，并在审核面板上明确说明。
+    private struct ReviewConflict: LocalizedError {
+        var errorDescription: String? { "审核内容已变化，请重新加载。" }
+    }
+
+    func stageSwap(_ changes: [Int64: String], version: Int64) {
+        guard !applying, phase == .review, reviewVersion == version, !changes.isEmpty,
+              Set(changes.values).isSubset(of: Set(availableSpeakers)),
+              Set(changes.keys).isDisjoint(with: corrections.keys) else { return }
+        previousSwap = (corrections, acceptedMerges)
+        corrections.merge(changes) { original, _ in original }
+        let targets = Set(changes.values)
+        acceptedMerges = acceptedMerges.filter { !targets.contains($0.from) }
+    }
+
+    func undoSwap() {
+        guard !applying, let previousSwap else { return }
+        (corrections, acceptedMerges) = previousSwap
+        self.previousSwap = nil
+    }
+
+    func toggleProhibition(_ proposal: MergeSuggestion) {
+        guard !applying else { return }
+        previousSwap = nil
+        if prohibited.remove(proposal) == nil {
+            prohibited.insert(proposal)
+            acceptedMerges.remove(proposal)
+        }
+    }
+
+    func correct(_ risk: CastingRisk, to name: String?) {
+        guard !applying, name.map(availableSpeakers.contains) ?? true else { return }
+        previousSwap = nil
+        mergeNotice = nil
+        if let name {
+            let dropped = acceptedMerges.filter { $0.from == name }
+            acceptedMerges = acceptedMerges.subtracting(dropped)
+            let targets = dropped.map { "“\($0.into)”" }.sorted().joined(separator: "、")
+            if !dropped.isEmpty { mergeNotice = "已取消“\(name)”并入\(targets)的合并，因为你把台词改给了“\(name)”" }
+        }
+        for id in risk.segmentIds { corrections[id] = name }
+    }
+
+    func locate(_ risk: CastingRisk) async {
+        guard let id = risk.segmentIds.first else { return }
+        if store.selectedChapterID != risk.chapterId { await store.selectChapter(risk.chapterId) }
+        guard await store.ensureLoaded(id), store.selectedChapterID == risk.chapterId else { return }
+        store.selectedSegmentID = id
+        store.scrollRequest = id
+    }
+
     func toggleReject(_ name: String) {
-        if rejected.contains(name) { rejected.remove(name) } else { rejected.insert(name) }
+        previousSwap = nil
+        if rejected.remove(name) != nil { return }
+        guard !corrections.values.contains(name) else {
+            error = "请先撤销指向“\(name)”的人工纠正"
+            return
+        }
+        rejected.insert(name)
+        acceptedMerges = acceptedMerges.filter { $0.from != name && $0.into != name }
     }
 
     func toggleMerge(_ m: MergeSuggestion) {
-        if acceptedMerges.contains(m) { acceptedMerges.remove(m) } else { acceptedMerges.insert(m) }
+        mergeNotice = nil
+        guard !prohibited.contains(m) else { return }
+        previousSwap = nil
+        if acceptedMerges.remove(m) != nil { return }
+        guard !rejected.contains(m.from), !rejected.contains(m.into) else { return }
+        guard !corrections.values.contains(m.from) else {
+            error = "请先撤销指向“\(m.from)”的人工纠正"
+            return
+        }
+        acceptedMerges = acceptedMerges.filter { $0.from != m.from }
+        acceptedMerges.insert(m)
     }
 
-    /// 接受全部合并建议、保留全部新角色。
+    /// 一键应用跳过多个目标及成环的建议，避免集合遍历顺序决定去向。
+    var safeMerges: Set<MergeSuggestion> {
+        let groups = Dictionary(grouping: review?.mergeSuggestions ?? [], by: \.from)
+        let protected = Set(corrections.values)
+        let unique = groups.filter { !protected.contains($0.key) }
+            .compactMapValues { $0.count == 1 ? $0.first : nil }
+        return Set(unique.values.filter { proposal in
+            guard !prohibited.contains(proposal) else { return false }
+            var seen = Set<String>()
+            var name = proposal.from
+            while let next = unique[name] {
+                guard seen.insert(name).inserted else { return false }
+                name = next.into
+            }
+            return true
+        })
+    }
+
     func acceptAll() {
+        previousSwap = nil
         rejected = []
-        acceptedMerges = Set(review?.mergeSuggestions ?? [])
+        acceptedMerges = safeMerges
     }
 
     /// 应用审核结果：建角色、改说话人与情绪、给没有声音的角色配声音；书切到多人模式。
     func apply(localOnly: Bool) async -> Bool {
+        guard !applying, phase == .review, review != nil, let version = reviewVersion, redoChapters.isEmpty else { return false }
+        applying = true
+        defer { applying = false }
+        let changes = corrections
         let decision = CastingDecision(rejectedCharacters: Array(rejected).sorted(),
                                        acceptedMerges: Array(acceptedMerges))
         let options = VoiceAssignOptions(narratorVoiceId: nil, localOnly: localOnly)
         let project = store.project
         do {
-            lastApplied = try await Task.detached { try project.applyCasting(decision: decision, options: options) }.value
+            lastApplied = try await Task.detached {
+                try project.applyReviewAtVersion(decision: decision, options: options, corrections: changes, version: version)
+            }.value
+            let finished = metrics
+            reviewDuration = reviewBegan?.duration(to: .now)
+            let chapters = store.chapters.filter { $0.narrate }
+            if case .chapters(let ids) = taskScope {
+                previewChapter = chapters.first { ids.contains($0.id) }?.id
+            } else { previewChapter = chapters.first?.id }
             reset()
+            metrics = finished
             await store.reloadVoiceAndCharacters()
             return true
         } catch {
             self.error = CoreErrorText.message(error)
+            // 另一窗口可能刚改过正文，刷新可用的补选入口。
+            await loadReview()
             return false
         }
     }

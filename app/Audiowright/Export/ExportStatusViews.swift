@@ -63,6 +63,7 @@ struct ExportDoneView: View {
                 .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(p.text3)
         }
         .padding(.horizontal, 12).frame(height: 32)
+        .help("项目修订 \(file.revision) · 工程 \(file.projectFrames) 帧（48 kHz）· 输出 \(file.outputFrames) 帧（\(file.sampleRate) Hz）")
         .background(RoundedRectangle(cornerRadius: 8).fill(p.hover))
     }
 

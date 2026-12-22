@@ -5,9 +5,11 @@
 //!
 //! ```text
 //! cargo run -p aw-casting --example eval --release -- --engine openai|rules
-//!     [--only en-01] [--runs 1] [--jobs 4] [--effort low] [--no-think] [--verbose]
-//!     [--fixtures DIR]
+//!     [--only en-01] [--runs 1] [--jobs 4] [--effort low|default] [--no-think] [--verbose]
+//!     [--fixtures DIR] [--long] [--metrics]
 //! ```
+//! `--long` 读 casting-long 下的书目录，每本书按文件名顺序逐章运行，自动打开
+//! `--metrics`。可用 `--fixtures` 更换书目录的父目录，`--only` 筛选书名。
 //!
 //! `openai` 从环境变量读端点：`AW_TEST_LLM_BASE_URL`、`AW_TEST_LLM_MODEL`、`AW_TEST_LLM_API_KEY`
 //! （key 可为空）。未设置时提示并正常退出。
@@ -17,13 +19,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aw_casting::eval::{
-    Fixture, Scoring, group_score, load_fixtures, rules_only, run_fixture, score, score_with,
+    Book, Fixture, Metrics, Scoring, group_score, load_fixtures, score, score_with,
 };
 use aw_cloud::{LlmEngine, OpenAiCompatEngine, OpenAiConfig, StaticSecrets};
 use futures::StreamExt;
-
-/// 一段的预测结果（每行说话人）或失败原因。
-type Prediction = Result<Vec<Option<String>>, String>;
 
 struct Args {
     engine: String,
@@ -33,7 +32,9 @@ struct Args {
     effort: Option<String>,
     no_think: bool,
     verbose: bool,
-    fixtures: PathBuf,
+    fixtures: Option<PathBuf>,
+    long: bool,
+    metrics: bool,
     dump: Option<PathBuf>,
 }
 
@@ -67,10 +68,12 @@ fn parse_args() -> Result<Args, String> {
         only: None,
         runs: 1,
         jobs: 4,
-        effort: None,
+        effort: Some("low".into()),
         no_think: false,
         verbose: false,
-        fixtures: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/casting"),
+        fixtures: None,
+        long: false,
+        metrics: false,
         dump: None,
     };
     let mut it = std::env::args().skip(1);
@@ -81,8 +84,13 @@ fn parse_args() -> Result<Args, String> {
             "--only" => a.only = Some(value()?),
             "--runs" => a.runs = value()?.parse().map_err(|_| "--runs 要是数字")?,
             "--jobs" => a.jobs = value()?.parse().map_err(|_| "--jobs 要是数字")?,
-            "--effort" => a.effort = Some(value()?),
-            "--fixtures" => a.fixtures = PathBuf::from(value()?),
+            "--effort" => {
+                let effort = value()?;
+                a.effort = (effort != "default").then_some(effort);
+            }
+            "--fixtures" => a.fixtures = Some(PathBuf::from(value()?)),
+            "--long" => a.long = true,
+            "--metrics" => a.metrics = true,
             "--dump" => a.dump = Some(PathBuf::from(value()?)),
             "--no-think" => a.no_think = true,
             "--verbose" => a.verbose = true,
@@ -90,6 +98,64 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+fn load_cases(args: &Args) -> Result<Vec<Book>, String> {
+    let root = args.fixtures.clone().unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/fixtures")
+            .join(if args.long { "casting-long" } else { "casting" })
+    });
+    let include = |id: &str| args.only.as_deref().is_none_or(|o| id.starts_with(o));
+    if !args.long {
+        return Ok(load_fixtures(&root)?
+            .into_iter()
+            .filter(|f| include(&f.id))
+            .map(Book::single)
+            .collect());
+    }
+    let mut dirs = vec![];
+    for entry in std::fs::read_dir(&root).map_err(|e| format!("{}：{e}", root.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir()
+            && include(&entry.file_name().to_string_lossy())
+        {
+            dirs.push(entry.path());
+        }
+    }
+    if dirs.is_empty() {
+        return Err(format!("{} 下没有匹配的书目录", root.display()));
+    }
+    dirs.sort();
+    dirs.iter().map(|dir| Book::load(dir)).collect()
+}
+
+fn report_metrics(m: &Metrics) {
+    let ratio = |(n, total)| {
+        if total == 0 {
+            "无样本".to_string()
+        } else {
+            format!("{n}/{total}")
+        }
+    };
+    println!(
+        "    {} 批，批界错误 {}，章界错误 {}，漏新人 {}，拆角 {}，误合并 {}",
+        m.batches,
+        ratio(m.batch_errors),
+        ratio(m.chapter_errors),
+        ratio(m.missed_newcomers),
+        ratio(m.split_characters),
+        ratio(m.merged_predictions)
+    );
+    println!(
+        "    引号精确率 {}（误报 {}），召回率 {}，旁白误配 {}，置信度漏检 {}，误标 {}",
+        ratio(m.quote_precision),
+        m.quote_precision.1 - m.quote_precision.0,
+        ratio(m.quote_recall),
+        ratio(m.narration_assigned),
+        ratio(m.missed_errors),
+        ratio(m.false_alarms)
+    );
 }
 
 fn openai_engine(args: &Args) -> Result<Option<Arc<dyn LlmEngine>>, String> {
@@ -146,11 +212,8 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let fixtures: Vec<Fixture> = match load_fixtures(&args.fixtures) {
-        Ok(f) => f
-            .into_iter()
-            .filter(|f| args.only.as_deref().is_none_or(|o| f.id.starts_with(o)))
-            .collect(),
+    let fixtures = match load_cases(&args) {
+        Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
@@ -190,16 +253,10 @@ async fn main() {
     let mut tally: std::collections::BTreeMap<String, (u32, u32, u32, u32)> = Default::default();
     let mut failed = 0u32;
     for run in 0..args.runs {
-        let results: Vec<(usize, Prediction)> = futures::stream::iter(fixtures.iter().enumerate())
-            .map(|(i, f)| {
+        let results: Vec<_> = futures::stream::iter(fixtures.iter().enumerate())
+            .map(|(i, book)| {
                 let engine = engine.clone();
-                async move {
-                    let pred = match &engine {
-                        None => Ok(rules_only(f)),
-                        Some(e) => run_fixture(e.as_ref(), f).await.map_err(|e| e.to_string()),
-                    };
-                    (i, pred)
-                }
+                async move { (i, book.predict(engine.as_deref()).await) }
             })
             .buffer_unordered(args.jobs.max(1))
             .collect()
@@ -207,20 +264,28 @@ async fn main() {
         let mut results = results;
         results.sort_by_key(|(i, _)| *i);
         for (i, pred) in results {
-            let f = &fixtures[i];
+            let book = &fixtures[i];
+            let f = book.fixture();
             match pred {
                 Ok(pred) => {
-                    let (h, t) = score(f, &pred);
-                    let (vh, _) = score_with(f, &pred, Scoring::Variant);
-                    let (gh, _) = group_score(f, &pred);
+                    let metrics = (args.long || args.metrics).then(|| book.metrics(&pred, 0.8));
+                    let (h, t) = score(f, &pred.speakers);
+                    let (vh, _) = score_with(f, &pred.speakers, Scoring::Variant);
+                    let gh = metrics.as_ref().map_or_else(
+                        || group_score(f, &pred.speakers).0,
+                        |m| m.group_hits.0 as u32,
+                    );
                     let e = tally.entry(lang_of(&f.id)).or_default();
                     *e = (e.0 + h, e.1 + vh, e.2 + t, e.3 + gh);
                     println!(
                         "run{run} {}  分组 {gh}/{t}  严格 {h}/{t}  参考 {vh}/{t}",
                         f.id
                     );
+                    if let Some(m) = metrics {
+                        report_metrics(&m);
+                    }
                     if args.verbose {
-                        report_mismatches(f, &pred);
+                        report_mismatches(f, &pred.speakers);
                     }
                 }
                 Err(e) => {

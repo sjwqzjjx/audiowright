@@ -23,8 +23,13 @@ public actor Scheduler {
         let model: ModelInfo
         /// stopping 且 requestID 非空：做完当前请求再结束（模型切换、通道减少、压力）。
         var state: WorkerStatus.State
-        /// 调度者已对它调用 terminate；之后的 exited 不触发重试。
+        /// 已发出 terminate，在 exited 到达前仍占通道，忽略迟到的消息。
         var killed = false
+        /// 当前阶段的截止时间：加载、执行或取消宽限期，空闲时为空。
+        var deadline: ContinuousClock.Instant?
+        var timing: SynthesisTiming.Attempt?
+        /// 同批加载已有失败，在其余进程加载完成前不补位，防止交错超时无限拉起。
+        var waitingForLoadRecovery = false
         /// 正在处理的请求（busy 时非空）。
         var requestID: String?
         /// 进入 idle 的时间，用于空闲回收。
@@ -34,6 +39,8 @@ public actor Scheduler {
         var eventTask: Task<Void, Never>?
     }
 
+    enum Interruption { case cancelled, timedOut }
+
     /// 一个尚未回复的请求：排队中（workerID 为 nil）或正在某个工作进程上执行。
     struct Pending {
         let request: SynthesisRequest
@@ -42,17 +49,20 @@ public actor Scheduler {
         /// 请求里显式指定了模型（只给测试和诊断用）。
         let explicit: Bool
         let reply: Reply
-        /// 碰上工作进程崩溃的次数。
+        /// 崩溃与执行超时共用一次重试机会。
         var attempts: Int
         var workerID: Int?
-        /// 执行中被取消：等工作进程确认的截止时间。非空时请求一律以 .cancelled 结束。
-        var cancelDeadline: ContinuousClock.Instant?
+        var interruption: Interruption?
     }
 
     let launcher: any WorkerLauncher
     let catalog: @Sendable (URL) -> ModelCatalog
     let now: @Sendable () -> ContinuousClock.Instant
     let idleTimeout: Duration
+    let loadTimeout: Duration
+    let synthesisTimeout: Duration
+    let firstAudioTimeout: Duration
+    var speeds: [ModelID: [String: SynthesisTiming]] = [:]
     let cancelGrace: Duration
     let pressureRecovery: Duration
 
@@ -77,11 +87,16 @@ public actor Scheduler {
                 catalog: @escaping @Sendable (URL) -> ModelCatalog = { ModelCatalog(root: $0) },
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
                 idleTimeout: Duration = .seconds(600), cancelGrace: Duration = .seconds(2),
-                pressureRecovery: Duration = .seconds(300)) {
+                pressureRecovery: Duration = .seconds(300),
+                loadTimeout: Duration = .seconds(120), synthesisTimeout: Duration = .seconds(300),
+                firstAudioTimeout: Duration = .seconds(60)) {
         self.launcher = launcher
         self.catalog = catalog
         self.now = now
         self.idleTimeout = idleTimeout
+        self.loadTimeout = loadTimeout
+        self.synthesisTimeout = synthesisTimeout
+        self.firstAudioTimeout = firstAudioTimeout
         self.cancelGrace = cancelGrace
         self.pressureRecovery = pressureRecovery
     }
@@ -141,7 +156,16 @@ public actor Scheduler {
     /// 内存压力：warning 结束空闲进程；critical 另外把有效通道限为 1，直到 pressureRecovery 之后。
     public func memoryPressure(_ level: MemoryPressureLevel) { handlePressure(level) }
 
-    /// 处理取消超时、压力恢复和空闲回收；生产环境每秒调用一次。
+    /// 立刻结束没有在途请求的工作进程（与内存压力 warning 相同的回收，但不改通道限制），
+    /// 返回结束的个数。在忙的不动；之后来请求会重新拉起。用于 8 GB 档逐句回听前先释放 TTS 内存。
+    public func unloadIdleWorkers() -> Int {
+        let stopped = stopIdleWorkers()
+        schedulerLog.notice("按要求卸载 \(stopped) 个空闲进程")
+        dispatch()
+        return stopped
+    }
+
+    /// 处理各进程的加载、合成及取消超时、压力恢复和空闲回收；生产环境每秒调用一次。
     public func tick() { handleTick() }
 
     // MARK: - 模型识别
