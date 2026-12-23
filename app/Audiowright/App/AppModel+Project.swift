@@ -99,7 +99,9 @@ extension AppModel {
 
     /// 关闭当前项目：停渲染器，把进度记回书架。
     func closeProject() async {
-        showMixStudio = false
+        mixSession?.cancellation?.cancel()
+        mixSession = nil
+        mixExit = nil
         if let store = project, let id = currentRecentID {
             recents.update(id: id, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
@@ -175,8 +177,13 @@ extension AppModel {
 
     // MARK: - 导入
 
-    /// 打开导入向导；带文件时直接开始解析。
+    /// 打开导入向导；带文件时直接开始解析。导入完会换书，先处理未应用的混音修改。
     func beginImport(files: [URL] = []) {
+        guard !blockedByRecording() else { return }
+        leaveMix { [self] in showImport(files: files) }
+    }
+
+    private func showImport(files: [URL]) {
         let store = ImportStore(projectsDirectory: settings.projectsDirectory)
         importStore = store
         sheet = .importBook

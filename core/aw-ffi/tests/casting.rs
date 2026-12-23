@@ -3,6 +3,7 @@
 
 //! FFI 层选角：假 LLM 跑完 → 审核 → 应用 → 角色有声音；人工修正与批量改；OpenAI 兼容引擎构造与错误映射。
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -334,4 +335,53 @@ async fn openai_engine_constructs_and_maps_errors() {
     };
     let err = engine.complete_json(req).await.expect_err("没有 key");
     assert!(matches!(err, LlmError::Auth { .. }), "{err:?}");
+}
+
+/// 应用后各角色的声音。
+fn clone_voices(voices: &[&str], preferred: &[(&str, &str)]) -> HashMap<String, Option<String>> {
+    let dir = tempfile::tempdir().unwrap();
+    let project = make_project(dir.path());
+    run_to_review(&project);
+    project
+        .apply_clone_review(
+            CastingDecision {
+                rejected_characters: vec![],
+                accepted_merges: vec![],
+            },
+            HashMap::new(),
+            project.review_version().unwrap(),
+            voices.iter().map(|v| v.to_string()).collect(),
+            preferred
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+        .unwrap();
+    project
+        .characters()
+        .unwrap()
+        .into_iter()
+        .filter(|c| !c.is_narrator)
+        .map(|c| (c.name, c.voice_id))
+        .collect()
+}
+
+#[test]
+fn clone_review_uses_auditioned_voices_and_spreads_the_rest() {
+    let pool = ["clone:a", "clone:b"];
+    let got = clone_voices(&pool, &[(NAMES[0], "clone:b"), (NAMES[1], "clone:a")]);
+    assert_eq!(got[NAMES[0]].as_deref(), Some("clone:b"));
+    assert_eq!(got[NAMES[1]].as_deref(), Some("clone:a"));
+
+    // 只听过一个：另一个避开它已占用的声音。
+    let got = clone_voices(&pool, &[(NAMES[1], "clone:a")]);
+    assert_eq!(got[NAMES[1]].as_deref(), Some("clone:a"));
+    assert_eq!(got[NAMES[0]].as_deref(), Some("clone:b"));
+
+    // 听过的声音已经不可用：改用仍可用的，不写入失效编号。
+    let got = clone_voices(&pool, &[(NAMES[0], "clone:gone")]);
+    let used: std::collections::HashSet<_> = got.values().flatten().map(String::as_str).collect();
+    assert_eq!(used, pool.into_iter().collect());
+
+    assert!(clone_voices(&[], &[]).values().all(Option::is_none));
 }

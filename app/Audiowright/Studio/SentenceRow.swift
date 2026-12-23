@@ -48,7 +48,11 @@ struct SentenceRow: View {
             Text("\(segment.idx + 1)").font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(p.text3).frame(width: 56, alignment: .trailing)
             Group {
-                if store.narrationMode == .multi, segment.kind == .dialogue {
+                if let name = model.casting?.previewSpeaker(segment) {
+                    Label(name, systemImage: "person.badge.clock")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(p.accent)
+                        .lineLimit(1).help("待审核 · \(name)")
+                } else if store.narrationMode == .multi, segment.kind == .dialogue {
                     SpeakerCapsule(store: store, segment: segment)
                 } else {
                     HStack(spacing: 8) {

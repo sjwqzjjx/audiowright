@@ -31,6 +31,8 @@ final class VoiceStudio {
     var message: String?
     var progress: String?
     var cancellable = true
+    /// 离开页面后仍要做完的操作（处理刚录好的声音，取消就丢了）。
+    @ObservationIgnored private var keepsRunning = false
     var health = VoiceVaultHealth()
     @ObservationIgnored private var work: Task<Void, Never>?
     /// 当前这次操作。停止后旧操作即使迟迟不返回，也不能再改界面状态或释放新操作的暂停。
@@ -67,11 +69,12 @@ final class VoiceStudio {
     }
 
     func run(_ title: String, hold: Bool = false, temporary: URL? = nil, cancellable: Bool = true,
-             _ op: @escaping @MainActor () async throws -> Void) {
+             keepsRunning: Bool = false, _ op: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         preview.stop()
         preview.errorText = nil
         self.cancellable = cancellable
+        self.keepsRunning = keepsRunning
         progress = title
         message = nil
         let token = UUID()
@@ -133,9 +136,14 @@ final class VoiceStudio {
         token = UUID()
     }
 
+    /// 离开声音库页面。草稿留着，回来接着做。
+    func leave() {
+        if busy, keepsRunning { preview.stop() } else { stop() }
+    }
+
     func record(_ purpose: VoiceRecorder.Purpose) {
         if let current = recorder.purpose, let url = recorder.finish() {
-            run("正在处理录音…", hold: true, temporary: url) { [self] in
+            run("正在处理录音…", hold: true, temporary: url, keepsRunning: true) { [self] in
                 if current == .statement { try await draft.verify(url, root: root) }
                 else { try await draft.load(url, root: root, recorded: true) }
             }
@@ -165,16 +173,12 @@ final class VoiceStudio {
 }
 
 struct VoiceStudioView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var studio: VoiceStudio
-    init(model: AppModel) { _studio = State(initialValue: VoiceStudio(model)) }
+    let studio: VoiceStudio
 
     var body: some View {
         @Bindable var state = studio
         VStack(spacing: 0) {
-            HStack {
-                Label("声音工作室", systemImage: "waveform").font(.title2.bold())
-                Spacer()
+            PageHeader(title: "声音库") {
                 if let title = studio.progress {
                     ProgressView().controlSize(.small)
                     Text(title)
@@ -187,9 +191,7 @@ struct VoiceStudioView: View {
                 } else if studio.preview.playingID != nil || studio.preview.loadingID != nil {
                     Button("停止试听") { studio.preview.stop() }
                 }
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
-                    .disabled(studio.recorder.purpose != nil)
-            }.padding()
+            }
             Divider()
             HStack(spacing: 0) {
                 List(VoiceStudio.Page.allCases, id: \.self, selection: $state.page) { page in
@@ -211,10 +213,8 @@ struct VoiceStudioView: View {
                 }
             }.disabled(studio.busy || studio.model.switchingVoice || studio.recorder.purpose != nil)
         }
-        .frame(minWidth: 820, idealWidth: 930, minHeight: 580, idealHeight: 660)
-        .interactiveDismissDisabled(studio.recorder.purpose != nil)
         .task { studio.run("读取声音库…") { try await studio.refresh() } }
-        .onDisappear { studio.stop() }
+        .onDisappear { studio.leave() }
         .onChange(of: studio.model.switchingVoice) { _, switching in
             if !switching { studio.run("刷新项目引用…") { try await studio.refresh() } }
         }
@@ -223,6 +223,5 @@ struct VoiceStudioView: View {
             studio.preview.errorText = nil
             if studio.page != .library { studio.message = nil }
         }
-        .voiceSwitchAlert(studio.model)
     }
 }

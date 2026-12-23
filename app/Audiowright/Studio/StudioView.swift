@@ -23,7 +23,10 @@ struct StudioView: View {
                     .padding(.horizontal, 18).padding(.bottom, 8)
                     .transition(.opacity)
             }
-            if store.chapters.isEmpty {
+            if let session = model.mixSession, session.store === store {
+                MixStudio(model: model, session: session)
+                    .id(ObjectIdentifier(session))
+            } else if store.chapters.isEmpty {
                 EmptyProjectView(message: "这个项目里还没有章节。")
             } else {
                 HStack(spacing: 0) {
@@ -39,6 +42,7 @@ struct StudioView: View {
                 StudioStatusLine(store: store)
             }
         }
+        .task(id: model.casting?.previewKey) { await model.casting?.refreshPreview() }
     }
 }
 

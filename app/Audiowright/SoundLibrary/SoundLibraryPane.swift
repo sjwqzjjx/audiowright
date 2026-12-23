@@ -8,6 +8,40 @@ import UniformTypeIdentifiers
 /// 素材、起始句、增益偏移（dB）。写入成功返回音轨 id，失败返回 nil。
 typealias SoundInsert = (SoundAsset, Int64?, Double?) async -> Int64?
 
+struct SoundLibraryPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var generation: Kind?
+    private enum Kind: String, Identifiable {
+        case music, effect
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: "素材库") {
+                PrimaryMenu(title: "生成", systemImage: "waveform.badge.plus") {
+                    Button("生成音效…") { generation = .effect }
+                    Button("生成配乐…") { generation = .music }
+                }
+            }
+            ProjectSounds(model: model, store: nil, anchor: nil, onInsert: nil, onGenerate: nil)
+                .padding(.horizontal, 18).padding(.bottom, 14)
+        }
+        .sheet(item: $generation) { kind in
+            let music = kind == .music
+            GenerationPane(model: model, prompt: "", music: music) { file, version, params in
+                generation = nil
+                Task {
+                    do {
+                        _ = try await SoundLibrary.shared.archive(file, root: SoundLibrary.sharedRoot,
+                                                                  music: music, version: version, params: params)
+                    } catch { model.banner = CoreErrorText.message(error) }
+                }
+            }
+        }
+    }
+}
+
 struct SoundLibraryPane: View {
     let model: AppModel
     let anchor: Int64?
@@ -34,10 +68,11 @@ struct SoundLibraryPane: View {
 
 private struct ProjectSounds: View {
     let model: AppModel
-    let store: ProjectStore
+    let store: ProjectStore?
     let anchor: Int64?
-    let onInsert: SoundInsert
-    let onGenerate: (String, Bool, Int64) -> Void
+    let onInsert: SoundInsert?
+    let onGenerate: ((String, Bool, Int64) -> Void)?
+    private var root: URL { store?.url ?? SoundLibrary.sharedRoot }
     @State private var assets: [SoundAsset] = []
     @State private var query = ""
     @State private var kind = ""
@@ -64,10 +99,12 @@ private struct ProjectSounds: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("素材与建议", selection: $suggestions) {
-                Text("项目素材").tag(false)
-                Text("音效建议").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
+            if store != nil {
+                Picker("素材与建议", selection: $suggestions) {
+                    Text("项目素材").tag(false)
+                    Text("音效建议").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
             HStack {
                 Button("导入…", systemImage: "square.and.arrow.down") {
                     matching = nil
@@ -86,7 +123,7 @@ private struct ProjectSounds: View {
             if let errorMessage {
                 Text(errorMessage).foregroundStyle(.red).font(.callout).textSelection(.enabled)
             }
-            if suggestions {
+            if suggestions, let store, let onInsert, let onGenerate {
                 SoundSuggestionsPane(store: store, anchor: anchor, assets: assets, playing: playing, listen: listen,
                                      onInsert: onInsert, onGenerate: onGenerate)
                     .id(store.selectedChapterID)
@@ -98,7 +135,7 @@ private struct ProjectSounds: View {
                     Text("环境").tag("ambience")
                     Text("音效").tag("sfx")
                 }.pickerStyle(.segmented).labelsHidden()
-                Text("拖入 WAV、MP3 或 M4A。原件与混音音频随项目保存。")
+                Text(store == nil ? "WAV、MP3、M4A · 所有书籍共用" : "WAV、MP3、M4A · 随项目保存")
                     .font(.caption).foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -125,17 +162,18 @@ private struct ProjectSounds: View {
         .onAppear { visible = true }
         .onDisappear { visible = false; stop() }
         .onReceive(NotificationCenter.default.publisher(for: SoundLibrary.changed)) { notification in
-            if notification.object as? URL == store.url { version += 1 }
+            if notification.object as? URL == root { version += 1 }
         }
         .task(id: version) {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let list = try await SoundLibrary.shared.refresh(projectURL: store.url)
+                let list = try await SoundLibrary.shared.refresh(projectURL: root)
                 guard !Task.isCancelled else { return }
                 assets = list
                 errorMessage = nil
                 missing = []
+                guard let store else { return }
                 let project = store.project
                 let refs = try await Task.detached { try VoiceProjectShare.soundReferences(in: project) }.value
                 guard !Task.isCancelled else { return }
@@ -151,9 +189,9 @@ private struct ProjectSounds: View {
             return true
         }
         .sheet(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } })) {
-            if let importing { SoundImportSheet(file: importing, root: store.url, matching: matching) }
+            if let importing { SoundImportSheet(file: importing, root: root, matching: matching) }
         }
-        .sheet(item: $editing) { SoundEditSheet(asset: $0, root: store.url) }
+        .sheet(item: $editing) { SoundEditSheet(asset: $0, root: root) }
         .alert("删除「\(removing?.asset.name ?? "")」？", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { usage in
             Button("删除", role: .destructive) { remove(usage.asset) }
@@ -194,7 +232,7 @@ private struct ProjectSounds: View {
                 if asset.originalHash != nil || SoundPreset.allCases.contains(where: { $0.id == asset.id }) {
                     Button("从项目原件或内置库修复") {
                         Task {
-                            do { _ = try await SoundLibrary.shared.restore(asset, projectURL: store.url) }
+                            do { _ = try await SoundLibrary.shared.restore(asset, projectURL: root) }
                             catch { errorMessage = error.localizedDescription }
                         }
                     }
@@ -203,7 +241,7 @@ private struct ProjectSounds: View {
                     Button("重连音频…") {
                         guard let file = pick(raw: true) else { return }
                         Task {
-                            do { _ = try await SoundLibrary.shared.relink(asset, projectURL: store.url, fileURL: file) }
+                            do { _ = try await SoundLibrary.shared.relink(asset, projectURL: root, fileURL: file) }
                             catch { errorMessage = error.localizedDescription }
                         }
                     }
@@ -216,7 +254,20 @@ private struct ProjectSounds: View {
                            systemImage: playing == asset.id ? "stop.fill" : "play.fill") { listen(asset) }
                     Spacer()
                     manage(asset)
-                    Button("使用素材") { use(asset) }.disabled(inserting)
+                    if store != nil {
+                        Button("使用素材") { use(asset) }.disabled(inserting)
+                    } else if let project = model.project {
+                        Button("加入《\(project.summary.title)》") {
+                            inserting = true
+                            Task {
+                                defer { inserting = false }
+                                do {
+                                    _ = try await SoundLibrary.shared.copyAsset(asset, from: root, to: project.url)
+                                    model.banner = "已加入《\(project.summary.title)》的混音素材"
+                                } catch { errorMessage = error.localizedDescription }
+                            }
+                        }.lineLimit(1).disabled(inserting)
+                    }
                 }
             }
         }
@@ -234,15 +285,19 @@ private struct ProjectSounds: View {
         Task {
             defer { inserting = false }
             do {
-                let current = try await SoundLibrary.shared.verified(asset, projectURL: store.url)
+                let current = try await SoundLibrary.shared.verified(asset, projectURL: root)
                 guard visible else { return }
                 stop()
-                _ = await onInsert(current, nil, nil)
+                _ = await onInsert?(current, nil, nil)
             } catch { errorMessage = error.localizedDescription }
         }
     }
 
     private func confirmRemoval(_ asset: SoundAsset) {
+        guard let store else {
+            removing = SoundUsage(asset: asset, tracks: 0, chapters: [])
+            return
+        }
         let project = store.project, library = assets
         Task {
             do { removing = try await Task.detached { try SoundUsage.read(asset, library: library, project: project) }.value }
@@ -253,7 +308,7 @@ private struct ProjectSounds: View {
     private func remove(_ asset: SoundAsset) {
         if playing == asset.id { stop() }
         Task {
-            do { try await SoundLibrary.shared.remove(asset, projectURL: store.url) }
+            do { try await SoundLibrary.shared.remove(asset, projectURL: root) }
             catch { errorMessage = error.localizedDescription }
         }
     }
@@ -280,7 +335,7 @@ private struct ProjectSounds: View {
         guard !same else { return }
         // 两路声音不叠在一起：先停下正在播的章节和其他试听。
         model.pausePlaybackForAudition()
-        let root = store.url
+        let root = self.root
         playing = asset.id
         playback = Task {
             do {

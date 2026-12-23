@@ -5,16 +5,22 @@ import SwiftUI
 
 /// 侧栏与「前往」菜单共用入口和快捷键。
 enum NavItem: String, CaseIterable, Identifiable {
-    case shelf, voices, studio, queue, mix
+    case shelf, voices, assets
+
+    var destination: AppModel.Nav {
+        switch self {
+        case .shelf: .shelf
+        case .voices: .voices
+        case .assets: .assets
+        }
+    }
     var id: String { rawValue }
 
     var icon: String {
         switch self {
         case .voices: "voice-library"
         case .shelf: "library"
-        case .studio: "text-view"
-        case .queue: "render-queue"
-        case .mix: "music"
+        case .assets: "asset-library"
         }
     }
 
@@ -22,9 +28,7 @@ enum NavItem: String, CaseIterable, Identifiable {
         switch self {
         case .voices: "声音库"
         case .shelf: "书架"
-        case .studio: "制作"
-        case .queue: "渲染队列"
-        case .mix: "对白与混音"
+        case .assets: "素材库"
         }
     }
 
@@ -32,16 +36,14 @@ enum NavItem: String, CaseIterable, Identifiable {
         switch self {
         case .voices: "2"
         case .shelf: "1"
-        case .studio: "3"
-        case .queue: "4"
-        case .mix: "5"
+        case .assets: "3"
         }
     }
 
     var shortcutLabel: String { "⌘" + String(shortcutKey.character) }
 }
 
-/// 左侧整列侧栏：收起按钮 → 搜索 → 主导航 → “工具”（导入书籍 / 导出）→ 底部本机引擎、设置、深浅切换。
+/// 左侧整列侧栏：收起按钮 → 搜索 → 主导航 → 底部本机引擎、设置、深浅切换。
 struct AppSidebar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -54,17 +56,11 @@ struct AppSidebar: View {
             if expanded { SidebarSearch().padding(.bottom, 10) }
             ForEach(NavItem.allCases) { item in
                 SidebarItem(icon: item.icon, title: item.title, shortcut: item.shortcutLabel,
-                            badge: badge(for: item), selected: isSelected(item), expanded: expanded) {
-                    select(item)
+                            selected: model.nav == item.destination || (item == .shelf && model.nav == .studio),
+                            expanded: expanded) {
+                    model.go(item.destination)
                 }
             }
-            sectionLabel("工具")
-            SidebarItem(icon: "import-book", title: "导入书籍", shortcut: "⌘I", selected: model.sheet == .importBook,
-                        expanded: expanded) { model.beginImport() }
-            SidebarItem(icon: "export", title: "导出", shortcut: "⌘E", selected: model.sheet == .export,
-                        expanded: expanded) { model.showExport() }
-                .disabled(!model.hasProject)
-                .help(model.hasProject ? "导出 M4B 有声书" : "先打开一本书")
             Spacer(minLength: 12)
             engineRow
             settingsRow
@@ -87,17 +83,6 @@ struct AppSidebar: View {
         } else {
             Color.clear.frame(height: Metrics.headerHeight).modifier(WindowDragArea())
             toggle.frame(maxWidth: .infinity).padding(.bottom, 8)
-        }
-    }
-
-    @ViewBuilder private func sectionLabel(_ text: String) -> some View {
-        if expanded {
-            Text(text)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(p.text3)
-                .padding(.leading, 10).padding(.top, 18).padding(.bottom, 4)
-        } else {
-            Hairline().padding(.horizontal, 10).padding(.vertical, 12)
         }
     }
 
@@ -132,32 +117,6 @@ struct AppSidebar: View {
         }
     }
 
-    private func badge(for item: NavItem) -> RailBadge? {
-        guard item == .queue, let r = model.renderer else { return nil }
-        if r.failed > 0 { return .alert(Int(r.failed)) }
-        guard r.queued > 0, r.ready < r.queued else { return nil }
-        return .progress(Int(r.fraction * 100))
-    }
-
-    private func isSelected(_ item: NavItem) -> Bool {
-        switch item {
-        case .voices: model.showVoiceStudio
-        case .mix: model.showMixStudio
-        case .queue: model.showQueue
-        case .shelf: model.nav == .shelf && !model.showQueue
-        case .studio: model.nav == .studio && !model.showQueue
-        }
-    }
-
-    private func select(_ item: NavItem) {
-        switch item {
-        case .voices: model.showVoiceStudio = true
-        case .mix: model.openMixStudio()
-        case .queue: model.showQueue.toggle()
-        case .shelf: model.go(.shelf)
-        case .studio: model.go(.studio)
-        }
-    }
 }
 
 /// 侧栏搜索框：⌘K 聚焦，回车把关键词带到书架搜索。

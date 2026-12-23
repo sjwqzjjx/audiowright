@@ -305,11 +305,10 @@ extension AppModel {
 }
 
 extension View {
-    @MainActor func voiceSwitchAlert(_ model: AppModel, host: Bool = false) -> some View {
-        let active = host != model.showVoiceStudio
-        let pending = Binding(get: { active && model.pendingVoiceSwitch != nil },
+    @MainActor func voiceSwitchAlert(_ model: AppModel) -> some View {
+        let pending = Binding(get: { model.pendingVoiceSwitch != nil },
                               set: { if !$0 { model.pendingVoiceSwitch = nil } })
-        let failure = Binding(get: { active && model.voiceFailure != nil },
+        let failure = Binding(get: { model.voiceFailure != nil },
                               set: { if !$0 { model.voiceFailure = nil } })
         return alert("确认切换范围", isPresented: pending, presenting: model.pendingVoiceSwitch) { item in
             Button(item.permanent ? "仍然应用（不能撤销）" : item.proposed == nil ? "应用" : "按新模型重算",

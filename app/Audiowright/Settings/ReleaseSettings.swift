@@ -13,25 +13,27 @@ struct ReleaseSampleButtons: View {
         VStack(alignment: .leading) {
             HStack {
                 ForEach(ReleaseSample.allCases, id: \.rawValue) { sample in
-                    Button(sample.rawValue) {
-                        busy = true
-                        error = nil
-                        let directory = model.settings.projectsDirectory
-                        Task {
-                            defer { busy = false }
-                            do {
-                                let target = await model.settings.renderProfile.resolved().profile.presetKey
-                                let url = try await sample.create(in: directory, profile: target)
-                                model.showSettings = false
-                                await model.open(url: url)
-                            } catch { self.error = error.localizedDescription }
-                        }
-                    }
+                    Button(sample.rawValue) { model.leaveMix { make(sample) } }
                     .disabled(busy || model.isOpening)
                 }
                 if busy { ProgressView().controlSize(.small); Text("正在本机朗读示例…") }
             }
             if let error { Text(error).foregroundStyle(.red) }
+        }
+    }
+
+    private func make(_ sample: ReleaseSample) {
+        busy = true
+        error = nil
+        let directory = model.settings.projectsDirectory
+        Task {
+            defer { busy = false }
+            do {
+                let target = await model.settings.renderProfile.resolved().profile.presetKey
+                let url = try await sample.create(in: directory, profile: target)
+                model.showSettings = false
+                await model.open(url: url)
+            } catch { self.error = error.localizedDescription }
         }
     }
 }

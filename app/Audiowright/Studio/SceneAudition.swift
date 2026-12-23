@@ -204,42 +204,31 @@ struct SceneAudition: View {
 }
 
 extension CastingStore {
-    func auditionVoices(for names: [String]) -> [String: String] {
-        let pool = voiceCatalogFor(localOnly: true)
-        let local = Set(pool.map(\.id))
-        var used = Set(store.characters.compactMap(\.voiceId)).intersection(local)
-        used.insert(store.voiceID)
+    func auditionVoices(for names: [String], fixed: [String]? = nil) -> [String: String] {
+        let pool = fixed ?? VoiceCatalog.assignable(language: store.summary.language)
+        let available = pool.count > 1 ? pool.filter { $0 != store.voiceID } : pool
+        var usage = Dictionary(grouping: store.characters.compactMap(\.voiceId), by: { $0 }).mapValues(\.count)
         var result: [String: String] = [:]
-        for name in names where !name.isEmpty && result[name] == nil {
+        // 先给全书角色排好，再取本次试听的子集，切换场景不改变声音。不要的、并走的角色不占声音。
+        let known = Set((review?.characters ?? []).map(\.name))
+        let gone = rejected.union(acceptedMerges.map(\.from))
+        let roster = (review?.characters ?? []).filter { !gone.contains($0.name) }
+            .sorted { $0.lineCount > $1.lineCount }.map(\.name)
+        for name in roster + names where !name.isEmpty && result[name] == nil {
             let existing = store.characters.first { $0.name == name }
-            if let voice = existing?.voiceId, local.contains(voice) { result[name] = voice; continue }
-            let fresh = review?.characters.first { $0.name == name }
-            let guess = localVoice(for: name)
-            if existing?.isNarrator == true || fresh == nil && existing == nil {
-                result[name] = guess
-                continue
+            if let voice = existing?.voiceId, !voice.hasPrefix("volc:") {
+                result[name] = voice
+            } else if existing?.isNarrator == true || (existing == nil && !known.contains(name)) {
+                result[name] = store.voiceID
+            } else if let voice = available.min(by: { usage[$0, default: 0] < usage[$1, default: 0] }) {
+                result[name] = voice
+                usage[voice, default: 0] += 1
             }
-            let gender = fresh?.gender ?? existing?.gender ?? .unknown
-            let free = pool.filter { !used.contains($0.id) }
-            let id = free.first { $0.id == guess }?.id
-                ?? free.first { $0.gender == gender && $0.languages.contains(store.summary.language) }?.id
-                ?? free.first { $0.gender == gender }?.id
-                ?? free.first { $0.languages.contains(store.summary.language) }?.id
-                ?? guess
-            used.insert(id)
-            result[name] = id
         }
-        return result
+        return result.filter { names.contains($0.key) }
     }
 
     func localVoice(for name: String) -> String {
-        let existing = store.characters.first { $0.name == name }
-        let role = review?.characters.first { $0.name == name }
-        if let id = existing?.voiceId, VoiceCatalog.all.contains(where: { $0.id == id }) { return id }
-        if role == nil, existing == nil || existing?.isNarrator == true {
-            return VoiceCatalog.all.first { $0.id == store.voiceID }?.id ?? VoiceCatalog.defaultID
-        }
-        return CharacterVoices.guess(gender: role?.gender ?? existing?.gender ?? .unknown,
-                                     age: role?.age ?? existing?.age ?? .unknown, language: store.summary.language)
+        auditionVoices(for: [name])[name] ?? store.voiceID
     }
 }

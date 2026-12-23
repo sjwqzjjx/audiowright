@@ -31,6 +31,23 @@ final class SoundLibraryTests: XCTestCase {
         return url
     }
 
+    func testSharedAssetCopyKeepsIndependentOriginalAndLicense() async throws {
+        let source = try project(), book = try project()
+        let library = SoundLibrary.shared
+        let saved = try await library.importFile(projectURL: source, fileURL: fixture(source), name: "雨声",
+                                                 kind: "ambience", tags: ["雨"], license: "自用", shareable: false)
+        let copy = try await library.copyAsset(saved, from: source, to: book)
+        let again = try await library.copyAsset(saved, from: source, to: book)
+        XCTAssertEqual(copy.id, again.id)
+        try await library.remove(saved, projectURL: source)
+        let result = try await library.verified(copy, projectURL: book)
+        XCTAssertEqual(result.fingerprint, saved.fingerprint)
+        XCTAssertEqual(result.license, saved.license)
+        XCTAssertEqual(result.originalHash, saved.originalHash)
+        XCTAssertNil(result.originalProblem)
+        XCTAssertFalse(result.shareable)
+    }
+
     func testOriginalsReopenAndReconnectVerifyBothFingerprints() async throws {
         let root = try project()
         let file = try fixture(root)

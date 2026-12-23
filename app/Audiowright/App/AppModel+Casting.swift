@@ -195,9 +195,9 @@ extension AppModel {
     }
 
     /// 应用审核结果：书切到多人模式，渲染器重启（只在启动时读模式和角色声音）。
-    func applyCasting() async {
+    func applyCasting(vault: VoiceVault = .shared) async {
         guard let casting, let store = project else { return }
-        guard await casting.apply(localOnly: voicesLocalOnly), project === store, self.casting === casting else { return }
+        guard await casting.apply(vault: vault), project === store, self.casting === casting else { return }
         let generateAfterApply = awaitingCastingApply
         awaitingCastingApply = false
         renderer?.finishCastingReview(restarting: true)

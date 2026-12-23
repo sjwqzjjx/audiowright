@@ -19,20 +19,34 @@ struct StudioHeader: View {
             Text(crumb).font(.system(size: 15, weight: .bold)).lineLimit(1)
             Text(countLabel).font(.system(size: 12)).foregroundStyle(p.text3).padding(.leading, 4).padding(.top, 2)
             Spacer(minLength: 12)
+            if !model.editingMix {
+                Button {
+                    model.showInspector = true
+                    model.inspectorTab = .casting
+                } label: { Label("角色库", systemImage: "person.2") }
+                    .buttonStyle(QuietButtonStyle())
+                Button {
+                    if let chapter = store.selectedChapterID {
+                        model.mixSession = MixSession(store: store, chapter: chapter)
+                    }
+                } label: { Label("对白与混音", systemImage: "waveform") }
+                    .buttonStyle(QuietButtonStyle())
+                    .disabled(store.selectedChapterID == nil)
+            }
             Button { refining = true } label: {
                 Label("精修", systemImage: "slider.horizontal.3")
             }
             .buttonStyle(QuietButtonStyle()).keyboardShortcut("e", modifiers: [.command, .option])
             .help("编辑历史、场景、词典和表演（⌥⌘E）")
             .sheet(isPresented: $refining) { EditingWorkspace(store: store).environment(model) }
-            Button { model.beginImport() } label: {
-                HStack(spacing: 5) { AWIcon("import-book", size: 14); Text("导入") }
-            }
-            .buttonStyle(QuietButtonStyle()).help("导入书稿（⌘I）")
+            Button { model.showExport() } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }.buttonStyle(QuietButtonStyle()).help("导出有声书（⌘E）")
             IconButton(systemName: "sidebar.right", help: "显示 / 隐藏检查器（⌥⌘I）", active: model.showInspector) {
                 model.showInspector.toggle()
             }
             moreMenu
+            QueueButton()
         }
         .font(.system(size: 15))
         .padding(.horizontal, 18)
@@ -54,7 +68,6 @@ struct StudioHeader: View {
     private var moreMenu: some View {
         Menu {
             Button("导出有声书…") { model.showExport() }
-            Button("打开渲染队列") { model.showQueue = true }
             Divider()
             Button(model.settings.isDark ? "切换到浅色" : "切换到深色") { model.settings.isDark.toggle() }
             Divider()

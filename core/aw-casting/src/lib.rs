@@ -55,5 +55,5 @@ mod apply;
 
 pub use apply::{
     ReviewDecision, apply_review, apply_review_at_version, apply_review_with_corrections,
-    discard_casting, same_rule_pattern_segments, segment_rule_candidate,
+    apply_with_assignment, discard_casting, same_rule_pattern_segments, segment_rule_candidate,
 };

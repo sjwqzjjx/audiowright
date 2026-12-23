@@ -71,6 +71,7 @@ private struct DialogueEditor: View {
             }
             if scene == nil {
                 ContentUnavailableView("本章暂无连续台词", systemImage: "text.bubble")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if let scene, DialogueProject.hasMarkers(scene.rows) {
                     HStack {

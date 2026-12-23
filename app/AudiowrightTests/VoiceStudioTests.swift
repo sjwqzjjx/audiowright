@@ -114,6 +114,21 @@ final class VoiceStudioTests: XCTestCase {
         studio.stop()
     }
 
+    /// 离开声音库页面：录音处理做完再停，其他操作照常取消。
+    func testLeavingPageKeepsRecordingWork() async throws {
+        let tmp = try TempDir("aw-studio")
+        defer { withExtendedLifetime(tmp) {} }
+        let studio = makeStudio(tmp)
+        studio.run("正在处理录音…", keepsRunning: true) { try await Task.sleep(for: .seconds(30)) }
+        studio.leave()
+        XCTAssertTrue(studio.busy)
+        studio.stop()
+        XCTAssertFalse(studio.busy, "用户点取消仍然有效")
+        studio.run("读取声音库…") { try await Task.sleep(for: .seconds(30)) }
+        studio.leave()
+        XCTAssertFalse(studio.busy)
+    }
+
     /// 写入声音库不打断：窗口关掉后在后台做完。
     func testStopDoesNotInterruptWrites() async throws {
         let tmp = try TempDir("aw-studio")

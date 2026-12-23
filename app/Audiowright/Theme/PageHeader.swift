@@ -20,10 +20,37 @@ struct PageHeader<Trailing: View>: View {
             }
             Spacer(minLength: 12)
             trailing()
+            QueueButton()
         }
         .padding(.horizontal, 18)
         .frame(height: Metrics.headerHeight)
         .modifier(WindowDragArea())
+    }
+}
+
+struct QueueButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        Button { model.showQueue.toggle() } label: {
+            HStack(spacing: 5) {
+                AWIcon("render-queue", size: 16)
+                if let renderer = model.renderer {
+                    if renderer.failed > 0 {
+                        Text("\(renderer.failed)").foregroundStyle(p.red)
+                    } else if renderer.queued > renderer.ready {
+                        Text(Format.percent(renderer.fraction)).foregroundStyle(p.text2)
+                    }
+                }
+            }
+            .font(.system(size: 12).monospacedDigit())
+            .fixedSize()
+        }
+        .buttonStyle(QuietButtonStyle())
+        .keyboardShortcut("4", modifiers: .command)
+        .accessibilityLabel("渲染队列")
+        .help("渲染队列（⌘4）")
     }
 }
 

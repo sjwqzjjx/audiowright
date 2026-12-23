@@ -625,15 +625,39 @@ impl Project {
             local_only: options.local_only,
             catalog: aw_casting::voice_catalog(),
         };
-        let decision = aw_casting::ReviewDecision {
-            rejected_characters: decision.rejected_characters,
-            accepted_merges: decision
-                .accepted_merges
-                .into_iter()
-                .map(|m| (m.from, m.into))
-                .collect(),
-        };
+        let decision = decision.into();
         let s = aw_casting::apply_review_at_version(&p, &decision, &ctx, &corrections, version)?;
+        Ok(ApplyCastingResult {
+            created_characters: s.created,
+            updated_segments: s.updated_segments,
+            voices_assigned: s.voices_assigned,
+        })
+    }
+
+    /// 只从当前声音库分配固定版本。空库时保留未绑定状态。
+    /// `preferred`：审核列表里的角色名 → 试听用过的声音，仍可用就原样写入，听到的就是配上的。
+    pub fn apply_clone_review(
+        &self,
+        decision: CastingDecision,
+        corrections: std::collections::HashMap<i64, String>,
+        version: i64,
+        voices: Vec<String>,
+        preferred: std::collections::HashMap<String, String>,
+    ) -> Result<ApplyCastingResult, CastingError> {
+        let p = self.lock()?;
+        let narrator = p.default_voice_id()?;
+        let preferred = preferred
+            .into_iter()
+            .filter(|(_, id)| id.starts_with("clone:") && voices.contains(id))
+            .collect();
+        let s = aw_casting::apply_with_assignment(
+            &p,
+            &decision.into(),
+            &corrections,
+            version,
+            &preferred,
+            &|roles, _| assign_clones(roles, &voices, narrator.as_deref()),
+        )?;
         Ok(ApplyCastingResult {
             created_characters: s.created,
             updated_segments: s.updated_segments,
@@ -645,4 +669,51 @@ impl Project {
     pub fn discard_casting(&self) -> Result<(), CastingError> {
         Ok(aw_casting::discard_casting(&*self.lock()?)?)
     }
+}
+
+impl From<CastingDecision> for aw_casting::ReviewDecision {
+    fn from(decision: CastingDecision) -> Self {
+        Self {
+            rejected_characters: decision.rejected_characters,
+            accepted_merges: decision
+                .accepted_merges
+                .into_iter()
+                .map(|m| (m.from, m.into))
+                .collect(),
+        }
+    }
+}
+
+/// 优先使用未被本书占用的声音，同一批按台词数和角色编号稳定排序。
+fn assign_clones(
+    roles: &[aw_project::VoiceCandidate],
+    voices: &[String],
+    narrator: Option<&str>,
+) -> Vec<(i64, String)> {
+    let mut pool: Vec<_> = voices
+        .iter()
+        .filter(|id| id.starts_with("clone:"))
+        .collect();
+    if pool.is_empty() {
+        return Vec::new();
+    }
+    if pool.len() > 1 {
+        pool.retain(|id| Some(id.as_str()) != narrator);
+    }
+    let mut usage = std::collections::HashMap::<&str, usize>::new();
+    for id in roles.iter().filter_map(|r| r.voice_id.as_deref()) {
+        *usage.entry(id).or_default() += 1;
+    }
+    let mut result = Vec::new();
+    for role in roles.iter().filter(|r| r.voice_id.is_none()) {
+        if let Some(id) = pool
+            .iter()
+            .copied()
+            .min_by_key(|id| usage.get(id.as_str()).copied().unwrap_or_default())
+        {
+            *usage.entry(id).or_default() += 1;
+            result.push((role.id, id.clone()));
+        }
+    }
+    result
 }

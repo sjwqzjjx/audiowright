@@ -7,7 +7,7 @@ import AWInferenceProtocol
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 宿主只为已采纳的建议展示。打开面板和试听都不会生成或写入素材库。
+/// 打开面板和试听都不会生成或写入素材库。
 struct GenerationPane: View {
     let model: AppModel
     private let mode: GenerationMode

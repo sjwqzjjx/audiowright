@@ -4,7 +4,6 @@
 import AppKit
 import SwiftUI
 
-/// 设置面板：盖在主窗口上的模态面板（⌘, / 侧栏“设置”打开，Esc 或右上角 × 关闭）。
 /// 左侧带图标的分类列表，右侧是成组的圆角卡片。
 struct SettingsPanel: View {
     @Environment(AppModel.self) private var model
@@ -22,7 +21,7 @@ struct SettingsPanel: View {
                 }
             }
         }
-        .frame(width: 840, height: 640)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(p.text)
         .tint(p.accent)
     }
@@ -47,6 +46,7 @@ struct SettingsPanel: View {
         HStack {
             Text(model.settingsTab.title).font(.system(size: 15, weight: .bold))
             Spacer()
+            QueueButton()
             Button { model.showSettings = false } label: {
                 Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(p.text2).frame(width: 28, height: 28).contentShape(Rectangle())

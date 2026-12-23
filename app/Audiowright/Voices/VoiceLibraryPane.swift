@@ -21,7 +21,7 @@ struct VoiceLibraryPane: View {
 
     var body: some View {
         HStack {
-            Text("本机声音 · \(studio.records.count) 个版本").font(.headline)
+            Text("固定克隆声音 · \(studio.records.count) 个版本").font(.headline)
             Spacer()
             Button("导入声音包…") { inspect() }
             Button("录音克隆") { studio.page = .clone }
@@ -31,6 +31,9 @@ struct VoiceLibraryPane: View {
         if studio.records.isEmpty {
             ContentUnavailableView("还没有保存的声音", systemImage: "waveform",
                                    description: Text("录制一段独白、导入已获授权的声音包，或用描述设计新声音。"))
+                // 滚动列表整体左对齐，空状态要自己撑满宽度才能居中。
+                .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
         } else {
             ForEach(studio.records) { item in
                 Button { studio.selected = item.id } label: {
@@ -95,6 +98,7 @@ struct VoiceLibraryPane: View {
         }
         Text("声音包是明文 ZIP，包含原始文件、参考音、文字稿和授权材料。仅向许可范围内的接收人分享。")
             .font(.callout).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: studio.records.isEmpty ? .center : .leading)
             .alert("撤销相关声音的使用许可？", isPresented: presence($revoking), presenting: revoking) { item in
                 Button("撤销并删除本机材料", role: .destructive) { revoke(item, erasing: true) }
                 Button("仅撤销，保留材料", role: .destructive) { revoke(item, erasing: false) }

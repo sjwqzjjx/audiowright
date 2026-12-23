@@ -57,7 +57,7 @@ final class EditingSessionTests: XCTestCase {
         casting.undoSwap()
         XCTAssertTrue(casting.corrections.isEmpty)
         casting.stageSwap(swap, version: version)
-        let applied = await casting.apply(localOnly: true)
+        let applied = await casting.apply()
         XCTAssertTrue(applied, casting.error ?? "")
         XCTAssertEqual(casting.previewChapter, chapter)
         let p = store.project
@@ -110,7 +110,7 @@ final class EditingSessionTests: XCTestCase {
         try await waitUntil("重选完成") { casting.phase == .review && casting.reviewVersion != version }
         let second = try await ProjectStore.open(url: url)
         try second.project.setSpokenText(id: XCTUnwrap(store.segments.last).id, text: "人工读法")
-        let applied = await casting.apply(localOnly: true)
+        let applied = await casting.apply()
         XCTAssertFalse(applied)
         XCTAssertEqual(casting.phase, .review)
         await casting.cancel()

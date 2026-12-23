@@ -66,6 +66,133 @@ final class CastingFlowTests: XCTestCase {
 
     // MARK: - 选角
 
+    func testShelfReturnsToExistingBookAndCasting() async throws {
+        let (model, store) = try await open()
+        let casting = try XCTUnwrap(model.casting)
+        let chapter = store.selectedChapterID
+        XCTAssertEqual(NavItem.allCases.map(\.destination), [.shelf, .voices, .assets])
+        model.go(.voices)
+        model.showQueue = true
+        model.go(.shelf)
+        XCTAssertFalse(model.showQueue)
+        model.openFromShelf(try XCTUnwrap(model.recents.items.first))
+        XCTAssertEqual(model.nav, .studio)
+        XCTAssertTrue(model.casting === casting)
+        XCTAssertTrue(model.project === store)
+        XCTAssertEqual(store.selectedChapterID, chapter)
+    }
+
+    /// 审核时听到的声音就是应用后写入的声音，拒绝角色、声音库换了顺序也一样。
+    func testAppliedVoicesMatchAudition() async throws {
+        let (m, store) = try await open()
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        try await waitUntil("选角跑完") { casting.phase == .review }
+        let vault = VoiceVault(root: tmp.url.appendingPathComponent("声音库"))
+        for i in 1...3 {
+            _ = try vault.save(name: "声音\(i)", language: "zh", source: "录音.wav", original: Data("录音\(i)".utf8),
+                               pcm: Data(repeating: UInt8(0x3c + i), count: 9600), transcript: "雨夜",
+                               consent: .authorized(owner: "李", license: "测试", proof: Data("授权".utf8)))
+        }
+        let records = try vault.list().sorted { $0.id > $1.id }
+        VoiceCatalog.update(records)
+        defer { VoiceCatalog.update([]) }
+        let names = ["林舟", "苏晚"]
+        let heard = casting.auditionVoices(for: names)
+        XCTAssertEqual(Set(heard.values).count, 2)
+        XCTAssertTrue(heard.values.allSatisfy { $0.hasPrefix("clone:") })
+        VoiceCatalog.update(records.reversed())
+        XCTAssertEqual(casting.auditionVoices(for: names), heard, "刷新声音库不能换掉已经听过的声音")
+        await m.applyCasting(vault: vault)
+        XCTAssertEqual(casting.phase, .idle, casting.error ?? "")
+        for name in names {
+            XCTAssertEqual(store.characters.first { $0.name == name }?.voiceId, heard[name], name)
+        }
+    }
+
+    func testRejectedRoleDoesNotOccupyVoice() async throws {
+        let (m, _) = try await open()
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        try await waitUntil("选角跑完") { casting.phase == .review }
+        let first = try XCTUnwrap(casting.review?.characters.first { $0.existingId == nil }?.name)
+        let other = first == "林舟" ? "苏晚" : "林舟"
+        let pool = ["clone:a", "clone:b"]
+        XCTAssertEqual(casting.auditionVoices(for: [other], fixed: pool), [other: "clone:b"])
+        casting.toggleReject(first)
+        XCTAssertEqual(casting.auditionVoices(for: [other], fixed: pool), [other: "clone:a"])
+    }
+
+    // MARK: - 离开页面
+
+    func testRecordingBlocksLeavingAndDraftSurvives() async throws {
+        let (m, _) = try await open()
+        m.go(.voices)
+        let studio = m.voiceStudio
+        studio.draft.name = "小雨"
+        studio.recorder.start(.sample)
+        for leave in [{ m.go(.shelf) }, { m.openSettings() }, { m.beginImport() }] {
+            m.banner = nil
+            leave()
+            XCTAssertEqual(m.nav, .voices)
+            XCTAssertNil(m.sheet)
+            XCTAssertNotNil(m.banner, "要说明为什么不能离开")
+        }
+        studio.recorder.discard()
+        m.go(.shelf)
+        XCTAssertEqual(m.nav, .shelf)
+        m.go(.voices)
+        XCTAssertTrue(m.voiceStudio === studio)
+        XCTAssertEqual(m.voiceStudio.draft.name, "小雨")
+    }
+
+    func testOpeningAnotherBookAsksAboutMixDrafts() async throws {
+        let (m, store) = try await open()
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        try TestSound.add(to: store, at: try XCTUnwrap(store.segments.first?.id), name: "甲")
+        let session = MixSession(store: store, chapter: chapter)
+        await session.reload()
+        m.mixSession = session
+        let clip = try XCTUnwrap(session.clips.first)
+        var draft = session.draft(for: clip)
+        draft.settings.gainDb = -20
+        session.keep(draft, for: clip)
+
+        var moved = 0
+        m.leaveMix { moved += 1 }
+        XCTAssertEqual(moved, 0, "有未应用的修改时先问")
+        XCTAssertNotNil(m.mixExit)
+        m.mixExit = nil
+        XCTAssertEqual(session.drafts.count, 1, "取消后修改还在")
+
+        m.leaveMix { moved += 1 }
+        await m.finishMixExit(try XCTUnwrap(m.mixExit), applying: true)
+        XCTAssertEqual(moved, 1)
+        XCTAssertNil(m.mixExit)
+        XCTAssertEqual(try store.project.mixClips(chapterId: chapter).first?.settings.gainDb, -20)
+
+        let applied = try XCTUnwrap(session.clips.first)
+        draft = session.draft(for: applied)
+        draft.settings.pan = 1
+        session.keep(draft, for: applied)
+        m.leaveMix { moved += 1 }
+        await m.finishMixExit(try XCTUnwrap(m.mixExit), applying: false)
+        XCTAssertEqual(moved, 2)
+        XCTAssertTrue(session.drafts.isEmpty)
+        XCTAssertEqual(try store.project.mixClips(chapterId: chapter).first?.settings.pan, applied.settings.pan)
+
+        session.busy = true
+        m.leaveMix { moved += 1 }
+        XCTAssertEqual(moved, 2, "正在写入或导出时不换书")
+        XCTAssertNotNil(m.banner)
+        session.busy = false
+
+        let token = CancelToken()
+        session.cancellation = token
+        await m.closeProject()
+        XCTAssertTrue(token.isCancelled(), "关闭项目要取消分轨导出")
+    }
+
     func testCastingRunsToReviewAndApplySwitchesToMulti() async throws {
         let (m, store) = try await open()
         XCTAssertEqual(store.narrationMode, .single)
@@ -75,11 +202,24 @@ final class CastingFlowTests: XCTestCase {
         let review = try XCTUnwrap(casting.review)
         XCTAssertEqual(Set(review.characters.filter { $0.existingId == nil }.map(\.name)), ["林舟", "苏晚"])
         XCTAssertEqual(m.renderer?.state == .paused, false, "选角结束后渲染器应继续")
+        let vault = VoiceVault(root: tmp.url.appendingPathComponent("声音库"))
+        let saved = try vault.save(name: "小雨", language: "zh", source: "录音.wav", original: Data("录音".utf8),
+                                   pcm: Data(repeating: 0x3e, count: 9600), transcript: "雨夜",
+                                   consent: .authorized(owner: "李", license: "测试", proof: Data("授权".utf8)))
+        await casting.refreshPreview()
+        let lines = try store.project.segments(chapterId: XCTUnwrap(store.selectedChapterID), offset: 0, limit: 100)
+        let preview = try XCTUnwrap(lines.first { casting.previewSpeaker($0) == "林舟" })
         casting.toggleReject("林舟")
-        await m.applyCasting()
+        XCTAssertNil(casting.previewSpeaker(preview))
+        await m.applyCasting(vault: vault)
         XCTAssertEqual(casting.phase, .idle)
         XCTAssertEqual(store.narrationMode, .multi)
-        XCTAssertTrue(store.characters.contains { $0.name == "苏晚" && $0.voiceId != nil })
+        XCTAssertEqual(store.characters.first { $0.name == "苏晚" }?.voiceId, saved.id)
+        XCTAssertNil(casting.previewSpeaker(preview))
+        let url = store.url
+        await m.closeProject()
+        await m.open(url: url)
+        XCTAssertEqual(m.project?.characters.first { $0.name == "苏晚" }?.voiceId, saved.id)
         XCTAssertFalse(store.characters.contains { $0.name == "林舟" })
     }
 

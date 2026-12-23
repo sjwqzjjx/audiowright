@@ -37,7 +37,42 @@ actor SoundLibrary {
         }
     }
 
+    static let sharedRoot = URL.applicationSupportDirectory
+        .appending(path: "Audiowright/SoundLibrary", directoryHint: .isDirectory)
+
+    /// 将素材复制给书籍，后续删除或编辑公共素材不影响已有音轨。
+    func copyAsset(_ asset: SoundAsset, from source: URL, to target: URL) throws -> SoundAsset {
+        let current = try verified(asset, projectURL: source)
+        if let same = try load(projectURL: target).first(where: { SoundReference($0) == SoundReference(current) }) {
+            return try verified(same, projectURL: target)
+        }
+        let directory = try SoundFiles.folder(target)
+        var assets = try SoundFiles.index(directory)
+        guard !assets.contains(where: { $0.id == current.id }) else { throw SoundError.stale }
+        func copy(_ file: URL, to destination: URL, hash: String) throws {
+            let temp = directory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try FileManager.default.copyItem(at: file, to: temp)
+            guard try SoundFiles.digest(temp) == hash else { throw SoundError.mismatch }
+            try publish(temp, at: destination, hash: hash)
+        }
+        try copy(current.rawURL(in: source), to: current.rawURL(in: target), hash: current.fingerprint)
+        if let hash = current.originalHash, current.originalProblem == nil {
+            let original = hash + ".original"
+            try copy(SoundFiles.folder(source).appendingPathComponent(original),
+                     to: directory.appendingPathComponent(original), hash: hash)
+        }
+        try check(current, root: target)
+        assets.append(current)
+        try SoundFiles.save(assets, in: directory)
+        NotificationCenter.default.post(name: Self.changed, object: target)
+        return current
+    }
+
     func load(projectURL: URL) throws -> [SoundAsset] {
+        if projectURL == Self.sharedRoot {
+            try FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
+        }
         let directory = try SoundFiles.folder(projectURL)
         var assets = try SoundFiles.index(directory)
         let count = assets.count
@@ -157,6 +192,18 @@ actor SoundLibrary {
                     matching: SoundReference? = nil) throws -> SoundAsset {
         try store(projectURL, file: fileURL, name: name, kind: kind, tags: tags,
                   license: license, credit: credit, shareable: shareable, generation: nil, matching: matching)
+    }
+
+    func archive(_ file: URL, root: URL, music: Bool, version: String, params: String,
+                 fallback: String = "") throws -> SoundAsset {
+        defer { try? FileManager.default.removeItem(at: file) }
+        let options = try JSONSerialization.jsonObject(with: Data(params.utf8)) as? [String: Any]
+        let prompt = options?["prompt"] as? String ?? fallback
+        let name = prompt.isEmpty ? (music ? "新配乐" : "新音效") : String(prompt.prefix(50))
+        return try addGenerated(projectURL: root, fileURL: file, name: name, kind: music ? "music" : "sfx",
+                                prompt: prompt, modelVersion: version, parameters: ["json": params],
+                                seed: (options?["seed"] as? NSNumber)?.uint64Value,
+                                license: "本机生成，分享前请核对模型许可")
     }
 
     func addGenerated(projectURL: URL, fileURL: URL, name: String, kind: String, prompt: String,

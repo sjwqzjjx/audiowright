@@ -34,6 +34,24 @@ enum VoiceCatalog {
 
     private static let custom = VoiceOptions()
     static var all: [VoiceOption] { builtins + custom.read() }
+    static func fixed(_ records: [VoiceRecord], language: String) -> [VoiceRecord] {
+        records.filter { $0.isUsable && $0.id.hasPrefix("clone:") }.sorted {
+            if ($0.language == language) != ($1.language == language) { return $0.language == language }
+            return $0.id < $1.id
+        }
+    }
+
+    static func fixedChoices(language: String) -> [VoiceOption] {
+        ordered(for: language).filter { $0.id.hasPrefix("clone:") }
+    }
+
+    /// 自动分配用的顺序，与 `fixed` 一致，不随声音库列表的显示顺序变化。
+    static func assignable(language: String) -> [String] {
+        let voices = fixedChoices(language: language)
+        return voices.filter { $0.language == language }.map(\.id).sorted()
+            + voices.filter { $0.language != language }.map(\.id).sorted()
+    }
+
     static func update(_ records: [VoiceRecord]) {
         custom.update(records.filter(\.isUsable).map {
             VoiceOption(id: $0.id, name: $0.name, detail: "声音库 · 第 \($0.revision) 版",

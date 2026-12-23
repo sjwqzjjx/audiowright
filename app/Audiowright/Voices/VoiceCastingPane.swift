@@ -46,19 +46,30 @@ struct VoiceCastingPane: View {
     @State private var reconsider = Set<Int64>()
     @State private var role: Int64?
     @State private var old = ""
-    @State private var voice = VoiceCatalog.defaultID
+    @State private var voice = ""
     private var model: AppModel { studio.model }
     private var choices: [VoiceOption] {
-        VoiceCatalog.choices(language: model.project?.summary.language ?? "zh", localOnly: model.voicesLocalOnly)
+        VoiceCatalog.fixedChoices(language: model.project?.summary.language ?? "zh")
     }
 
     var body: some View {
-        if let store = model.project {
+        if choices.isEmpty {
+            VStack {
+                ContentUnavailableView("暂无可用的克隆声音", systemImage: "waveform")
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("前往声音库") { studio.page = .library }
+            }
+            .frame(maxWidth: .infinity)
+            .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
+        } else if let store = model.project {
             Text("全书试配 · \(store.summary.title)").font(.title3.bold())
             if store.narrationMode == .single {
                 Text("当前为单人朗读。切换为多人演播后，角色声音才会生效。").foregroundStyle(.secondary)
             }
             manual(store)
+                .onChange(of: choices, initial: true) { _, items in
+                    if !items.contains(where: { $0.id == voice }) { voice = items.first?.id ?? "" }
+                }
             Divider()
             let bound = store.characters.filter { !$0.isNarrator && $0.voiceId != nil }
             if !bound.isEmpty {
@@ -126,8 +137,7 @@ struct VoiceCastingPane: View {
 
     private func compare(_ store: ProjectStore) {
         let project = store.project
-        var voices = voiceCatalog().filter { $0.engine == .local }
-        voices += studio.records.filter(\.isUsable).map {
+        let voices = VoiceCatalog.fixed(studio.records, language: store.summary.language).map {
             VoiceInfo(id: $0.id, engine: .local, displayName: $0.name, gender: .unknown, age: .unknown,
                       languages: [$0.language], style: $0.name, supportsEmotion: false)
         }

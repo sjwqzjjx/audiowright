@@ -57,6 +57,26 @@ pub fn apply_review_at_version(
     corrections: &HashMap<i64, String>,
     version: i64,
 ) -> Result<ApplyStats, CastingError> {
+    apply_with_assignment(
+        project,
+        decision,
+        corrections,
+        version,
+        &HashMap::new(),
+        &|c, relations| assign_voices_with_relations(c, ctx, relations),
+    )
+}
+
+/// 由调用方提供已验证的固定声音编号，随审核结果在同一事务内写入。
+/// `preferred` 按审核列表里的角色名给出已经听过的声音，其余角色交给 `assign`。
+pub fn apply_with_assignment(
+    project: &Project,
+    decision: &ReviewDecision,
+    corrections: &HashMap<i64, String>,
+    version: i64,
+    preferred: &HashMap<String, String>,
+    assign: &impl Fn(&[aw_project::VoiceCandidate], &[(i64, i64, u32, u32)]) -> Vec<(i64, String)>,
+) -> Result<ApplyStats, CastingError> {
     let _lock = acquire(project.path())?;
     match job_status(project)? {
         Some(job) if job.state == CastingState::PendingReview => {}
@@ -71,12 +91,7 @@ pub fn apply_review_at_version(
     }
     let plan = build_plan(project, decision, corrections)?;
     let corrected = corrections.keys().copied().collect();
-    Ok(project.apply_checked_review(
-        &plan,
-        &|c, relations| assign_voices_with_relations(c, ctx, relations),
-        &corrected,
-        version,
-    )?)
+    Ok(project.apply_checked_review(&plan, assign, preferred, &corrected, version)?)
 }
 
 /// 用户同时接受了 A→B 和 B→A（或更长的环）：拒绝应用，否则这些角色都会从计划里消失。

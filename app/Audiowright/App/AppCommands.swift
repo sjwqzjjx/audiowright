@@ -22,7 +22,7 @@ struct AppCommands: Commands {
         }
         CommandMenu("前往") {
             ForEach(NavItem.allCases) { item in
-                Button(item.title) { go(item) }
+                Button(item.title) { model.go(item.destination) }
                     .keyboardShortcut(item.shortcutKey, modifiers: .command)
             }
             Divider()
@@ -63,16 +63,6 @@ struct AppCommands: Commands {
                 .keyboardShortcut("l", modifiers: [.command, .shift])
             Button(model.showInspector ? "隐藏检查器" : "显示检查器") { model.showInspector.toggle() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-        }
-    }
-
-    private func go(_ item: NavItem) {
-        switch item {
-        case .mix: model.openMixStudio()
-        case .voices: model.showVoiceStudio = true
-        case .queue: model.showQueue.toggle()
-        case .shelf: model.go(.shelf)
-        case .studio: model.go(.studio)
         }
     }
 

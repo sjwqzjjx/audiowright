@@ -7,7 +7,11 @@ import SwiftUI
 /// 书架上对一个项目能做的事：打开、在访达中显示、从书架移除（不删文件）。
 extension AppModel {
     func openFromShelf(_ item: RecentProject) {
-        Task { await open(recent: item) }
+        if currentRecentID == item.id, project != nil {
+            go(.studio)
+            return
+        }
+        leaveMix { [self] in Task { await open(recent: item) } }
     }
 
     func revealInFinder(_ item: RecentProject) {

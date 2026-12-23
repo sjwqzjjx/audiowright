@@ -73,7 +73,7 @@ impl Project {
         plan: &ApplyPlan,
         assign: &AssignVoices<'_>,
     ) -> Result<ApplyStats, ProjectError> {
-        self.apply_plan(plan, &|chars, _| assign(chars), None, None)
+        self.apply_plan(plan, &|chars, _| assign(chars), &HashMap::new(), None, None)
     }
 
     /// 审核层已把人工指定的角色写入计划；这里在同一事务内校验草稿、保存并锁定。
@@ -83,23 +83,26 @@ impl Project {
         assign: &AssignWithRelations<'_>,
         corrected: &HashSet<i64>,
     ) -> Result<ApplyStats, ProjectError> {
-        self.apply_plan(plan, assign, Some(corrected), None)
+        self.apply_plan(plan, assign, &HashMap::new(), Some(corrected), None)
     }
 
+    /// `preferred`：`PlanCharacter::key` → 审核时已经听过的声音，先于 `assign` 写入。
     pub fn apply_checked_review(
         &self,
         plan: &ApplyPlan,
         assign: &AssignWithRelations<'_>,
+        preferred: &HashMap<String, String>,
         corrected: &HashSet<i64>,
         version: i64,
     ) -> Result<ApplyStats, ProjectError> {
-        self.apply_plan(plan, assign, Some(corrected), Some(version))
+        self.apply_plan(plan, assign, preferred, Some(corrected), Some(version))
     }
 
     fn apply_plan(
         &self,
         plan: &ApplyPlan,
         assign: &AssignWithRelations<'_>,
+        preferred: &HashMap<String, String>,
         review: Option<&HashSet<i64>>,
         expected: Option<i64>,
     ) -> Result<ApplyStats, ProjectError> {
@@ -200,7 +203,16 @@ impl Project {
                 .collect::<Vec<_>>(),
         )?;
         clear_casting(&tx, self.book_id)?;
-        stats.voices_assigned = assign_voices(&tx, self.book_id, assign, review.is_some())?;
+        let chosen: HashMap<i64, &String> = preferred
+            .iter()
+            .filter_map(|(key, voice)| Some((*ids.get(key.as_str())?, voice)))
+            .collect();
+        stats.voices_assigned = assign_voices(
+            &tx,
+            self.book_id,
+            &|roles, relations| assign_after_chosen(roles, relations, &chosen, assign),
+            review.is_some(),
+        )?;
         tx.commit()?;
         Ok(stats)
     }
@@ -477,6 +489,32 @@ fn voice_relations(
         .collect();
     result.sort_unstable();
     Ok(result)
+}
+
+/// 先写入已经选定的声音，再让 `assign` 在避开它们的前提下分配其余角色。
+fn assign_after_chosen(
+    roles: &[VoiceCandidate],
+    relations: &[VoiceRelation],
+    chosen: &HashMap<i64, &String>,
+    assign: &AssignWithRelations<'_>,
+) -> Vec<(i64, String)> {
+    let fixed: Vec<(i64, String)> = roles
+        .iter()
+        .filter(|r| r.voice_id.is_none())
+        .filter_map(|r| Some((r.id, (*chosen.get(&r.id)?).clone())))
+        .collect();
+    let filled: Vec<VoiceCandidate> = roles
+        .iter()
+        .map(|r| VoiceCandidate {
+            voice_id: r
+                .voice_id
+                .clone()
+                .or_else(|| chosen.get(&r.id).map(|v| (*v).clone())),
+            ..r.clone()
+        })
+        .collect();
+    let rest = assign(&filled, relations);
+    fixed.into_iter().chain(rest).collect()
 }
 
 fn assign_voices(

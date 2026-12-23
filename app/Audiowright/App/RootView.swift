@@ -4,17 +4,16 @@
 import SwiftUI
 
 /// 主窗口骨架：左侧整列侧栏 + 当前页面（每页自带页头）。
-/// 渲染队列是盖在页面上的抽屉；设置和导入向导是盖在整个窗口上的模态面板（背景变暗虚化）。
+/// 渲染队列是盖在页面上的抽屉；导入和导出是盖在整个窗口上的模态面板（背景变暗虚化）。
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
 
     private var modalOpen: Bool {
-        model.showSettings || model.sheet != nil || model.castingConsentHost != nil || model.costConfirm != nil
+        model.sheet != nil || model.castingConsentHost != nil || model.costConfirm != nil
     }
 
     var body: some View {
-        @Bindable var state = model
         let _ = model.voiceLibraryVersion
         ZStack {
             HStack(spacing: 0) {
@@ -29,14 +28,8 @@ struct RootView: View {
             .disabled(modalOpen)
             modals
         }
-        .sheet(isPresented: $state.showVoiceStudio) { VoiceStudioView(model: model) }
-        .sheet(isPresented: $state.showMixStudio) {
-            // 会话在窗口打开时按当时的章节建一次，之后选中的章变了也不重建，未应用的参数不丢。
-            if let store = model.project, let chapter = store.selectedChapterID {
-                MixStudio(model: model, store: store, chapter: chapter).id(ObjectIdentifier(store))
-            }
-        }
-        .voiceSwitchAlert(model, host: true)
+        .voiceSwitchAlert(model)
+        .mixExitDialog(model)
         .task {
             let voices = await Task.detached { (try? VoiceVault.shared.list()) ?? [] }.value
             VoiceCatalog.update(voices)
@@ -50,7 +43,6 @@ struct RootView: View {
         .animation(.spring(duration: 0.35), value: model.showQueue)
         .animation(.spring(duration: 0.35), value: model.showInspector)
         .animation(.spring(duration: 0.3), value: model.railExpanded)
-        .animation(.easeOut(duration: 0.2), value: model.showSettings)
         .animation(.easeOut(duration: 0.2), value: model.sheet)
         .animation(.easeInOut(duration: 0.2), value: model.nav)
     }
@@ -58,6 +50,9 @@ struct RootView: View {
     @ViewBuilder private var page: some View {
         switch model.nav {
         case .shelf: ShelfView()
+        case .voices: VoiceStudioView(studio: model.voiceStudio)
+        case .assets: SoundLibraryPage()
+        case .settings: SettingsPanel()
         case .studio:
             if let store = model.project {
                 StudioView(store: store)
@@ -68,11 +63,7 @@ struct RootView: View {
     }
 
     @ViewBuilder private var modals: some View {
-        if model.showSettings {
-            ModalLayer(tapToClose: true, onClose: { model.showSettings = false }) {
-                SettingsPanel()
-            }
-        } else if model.sheet == .importBook, let store = model.importStore {
+        if model.sheet == .importBook, let store = model.importStore {
             ModalLayer(onClose: { model.closeImport() }) {
                 ImportWizard(store: store)
             }

@@ -28,9 +28,16 @@ extension AppModel {
 
     /// 书架右键“导出…”：先打开这本书，再弹面板。
     func exportFromShelf(_ item: RecentProject) {
-        Task {
-            await open(recent: item)
-            if project != nil { showExport() }
+        if currentRecentID == item.id, project != nil {
+            go(.studio)
+            showExport()
+            return
+        }
+        leaveMix { [self] in
+            Task {
+                await open(recent: item)
+                if project != nil { showExport() }
+            }
         }
     }
 

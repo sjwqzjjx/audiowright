@@ -20,7 +20,11 @@ struct CastingPanel: View {
                     ReviewPanel(store: store, casting: casting, review: review)
                 }
             }
-            CollapsibleSection(title: "角色", trailing: "\(store.characters.count)") { CharacterList(store: store) }
+            if VoiceCatalog.fixedChoices(language: store.summary.language).isEmpty {
+                Button("声音库暂无可用克隆，去添加", systemImage: "waveform.badge.plus") { model.go(.voices) }
+                    .buttonStyle(.link)
+            }
+            CollapsibleSection(title: "本书角色库", trailing: "\(store.characters.count)") { CharacterList(store: store) }
         }
     }
 
@@ -245,7 +249,7 @@ private struct ReviewPanel: View {
             }
             Spacer(minLength: 4)
             if let sample = c.sampleSegmentId {
-                let voice = CharacterVoices.guess(gender: c.gender, age: c.age, language: store.summary.language)
+                let voice = casting.localVoice(for: c.name)
                 AuditionButton(isPlaying: model.voicePreview.playingID == "review-\(c.name)", size: 26,
                                help: "用 \(c.displayName) 的一句台词试听") {
                     Task { await CharacterVoices.audition(model: model, store: store, segmentID: sample, voiceID: voice,
@@ -412,13 +416,14 @@ private struct CharacterList: View {
             HStack(spacing: 6) {
                 DropdownField(title: c.isNarrator || c.voiceId != nil ? voice.name : "跟随旁白（\(voice.name)）",
                               ball: p.role(voice.colorIndex),
-                              items: VoiceCatalog.choices(language: store.summary.language, localOnly: model.voicesLocalOnly),
+                              items: VoiceCatalog.fixedChoices(language: store.summary.language),
                               label: { "\($0.name) · \($0.detail)" }) { v in
                     Task {
                         await model.previewSwitch(c.isNarrator ? .narrator(voiceId: v.id)
                                                   : .character(characterId: c.id, voiceId: v.id))
                     }
                 }
+                .disabled(VoiceCatalog.fixedChoices(language: store.summary.language).isEmpty)
                 let held = model.renderer?.isHeldForCasting == true
                 AuditionButton(isPlaying: model.voicePreview.playingID == key, size: 30,
                                help: voice.isCloud ? "云端声音不能在本机试听"
@@ -446,14 +451,6 @@ enum CharacterVoices {
         model.voicePreview.toggle(voiceID: voiceID, language: store.summary.language, text: text, key: key)
     }
 
-    /// 还没配声音的新角色：按性别、年龄挑一个本机声音试听。
-    static func guess(gender: Gender, age: AgeGroup, language: String) -> String {
-        let local = voiceCatalogFor(localOnly: true)
-        let pool = local.filter { $0.languages.first == language }
-        let list = pool.isEmpty ? local : pool
-        return (list.first { $0.gender == gender && $0.age == age } ?? list.first { $0.gender == gender } ?? list.first)?.id
-            ?? VoiceCatalog.defaultID
-    }
 }
 
 extension Gender {

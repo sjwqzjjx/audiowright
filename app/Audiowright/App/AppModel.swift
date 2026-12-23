@@ -10,7 +10,7 @@ import Observation
 @Observable
 @MainActor
 final class AppModel {
-    enum Nav: String { case shelf, studio }
+    enum Nav: String { case shelf, studio, voices, assets, settings }
 
     enum Sheet: String, Identifiable {
         case importBook, export
@@ -27,14 +27,21 @@ final class AppModel {
     /// 队列抽屉；打开时渲染器才查队列（查询较重）。
     var showQueue = false { didSet { renderer?.queueVisible = showQueue } }
     var sheet: Sheet?
-    var showSettings = false
-    var showVoiceStudio = false
-    var showMixStudio = false
-
-    func openMixStudio() {
-        guard project?.selectedChapterID != nil else { banner = "请先打开一本书并选择章节"; return }
-        showMixStudio = true
+    var showSettings: Bool {
+        get { nav == .settings }
+        set {
+            // 不在设置页时“关闭设置”不能把人带去别的页面
+            guard newValue || nav == .settings else { return }
+            go(newValue ? .settings : previousPage)
+        }
     }
+    private var previousPage: Nav = .shelf
+    /// 声音库页面的状态。跟着 App 走，离开页面不丢没保存的草稿。
+    @ObservationIgnored private(set) lazy var voiceStudio = VoiceStudio(self)
+    var mixSession: MixSession?
+    /// 换书前等用户决定怎么处理未应用的混音修改。
+    var mixExit: MixExit?
+    var editingMix: Bool { mixSession != nil }
     var voiceLibraryVersion = 0
     var pendingVoiceSwitch: PendingVoiceSwitch? { didSet { holdSwitchedCloudLines() } }
     /// 用户已点应用、切换还没做完：确认框关了也继续扣住受影响的云端句。
@@ -111,8 +118,9 @@ final class AppModel {
         }
         // 判断选角接口是否在本机要用本机名；完整名单会查 DNS，放到后台先取好
         LocalMachineNames.prefetch()
-        // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）
-        nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
+        // 首次启动打开书架；之后回到上次的页面（书不会自动打开，所以制作页改回书架）
+        let initial: Nav = settings.launchToShelf ? .shelf : (settings.lastNav.flatMap(Nav.init(rawValue:)) ?? .shelf)
+        nav = initial == .studio ? .shelf : initial
         voicePreview.blockedReason = { [weak self] in
             self?.renderer?.isHeldForCasting == true ? "选角进行中，合成已暂停，暂时不能试听" : nil
         }
@@ -151,7 +159,9 @@ final class AppModel {
     }
 
     func go(_ nav: Nav) {
+        guard nav == .voices || !blockedByRecording() else { return }
         showQueue = false
+        if nav == .settings, self.nav != .settings { previousPage = self.nav }
         self.nav = nav
     }
 }

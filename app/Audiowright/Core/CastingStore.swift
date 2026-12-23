@@ -26,6 +26,54 @@ final class CastingStore {
     /// 已跑过却改了正文、或新打开了朗读，需要重新选角的章（按书中顺序）。只在暂停 / 待审核时有意义。
     private(set) var redoChapters: [Int64] = []
     private(set) var review: CastingReview?
+    struct PreviewKey: Equatable {
+        let chapter: Int64?
+        let phase: Phase
+        let batches: UInt32
+        let stale: Bool
+    }
+
+    var previewKey: PreviewKey {
+        let chapter = store.selectedChapterID
+        return PreviewKey(chapter: chapter, phase: phase, batches: done,
+                          stale: chapter.map(redoChapters.contains) ?? false)
+    }
+
+    private var draftChapter: Int64?
+    private var draftSpeakers: [Int64: String] = [:]
+
+    /// 只读取当前章。切章或放弃选角后，迟到的查询结果不能覆盖新的正文。
+    func refreshPreview() async {
+        let key = previewKey
+        let run = generation
+        guard let chapter = key.chapter, key.phase != .idle, !key.stale, !closed else {
+            draftSpeakers = [:]
+            draftChapter = nil
+            return
+        }
+        let project = store.project
+        do {
+            let names = try await Task.detached { try project.draftSpeakers(chapterId: chapter) }.value
+            guard !closed, !Task.isCancelled, run == generation, key == previewKey else { return }
+            draftChapter = chapter
+            draftSpeakers = names
+        } catch {
+            if !Task.isCancelled, run == generation, key == previewKey { self.error = CoreErrorText.message(error) }
+        }
+    }
+
+    func previewSpeaker(_ line: SegmentInfo) -> String? {
+        guard !line.speakerLocked, phase != .idle, line.chapterId == draftChapter,
+              line.chapterId == store.selectedChapterID, !redoChapters.contains(line.chapterId) else { return nil }
+        if let corrected = corrections[line.id] { return corrected }
+        guard var name = draftSpeakers[line.id], !rejected.contains(name) else { return nil }
+        var seen = Set<String>()
+        while seen.insert(name).inserted, let merge = acceptedMerges.first(where: { $0.from == name }) {
+            name = merge.into
+        }
+        return name
+    }
+
     var chapterOnly = false
     var reviewConflicts = false
     private var taskScope: CastingScope?
@@ -375,6 +423,8 @@ final class CastingStore {
 
     private func reset() {
         generation += 1
+        draftChapter = nil
+        draftSpeakers = [:]
         risks = []
         corrections = [:]
         metrics = nil
@@ -558,18 +608,22 @@ final class CastingStore {
     }
 
     /// 应用审核结果：建角色、改说话人与情绪、给没有声音的角色配声音；书切到多人模式。
-    func apply(localOnly: Bool) async -> Bool {
+    func apply(vault: VoiceVault = .shared) async -> Bool {
         guard !applying, phase == .review, review != nil, let version = reviewVersion, redoChapters.isEmpty else { return false }
         applying = true
         defer { applying = false }
         let changes = corrections
         let decision = CastingDecision(rejectedCharacters: Array(rejected).sorted(),
                                        acceptedMerges: Array(acceptedMerges))
-        let options = VoiceAssignOptions(narratorVoiceId: nil, localOnly: localOnly)
+        let language = store.summary.language
+        // 把审核时试听的声音一起交给核心，听到的就是配上的
+        let heard = auditionVoices(for: review?.characters.map(\.name) ?? [])
         let project = store.project
         do {
             lastApplied = try await Task.detached {
-                try project.applyReviewAtVersion(decision: decision, options: options, corrections: changes, version: version)
+                let voices = VoiceCatalog.fixed(try vault.list(), language: language)
+                return try project.applyCloneReview(decision: decision, corrections: changes,
+                                                    version: version, voices: voices.map(\.id), preferred: heard)
             }.value
             let finished = metrics
             reviewDuration = reviewBegan?.duration(to: .now)

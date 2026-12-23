@@ -16,16 +16,14 @@ struct MixStudio: View {
     }
 
     let model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var session: MixSession
+    @Bindable var session: MixSession
     @State private var page = Page.sounds
     @State private var generation: Request?
     @State private var replacement: MixClip?
     @State private var confirmClose = false
 
-    init(model: AppModel, store: ProjectStore, chapter: Int64) {
-        self.model = model
-        _session = State(initialValue: MixSession(store: store, chapter: chapter))
+    private func dismiss() {
+        if model.mixSession === session { model.mixSession = nil }
     }
 
     var body: some View {
@@ -50,14 +48,13 @@ struct MixStudio: View {
                 Spacer()
                 if session.busy { ProgressView().controlSize(.small) }
                 if let cancel = session.cancellation { Button("取消导出") { cancel.cancel() } }
-                Button("完成") {
+                Button("返回正文") {
                     if session.drafts.isEmpty { dismiss() } else { confirmClose = true }
                 }.keyboardShortcut(.cancelAction).disabled(session.busy)
             }
         }
         .padding(20)
-        .frame(minWidth: 860, idealWidth: 1000, maxWidth: 1280, minHeight: 550, idealHeight: 690, maxHeight: 850)
-        .interactiveDismissDisabled(session.busy || !session.drafts.isEmpty)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog("有 \(session.drafts.count) 条音轨的修改还没应用", isPresented: $confirmClose) {
             Button("应用并关闭") {
                 Task {
@@ -82,7 +79,6 @@ struct MixStudio: View {
             await session.reload()
         }
         .onDisappear {
-            session.cancellation?.cancel()
             model.player?.setMixEditing(false)
         }
         .sheet(item: $generation) { request in
@@ -159,15 +155,9 @@ struct MixStudio: View {
     }
 
     private func archive(_ request: Request, _ url: URL, _ version: String, _ params: String) async {
-        defer { try? FileManager.default.removeItem(at: url) }
         do {
-            let options = try JSONSerialization.jsonObject(with: Data(params.utf8)) as? [String: Any]
-            let prompt = options?["prompt"] as? String ?? request.prompt
-            let seed = (options?["seed"] as? NSNumber)?.uint64Value
-            let asset = try await SoundLibrary.shared.addGenerated(
-                projectURL: session.store.url, fileURL: url, name: String(prompt.prefix(50)),
-                kind: request.music ? "music" : "sfx", prompt: prompt, modelVersion: version,
-                parameters: ["json": params], seed: seed, license: "本机生成，分享前请核对模型许可")
+            let asset = try await SoundLibrary.shared.archive(url, root: session.store.url, music: request.music,
+                                                               version: version, params: params, fallback: request.prompt)
             await session.insert(asset, at: request.segment)
             page = .tracks
         } catch { session.error = CoreErrorText.message(error) }
