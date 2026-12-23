@@ -3,3 +3,6 @@ Copyright 2026 The Audiowright Authors
 
 This product is licensed under the Apache License, Version 2.0.
 See the LICENSE file for the full license text.
+
+Third-party components and their licenses are listed in
+app/Audiowright/Legal/ThirdPartyNotices.txt, which is also bundled with the app.

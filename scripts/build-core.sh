@@ -34,9 +34,24 @@ LIB="$TARGET_DIR/$TARGET/$PROFILE/libaw_ffi.a"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# 把主目录、仓库和 crate 源码的绝对路径换成固定前缀，成品里不留开发机的用户名和目录。
+# 只作用于这一次带 --target 的编译，不影响 cargo test / clippy 的缓存。后面的映射优先。
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+SEP=$'\x1f'
+REMAP="--remap-path-prefix=$HOME=/home${SEP}--remap-path-prefix=$CARGO_HOME_DIR=/cargo${SEP}--remap-path-prefix=$ROOT=/audiowright"
+REMAP="$REMAP${SEP}--remap-path-prefix=$(rustc --print sysroot)=/rust"
+# 目录名里有所用镜像的域名，先取齐依赖再逐个映射。
+(cd "$CORE" && cargo fetch --quiet --target "$TARGET")
+for dir in "$CARGO_HOME_DIR"/registry/src/*/; do
+  [ -d "$dir" ] || continue
+  REMAP="$REMAP${SEP}--remap-path-prefix=${dir%/}=/crates"
+done
+CMAP="-ffile-prefix-map=$HOME=/home -ffile-prefix-map=$CARGO_HOME_DIR=/cargo -ffile-prefix-map=$ROOT=/audiowright"
+
 echo "==> cargo build ($PROFILE)"
 # shellcheck disable=SC2086  # PROFILE_FLAG 为空时不能传空字符串参数
-(cd "$CORE" && cargo build -p aw-ffi --target "$TARGET" $PROFILE_FLAG)
+(cd "$CORE" && CARGO_ENCODED_RUSTFLAGS="$REMAP" CFLAGS_aarch64_apple_darwin="$CMAP" \
+  cargo build -p aw-ffi --target "$TARGET" $PROFILE_FLAG)
 
 echo "==> 生成 Swift 绑定"
 (cd "$CORE" && cargo run --quiet -p uniffi-bindgen -- \

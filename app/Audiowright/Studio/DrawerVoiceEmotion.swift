@@ -59,8 +59,7 @@ struct DrawerVoiceEmotion: View {
         return DropdownField(title: title, ball: p.role(current.colorIndex), items: items,
                              label: { $0.map { "\($0.name) · \($0.detail)" } ?? follow }) { v in
             Task {
-                await store.setVoiceOverride(segment.id, v?.id)
-                model.afterEdit()
+                await model.previewSwitch(.segment(segmentId: segment.id, voiceId: v?.id))
             }
         }
     }

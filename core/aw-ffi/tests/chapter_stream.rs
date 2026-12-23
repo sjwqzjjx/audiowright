@@ -14,6 +14,7 @@ fn pull(stream: &ChapterStream, max_ms: u32) -> (Vec<f32>, AudioBlock) {
     let mut expected_start = None;
     loop {
         let b = stream.next_block(max_ms).expect("拉流");
+        assert_eq!(b.channels, 1);
         if let Some(s) = expected_start {
             assert_eq!(b.start_ms, s, "时间戳不连续");
         }
@@ -308,4 +309,17 @@ fn mixed_rate_prefix_resume_remaps_the_played_frames() {
         prefix.len() * 2 + resumed.pcm_f32le.len() / 4
     );
     assert_eq!(stream.next_block(1000).unwrap().state, BlockState::End);
+}
+
+#[test]
+fn seek_beyond_end_clamps_to_the_last_frame_without_overflow() {
+    let f = create();
+    let ch = narrated(&f)[0].id;
+    ready_chapter(&f, ch, &[]);
+    let t = f.project.chapter_timeline(ch).unwrap();
+    let stream = ChapterStream::open(f.project.clone(), ch, u64::MAX).unwrap();
+    let end = stream.next_block(125).unwrap();
+    assert_eq!(end.state, BlockState::End);
+    assert_eq!(end.start_ms, t.duration_ms);
+    assert_eq!(end.end_ms, t.duration_ms);
 }

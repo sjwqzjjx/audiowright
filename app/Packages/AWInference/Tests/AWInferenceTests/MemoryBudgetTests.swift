@@ -8,15 +8,15 @@ import AWInferenceProtocol
 struct MemoryBudgetTests {
     @Test(arguments: [
         (4096, nil, ModelID.qwen3CustomVoice0_6B, 1),
-        (4599, nil, .qwen3CustomVoice0_6B, 1),
-        (4600, nil, .qwen3CustomVoice1_7B, 1),
+        (4855, nil, .qwen3CustomVoice0_6B, 1),
+        (4856, nil, .qwen3CustomVoice1_7B, 1),
         (8192, nil, .qwen3CustomVoice1_7B, 1),
         (16384, nil, .qwen3CustomVoice1_7B, 2),
         (32768, nil, .qwen3CustomVoice1_7B, 2),
         (100000, nil, .qwen3CustomVoice1_7B, 2),
         (2000, nil, .qwen3CustomVoice0_6B, 1),
         (32768, .qwen3CustomVoice0_6B, .qwen3CustomVoice0_6B, 2),
-        (4096, .qwen3CustomVoice1_7B, .qwen3CustomVoice1_7B, 1),
+        (4096, .qwen3CustomVoice1_7B, .qwen3CustomVoice1_7B, 0),
     ] as [(Int, ModelID?, ModelID, Int)])
     func plans(limit: Int, requested: ModelID?, model: ModelID, lanes: Int) {
         #expect(MemoryBudget.plan(limitMB: limit, requested: requested) == LanePlan(modelID: model, lanes: lanes))

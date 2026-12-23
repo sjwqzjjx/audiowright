@@ -29,6 +29,14 @@ struct ExportForm: View {
                 }
             }
             splitNote
+            if exporter.hasMix {
+                LabeledField(label: "成品") {
+                    SegmentPicker(options: ExportVersionChoice.allCases, selection: $exporter.version, label: \.title)
+                }
+                Text("混音含配乐、环境声和音效。标准响度以人声为准，加配乐不改变人声大小；ACX 和播客按整份成品分别测量。两版章标一致。")
+                    .font(.system(size: 11.5)).foregroundStyle(p.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             warnings
             LoudnessField(exporter: exporter)
             HStack(alignment: .top, spacing: 16) {
@@ -65,13 +73,15 @@ struct ExportForm: View {
                 }
             }
         }
+        .task(id: exporter.rangeChapters.map(\.id)) { await exporter.refreshMixAvailability() }
     }
 
     /// 说明素材与成品的采样率可以不同。
     private var formatNote: String {
         let rate = "保留素材原始采样率，不同采样率的章节可合并导出为 \(exporter.settings.sampleRate.title)。"
-        let channels = ExportController.channelNote(channels: exporter.settings.channels,
-                                                    loudness: exporter.settings.loudness)
+        let channels = exporter.hasMix && exporter.settings.channels == .mono && exporter.version != .voice
+            ? "单声道会合并左右声道，选立体声可保留声像。"
+            : ExportController.channelNote(channels: exporter.settings.channels, loudness: exporter.settings.loudness)
         let top = exporter.bitrates.max().map { "，此格式最高 \($0) kbps" } ?? ""
         return rate + channels + "音质选项按编码器实际支持的码率列出\(top)。"
     }

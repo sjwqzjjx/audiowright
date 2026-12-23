@@ -75,7 +75,10 @@ impl From<rusqlite::Error> for ProjectError {
         }
         match e.sqlite_error_code() {
             Some(C::NotADatabase | C::DatabaseCorrupt) => {
-                Self::Corrupt("项目数据库无法识别或已损坏".into())
+                // 磁盘被拔掉后读到的是空内容，SQLite 也报损坏，见 `Project::explain`
+                Self::Corrupt(
+                    "项目数据库无法识别或已损坏（如果在外置盘上，请确认磁盘已连接，再关闭并重新打开工程）".into(),
+                )
             }
             Some(C::PermissionDenied | C::CannotOpen) => Self::PermissionDenied,
             Some(C::DiskFull) => Self::StorageFull,

@@ -6,12 +6,12 @@
 use std::collections::hash_map::Entry;
 use std::time::{Duration, Instant};
 
-use aw_project::{CloudOutcome, JobState, ProjectError, ReadyInfo};
+use aw_project::{CloudOutcome, JobState, ProjectError, ReadyInfo, RenderManifest};
 use aw_text::sys_error::{io_message, storage_fault};
 
 use crate::engine::SynthError;
 use crate::events::{CloudPauseReason, RenderEvent};
-use crate::key::EngineKind;
+use crate::key::{EngineKind, artifact_key};
 use crate::scheduler::{Job, Outcome, RequestId, Scheduler};
 use crate::throttle::Verdict;
 
@@ -67,13 +67,13 @@ impl Scheduler {
             engine: flight.engine,
             at: flight.started,
         };
-        self.apply(key, flight.profile, sent, &flight.jobs, outcome, charge_id)
+        self.apply(key, flight.manifest, sent, &flight.jobs, outcome, charge_id)
     }
 
     fn apply(
         &mut self,
         key: String,
-        profile: String,
+        mut manifest: RenderManifest,
         sent: Sent,
         jobs: &[Job],
         outcome: Outcome,
@@ -82,7 +82,12 @@ impl Scheduler {
         let (error, max_attempts) = match outcome {
             Err(_) => return self.reset_jobs(jobs),
             Ok(Ok(audio)) => {
-                let written = self.cache.write(&key, audio.sample_rate, &audio.pcm_f32le);
+                manifest.model_id = audio.model_id;
+                manifest.render_key =
+                    artifact_key(key, &manifest.model_profile, &manifest.model_id);
+                let written =
+                    self.cache
+                        .write(&manifest.render_key, audio.sample_rate, &audio.pcm_f32le);
                 drop(audio.pcm_f32le);
                 // 成功就计费。缓存写入失败时，在同一事务里保留已扣款的同键保护。
                 if let Some(id) = charge_id {
@@ -97,10 +102,15 @@ impl Scheduler {
                 }
                 match written {
                     Ok(ms) => {
+                        if let Err(error) = self.project.save_render_manifest(&manifest) {
+                            self.reset_jobs(jobs)?;
+                            return Err(error);
+                        }
+                        self.fallbacks.note(&manifest);
                         let info = ReadyInfo {
-                            render_key: Some(key),
-                            model_id: Some(audio.model_id),
-                            model_profile: Some(profile),
+                            render_key: Some(manifest.render_key),
+                            model_id: Some(manifest.model_id),
+                            model_profile: Some(manifest.model_profile),
                             duration_ms: ms,
                         };
                         // 某句写回失败仍处理其余句子，最后向调度循环报告首个错误。

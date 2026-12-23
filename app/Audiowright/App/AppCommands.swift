@@ -68,6 +68,8 @@ struct AppCommands: Commands {
 
     private func go(_ item: NavItem) {
         switch item {
+        case .mix: model.openMixStudio()
+        case .voices: model.showVoiceStudio = true
         case .queue: model.showQueue.toggle()
         case .shelf: model.go(.shelf)
         case .studio: model.go(.studio)

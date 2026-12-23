@@ -110,7 +110,7 @@ enum CoreErrorText {
 
     private static func exportMessage(_ e: ExportError) -> String {
         switch e {
-        case .NotReady(let m, _, _), .TooManyChapters(let m), .Nothing(let m), .TooLarge(let m), .Encoder(let m),
+        case .NotReady(let m, _, _), .MixIssues(let m, _), .TooManyChapters(let m), .Nothing(let m), .TooLarge(let m), .Encoder(let m),
              .Audio(let m, _), .Io(let m), .Cancelled(let m), .Invalid(let m), .Project(let m):
             return m
         }

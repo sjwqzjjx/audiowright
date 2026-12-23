@@ -1,0 +1,48 @@
+{
+  "ace": {
+    "repository": "https://github.com/ServeurpersoCom/acestep.cpp",
+    "commit": "dea01b490beb0a58dfd6d4b8d37bfb8392236176",
+    "license": "MIT",
+    "files": {
+      "ace-lm": {
+        "sha256": "ffbf2392178875daabe46e3c4e1991904d432cdc7bb840c667403c387107874e",
+        "minos": "27.2"
+      },
+      "ace-synth": {
+        "sha256": "a437bc5a372a1f16c8607cdb7b63bbea5a0da87865e2e5ddf29e6eec530e67f3",
+        "minos": "27.2"
+      },
+      "libggml-base.1.dylib": {
+        "sha256": "c8849b4e941f9879fd3ffd1e5d68072a0dead38d437f300a66a560c634722573",
+        "minos": "27.2"
+      },
+      "libggml-blas.1.dylib": {
+        "sha256": "d4996a0fab3bb0987be1c3840256085d4e83d532931cd2946205f4f80cb86d6a",
+        "minos": "27.2"
+      },
+      "libggml-cpu.1.dylib": {
+        "sha256": "dbe8360f14237b303290901eb3c2b1f86a2799e888ed7ec0af64c92302dbda6b",
+        "minos": "27.2"
+      },
+      "libggml-metal.1.dylib": {
+        "sha256": "35e6b21977842203a3301c77f8d1cac7f729ead2fe651746e68b6532716ff565",
+        "minos": "27.2"
+      },
+      "libggml.1.dylib": {
+        "sha256": "f07ebc69c25c27c1c1520eb3c1e43215a105e7614ec9531b36d1925fb994e4d1",
+        "minos": "27.2"
+      }
+    }
+  },
+  "sfx": {
+    "repository": "spikes/InferenceSpikes（sfx-spike），依赖 https://github.com/xocialize/moss-soundeffect-mlx-swift",
+    "commit": "e5178ffa6dd0ee07417567ad3caf3884aeda2006",
+    "license": "Apache-2.0",
+    "files": {
+      "sfx-spike": {
+        "sha256": "9503654ea03a5e0c0f9ad8ae2bef4a39586fa53c04b460e4c1afd187d0bba181",
+        "minos": "14.0"
+      }
+    }
+  }
+}

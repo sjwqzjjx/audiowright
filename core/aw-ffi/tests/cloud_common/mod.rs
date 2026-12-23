@@ -94,6 +94,8 @@ pub fn config() -> RendererConfig {
         voice_id_default: "qwen3:vivian".into(),
         lookahead: 8,
         model_profile: "fake-small".into(),
+        clone_model_profile: None,
+        held_cloud: Vec::new(),
         start_paused: false,
         cloud_paused: false,
     }

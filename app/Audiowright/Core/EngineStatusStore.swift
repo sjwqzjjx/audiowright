@@ -55,6 +55,9 @@ final class EngineStatusStore {
         switch id {
         case .qwen3CustomVoice0_6B: "Qwen3-TTS 0.6B"
         case .qwen3CustomVoice1_7B: "Qwen3-TTS 1.7B"
+        case .base06B: "Qwen3-TTS Base 0.6B"
+        case .base17B: "Qwen3-TTS Base 1.7B"
+        case .voiceDesign17B: "Qwen3-TTS VoiceDesign 1.7B"
         }
     }
 }

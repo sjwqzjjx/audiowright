@@ -26,6 +26,9 @@ final class AacFrameEncoderAdapter: AacFrameEncoder, @unchecked Sendable {
     func encode(pcmF32le: Data) throws -> [Data] {
         try lock.withLock {
             let current = try Self.current(encoder)
+            guard pcmF32le.count.isMultiple(of: MemoryLayout<Float>.size * current.channels) else {
+                throw EncoderError.Failed(message: "交错 PCM 缺少完整声道帧")
+            }
             return try Self.wrap { try current.encode(Self.floats(pcmF32le)) }
         }
     }

@@ -101,7 +101,8 @@ struct ExportDoneView: View {
     }
 }
 
-/// 导出失败：原因；未就绪时列出句子（可跳过去）、排队合成；超 255 章时给“改用每卷 / 每章”。
+/// 导出失败：原因；未就绪时列出句子（可跳过去）、排队合成；超 255 章时给“改用每卷 / 每章”；
+/// 有音轨放不进成品时列出音轨，可照样导出。
 struct ExportFailedView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -114,9 +115,15 @@ struct ExportFailedView: View {
             Text(failure.message).font(.system(size: 14, weight: .semibold)).multilineTextAlignment(.center)
                 .frame(maxWidth: 560).fixedSize(horizontal: false, vertical: true)
             if !failure.unready.isEmpty { unreadyList }
+            if !failure.mixIssues.isEmpty { mixIssueList }
             HStack(spacing: 10) {
                 if failure.suggestSplit {
                     Button("改用\(exporter.suggestedSplit.title)") { exporter.applySuggestedSplit() }
+                        .buttonStyle(GhostButtonStyle())
+                }
+                if !failure.mixIssues.isEmpty {
+                    Button("返回") { exporter.backToForm() }.buttonStyle(GhostButtonStyle())
+                    Button("仍然导出，这些音轨静音") { exporter.start(acceptMixIssues: true) }
                         .buttonStyle(GhostButtonStyle())
                 }
                 if failure.unreadyTotal > 0 {
@@ -132,6 +139,23 @@ struct ExportFailedView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.elevated.opacity(0.97))
+    }
+
+    private var mixIssueList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(failure.mixIssues, id: \.clipId) { issue in
+                    HStack(alignment: .top, spacing: 8) {
+                        AWIcon("status-needs-review", size: 13).foregroundStyle(p.amber)
+                        Text(issue.message).font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(p.hover))
+                }
+            }
+        }
+        .frame(width: 560).frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
     }
 
     private var unreadyList: some View {

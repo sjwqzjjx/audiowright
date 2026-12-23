@@ -50,6 +50,30 @@ final class ServiceEndpoint: NSObject, InferenceServiceXPC, Sendable {
         }
     }
 
+    func generate(_ request: Data, reply: @escaping (Data?, Data?, Data?) -> Void) {
+        let box = Reply(callback: reply)
+        guard let decoded = try? JSONDecoder().decode(GenerationRequest.self, from: request) else {
+            fail(box, InferenceError(.invalidRequest, "生成请求无法解析"))
+            return
+        }
+        guard let scheduler, let directory = Bundle.main.executableURL?.deletingLastPathComponent() else {
+            fail(box, InferenceError(.modelLoadFailed, "推理服务未安装完整"))
+            return
+        }
+        Task {
+            do throws(InferenceError) {
+                let output = try await scheduler.generate(decoded, tools: GenerationTools(directory: directory))
+                guard let metadata = Self.encode(output.metadata) else {
+                    self.fail(box, InferenceError(.synthesisFailed, "生成参数编码失败"))
+                    return
+                }
+                box.callback(output.wav, metadata, nil)
+            } catch {
+                self.fail(box, error)
+            }
+        }
+    }
+
     func cancel(requestID: String) {
         guard let scheduler else { return }
         Task { await scheduler.cancel(id: requestID) }
@@ -88,6 +112,28 @@ final class ServiceEndpoint: NSObject, InferenceServiceXPC, Sendable {
             return
         }
         Task { box.callback(await scheduler.unloadIdleWorkers()) }
+    }
+
+    func holdMemory(requestID: String, peakMB: Int, reply: @escaping (_ error: Data?) -> Void) {
+        let box = Reply(callback: reply)
+        // 没有调度者就没有 TTS 进程，不会抢内存。
+        guard let scheduler else {
+            box.callback(nil)
+            return
+        }
+        Task {
+            do throws(InferenceError) {
+                try await scheduler.holdMemory(id: requestID, peakMB: peakMB)
+                box.callback(nil)
+            } catch {
+                box.callback(Self.encode(error) ?? Data())
+            }
+        }
+    }
+
+    func releaseMemory(requestID: String) {
+        guard let scheduler else { return }
+        Task { await scheduler.releaseMemory(id: requestID) }
     }
 
     // MARK: - 编码

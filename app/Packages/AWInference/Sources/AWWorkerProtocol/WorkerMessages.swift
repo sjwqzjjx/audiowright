@@ -14,13 +14,28 @@ public struct WorkerJob: Codable, Sendable, Equatable {
     /// 情绪指令；nil 表示平静（旧消息没有这个字段，解码为 nil）。
     public var instruct: String?
 
-    public init(id: String, text: String, voice: String, language: String, seed: UInt64, instruct: String? = nil) {
+    /// 帧编码时参考录音单独走二进制负载，文字稿和设计描述留在头部。
+    public var referencePCM: Data?
+    public var referenceText: String?
+    public var designPrompt: String?
+
+    public init(request: SynthesisRequest) {
+        self.init(id: request.id, text: request.text, voice: request.voice, language: request.language,
+                  seed: request.seed, instruct: request.instruct, referencePCM: request.referencePCM,
+                  referenceText: request.referenceText, designPrompt: request.designPrompt)
+    }
+
+    public init(id: String, text: String, voice: String, language: String, seed: UInt64, instruct: String? = nil,
+                referencePCM: Data? = nil, referenceText: String? = nil, designPrompt: String? = nil) {
         self.id = id
         self.text = text
         self.voice = voice
         self.language = language
         self.seed = seed
         self.instruct = instruct
+        self.referencePCM = referencePCM
+        self.referenceText = referenceText
+        self.designPrompt = designPrompt
     }
 }
 

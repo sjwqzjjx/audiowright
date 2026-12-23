@@ -28,6 +28,20 @@ final class AppModel {
     var showQueue = false { didSet { renderer?.queueVisible = showQueue } }
     var sheet: Sheet?
     var showSettings = false
+    var showVoiceStudio = false
+    var showMixStudio = false
+
+    func openMixStudio() {
+        guard project?.selectedChapterID != nil else { banner = "请先打开一本书并选择章节"; return }
+        showMixStudio = true
+    }
+    var voiceLibraryVersion = 0
+    var pendingVoiceSwitch: PendingVoiceSwitch? { didSet { holdSwitchedCloudLines() } }
+    /// 用户已点应用、切换还没做完：确认框关了也继续扣住受影响的云端句。
+    @ObservationIgnored var committingSwitch = false
+    var lastVoiceSwitch: VoiceUndo?
+    var switchingVoice = false
+    var voiceFailure: String?
     var settingsTab: SettingsTab = .general
     var railExpanded = true
     var showInspector = true
@@ -90,7 +104,11 @@ final class AppModel {
         self.recents = recents
         self.client = client
         self.makeEngine = makeEngine
-        voicePreview = VoicePreview(makeEngine: makeEngine)
+        if let client {
+            voicePreview = VoicePreview { XpcTtsEngine(client: client, foreground: true) }
+        } else {
+            voicePreview = VoicePreview(makeEngine: makeEngine)
+        }
         // 判断选角接口是否在本机要用本机名；完整名单会查 DNS，放到后台先取好
         LocalMachineNames.prefetch()
         // 首次启动打开书架；之后回到上次的页面（制作页没有项目时显示空状态）

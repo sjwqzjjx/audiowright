@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Audiowright Authors
+
+import AVFoundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// 素材、起始句、增益偏移（dB）。写入成功返回音轨 id，失败返回 nil。
+typealias SoundInsert = (SoundAsset, Int64?, Double?) async -> Int64?
+
+struct SoundLibraryPane: View {
+    let model: AppModel
+    let anchor: Int64?
+    let onInsert: SoundInsert
+    let onGenerate: (String, Bool, Int64) -> Void
+
+    init(model: AppModel, anchor: Int64? = nil, onInsert: @escaping SoundInsert,
+         onGenerate: @escaping (String, Bool, Int64) -> Void) {
+        self.model = model
+        self.anchor = anchor
+        self.onInsert = onInsert
+        self.onGenerate = onGenerate
+    }
+
+    var body: some View {
+        if let store = model.project {
+            ProjectSounds(model: model, store: store, anchor: anchor ?? store.selectedSegmentID, onInsert: onInsert, onGenerate: onGenerate)
+                .id(ObjectIdentifier(store))
+        } else {
+            ContentUnavailableView("请先打开项目", systemImage: "music.note.list")
+        }
+    }
+}
+
+private struct ProjectSounds: View {
+    let model: AppModel
+    let store: ProjectStore
+    let anchor: Int64?
+    let onInsert: SoundInsert
+    let onGenerate: (String, Bool, Int64) -> Void
+    @State private var assets: [SoundAsset] = []
+    @State private var query = ""
+    @State private var kind = ""
+    @State private var loop = false
+    @State private var suggestions = false
+    @State private var importing: URL?
+    @State private var editing: SoundAsset?
+    @State private var removing: SoundUsage?
+    @State private var inserting = false
+    @State private var missing: [SoundReference] = []
+    @State private var matching: SoundReference?
+    @State private var errorMessage: String?
+    @State private var loading = false
+    @State private var player: AVAudioPlayer?
+    @State private var playing: String?
+    @State private var previewURL: URL?
+    @State private var playback: Task<Void, Never>?
+    @State private var version = 0
+    @State private var visible = false
+
+    private var filtered: [SoundAsset] {
+        assets.filter { (kind.isEmpty || $0.kind == kind) && $0.matches(query) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("素材与建议", selection: $suggestions) {
+                Text("项目素材").tag(false)
+                Text("音效建议").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                Button("导入…", systemImage: "square.and.arrow.down") {
+                    matching = nil
+                    importing = pick()
+                }
+                Button("刷新", systemImage: "arrow.clockwise") { version += 1 }
+                    .labelStyle(.iconOnly).disabled(loading)
+                Spacer()
+                if playing != nil {
+                    Button("停止", systemImage: "stop.fill", action: stop).labelStyle(.iconOnly)
+                }
+                Toggle("循环试听", isOn: $loop).toggleStyle(.checkbox)
+                    .onChange(of: loop) { _, value in player?.numberOfLoops = value ? -1 : 0 }
+            }
+            if loading { ProgressView().controlSize(.small) }
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.red).font(.callout).textSelection(.enabled)
+            }
+            if suggestions {
+                SoundSuggestionsPane(store: store, anchor: anchor, assets: assets, playing: playing, listen: listen,
+                                     onInsert: onInsert, onGenerate: onGenerate)
+                    .id(store.selectedChapterID)
+            } else {
+                TextField("查找名称或标签", text: $query)
+                Picker("类别", selection: $kind) {
+                    Text("全部").tag("")
+                    Text("配乐").tag("music")
+                    Text("环境").tag("ambience")
+                    Text("音效").tag("sfx")
+                }.pickerStyle(.segmented).labelsHidden()
+                Text("拖入 WAV、MP3 或 M4A。原件与混音音频随项目保存。")
+                    .font(.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(missing, id: \.self) { ref in
+                            HStack {
+                                Text("项目缺少\(SoundAsset.kinds[ref.kind] ?? "素材") · \(ref.fingerprint.prefix(12))")
+                                    .foregroundStyle(.orange)
+                                Spacer()
+                                Button("重连…") {
+                                    matching = ref
+                                    importing = pick(raw: true)
+                                }
+                            }
+                        }
+                        if filtered.isEmpty && !loading { Text("没有匹配的素材").foregroundStyle(.secondary) }
+                        ForEach(filtered) { asset in
+                            row(asset)
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { visible = true }
+        .onDisappear { visible = false; stop() }
+        .onReceive(NotificationCenter.default.publisher(for: SoundLibrary.changed)) { notification in
+            if notification.object as? URL == store.url { version += 1 }
+        }
+        .task(id: version) {
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                let list = try await SoundLibrary.shared.refresh(projectURL: store.url)
+                guard !Task.isCancelled else { return }
+                assets = list
+                errorMessage = nil
+                missing = []
+                let project = store.project
+                let refs = try await Task.detached { try VoiceProjectShare.soundReferences(in: project) }.value
+                guard !Task.isCancelled else { return }
+                missing = Set(refs).subtracting(list.map(SoundReference.init)).sorted { $0.fingerprint < $1.fingerprint }
+            } catch {
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard urls.count == 1, let first = urls.first, first.isFileURL else { return false }
+            matching = nil
+            importing = first
+            return true
+        }
+        .sheet(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } })) {
+            if let importing { SoundImportSheet(file: importing, root: store.url, matching: matching) }
+        }
+        .sheet(item: $editing) { SoundEditSheet(asset: $0, root: store.url) }
+        .alert("删除「\(removing?.asset.name ?? "")」？", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { usage in
+            Button("删除", role: .destructive) { remove(usage.asset) }
+            Button("取消", role: .cancel) {}
+        } message: { Text($0.message) }
+    }
+
+    private func row(_ asset: SoundAsset) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(asset.name).fontWeight(.medium)
+                Spacer()
+                Text("\(asset.typeName) · \(asset.duration, specifier: "%.1f") 秒")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !asset.tags.isEmpty {
+                Text(asset.tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("来源与许可") {
+                VStack(alignment: .leading) {
+                    Text("\(asset.credit ?? asset.source) · \(Int(asset.originalRate)) Hz · \(asset.originalChannels) 声道")
+                    Text("\(asset.license) · \(asset.shareable ? "允许随项目分享" : "仅本项目")")
+                    if let generation = asset.generation {
+                        Text("\(generation.modelVersion) · \(generation.prompt)")
+                        if let seed = generation.seed { Text("种子 \(String(seed))") }
+                        ForEach(generation.parameters.keys.sorted(), id: \.self) { key in
+                            Text("\(key)  \(generation.parameters[key] ?? "")")
+                        }
+                    }
+                    Text(asset.fingerprint).monospaced().textSelection(.enabled)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.font(.caption)
+            if let note = asset.originalProblem {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+            if let problem = asset.problem {
+                Text(problem).foregroundStyle(.orange)
+                if asset.originalHash != nil || SoundPreset.allCases.contains(where: { $0.id == asset.id }) {
+                    Button("从项目原件或内置库修复") {
+                        Task {
+                            do { _ = try await SoundLibrary.shared.restore(asset, projectURL: store.url) }
+                            catch { errorMessage = error.localizedDescription }
+                        }
+                    }
+                }
+                HStack {
+                    Button("重连音频…") {
+                        guard let file = pick(raw: true) else { return }
+                        Task {
+                            do { _ = try await SoundLibrary.shared.relink(asset, projectURL: store.url, fileURL: file) }
+                            catch { errorMessage = error.localizedDescription }
+                        }
+                    }
+                    Spacer()
+                    manage(asset)
+                }
+            } else {
+                HStack {
+                    Button(playing == asset.id ? "停止" : "试听",
+                           systemImage: playing == asset.id ? "stop.fill" : "play.fill") { listen(asset) }
+                    Spacer()
+                    manage(asset)
+                    Button("使用素材") { use(asset) }.disabled(inserting)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func manage(_ asset: SoundAsset) -> some View {
+        if !SoundPreset.isBuiltin(asset.id) {
+            Button("编辑…") { editing = asset }
+            Button("删除…") { confirmRemoval(asset) }
+        }
+    }
+
+    private func use(_ asset: SoundAsset) {
+        inserting = true
+        Task {
+            defer { inserting = false }
+            do {
+                let current = try await SoundLibrary.shared.verified(asset, projectURL: store.url)
+                guard visible else { return }
+                stop()
+                _ = await onInsert(current, nil, nil)
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func confirmRemoval(_ asset: SoundAsset) {
+        let project = store.project, library = assets
+        Task {
+            do { removing = try await Task.detached { try SoundUsage.read(asset, library: library, project: project) }.value }
+            catch { errorMessage = CoreErrorText.message(error) }
+        }
+    }
+
+    private func remove(_ asset: SoundAsset) {
+        if playing == asset.id { stop() }
+        Task {
+            do { try await SoundLibrary.shared.remove(asset, projectURL: store.url) }
+            catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func pick(raw: Bool = false) -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = raw ? [.audio, UTType(filenameExtension: "f32") ?? .data] : [.audio]
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func stop() {
+        playback?.cancel()
+        playback = nil
+        player?.stop()
+        player = nil
+        playing = nil
+        if let previewURL { try? FileManager.default.removeItem(at: previewURL) }
+        previewURL = nil
+    }
+
+    private func listen(_ asset: SoundAsset) {
+        let same = playing == asset.id
+        stop()
+        guard !same else { return }
+        // 两路声音不叠在一起：先停下正在播的章节和其他试听。
+        model.pausePlaybackForAudition()
+        let root = store.url
+        playing = asset.id
+        playback = Task {
+            do {
+                let worker = Task.detached { try SoundAudio.preview(asset, project: root) }
+                let url = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                guard !Task.isCancelled else { try? FileManager.default.removeItem(at: url); return }
+                previewURL = url
+                let audio = try AVAudioPlayer(contentsOf: url)
+                audio.numberOfLoops = loop ? -1 : 0
+                player = audio
+                guard audio.play() else { throw SoundError.playback }
+                while audio.isPlaying { try await Task.sleep(for: .milliseconds(150)) }
+                if !Task.isCancelled { stop() }
+            } catch {
+                if !Task.isCancelled { stop(); errorMessage = error.localizedDescription }
+            }
+        }
+    }
+}
+
+private struct SoundImportSheet: View {
+    let file: URL
+    let root: URL
+    let matching: SoundReference?
+    @Environment(\.dismiss) private var dismiss
+    @State private var details = SoundDetails()
+    @State private var kind = "sfx"
+    @State private var working = false
+    @State private var failure: String?
+
+    var body: some View {
+        Form {
+            Text(matching == nil ? "导入项目素材" : "重连项目素材").font(.headline)
+            if let matching { Text(matching.fingerprint).font(.caption.monospaced()).textSelection(.enabled) }
+            Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            Picker("类别", selection: $kind) {
+                Text("音效").tag("sfx")
+                Text("环境声").tag("ambience")
+                Text("配乐").tag("music")
+            }.disabled(matching != nil)
+            SoundDetailFields(details: $details)
+            if let failure { Text(failure).foregroundStyle(.red) }
+            HStack {
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(working ? "导入中…" : "保存到项目") {
+                    working = true
+                    Task {
+                        do {
+                            _ = try await SoundLibrary.shared.importFile(
+                                projectURL: root, fileURL: file, name: details.name, kind: kind,
+                                tags: details.tagList, license: details.license, credit: details.credit,
+                                shareable: details.shareable, matching: matching)
+                            dismiss()
+                        } catch { failure = error.localizedDescription; working = false }
+                    }
+                }.keyboardShortcut(.defaultAction).disabled(!details.isComplete)
+            }
+        }
+        .disabled(working).interactiveDismissDisabled(working)
+        .padding(20).frame(width: 400)
+        .onAppear {
+            details.name = file.deletingPathExtension().lastPathComponent
+            if let matching { kind = matching.kind }
+        }
+    }
+}

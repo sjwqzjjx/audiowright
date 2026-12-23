@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::audio_errors::AudioError;
+use crate::mix::MixIssue;
 use crate::project::Project;
 use crate::render::CancelToken;
 
@@ -45,7 +46,7 @@ pub trait AacFrameEncoder: Send + Sync {
         channels: u32,
         bitrate_kbps: u32,
     ) -> Result<AacEncoderSetup, EncoderError>;
-    /// 喂一块 PCM（单声道 f32 小端），返回已经产出的帧（可能为空）。
+    /// 喂一块 PCM（按 begin 的声道数交错，f32 小端），返回已经产出的帧（可能为空）。
     fn encode(&self, pcm_f32le: Vec<u8>) -> Result<Vec<Vec<u8>>, EncoderError>;
     /// 输入结束，冲出剩余帧。
     fn finish(&self) -> Result<Vec<Vec<u8>>, EncoderError>;
@@ -62,6 +63,11 @@ pub struct ExportOptions {
     pub bitrate_kbps: u32,
     /// 同时给每个输出文件写一个同名 SRT 字幕。
     pub srt: bool,
+    /// 音轨有问题（素材缺失、无处可放）时照样导出，缺的那几轨静音并写进警告。
+    /// 为 false 时先逐章核对，有问题就一个文件都不写，报 `MixIssues`，由用户看过清单再决定；
+    /// 核对之后素材才丢的，停在那个文件，同样报 `MixIssues`，已写好的文件保留。
+    #[uniffi(default = false)]
+    pub accept_mix_issues: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -111,6 +117,12 @@ pub enum ExportError {
         message: String,
         segments: Vec<UnreadySegment>,
         total: u32,
+    },
+    /// 有音轨放不进成品。文案说明还没写文件，或途中停下时已完成哪几章。用户同意后带 `accept_mix_issues` 重新导出。
+    #[error("{message}")]
+    MixIssues {
+        message: String,
+        issues: Vec<MixIssue>,
     },
     /// 一个 M4B 超过 255 章，文案里有拆分建议。
     #[error("{message}")]
@@ -299,19 +311,44 @@ pub async fn export_book(
     listener: Arc<dyn ExportListener>,
     cancel: Arc<CancelToken>,
 ) -> Result<Vec<ExportedFile>, ExportError> {
-    let guard = CancelOnDrop(Some(cancel.clone()));
-    let task = tokio::task::spawn_blocking(move || {
-        super::run::export(
-            &project,
-            &options,
-            encoder.as_ref(),
-            listener.as_ref(),
-            &cancel,
-        )
-    });
-    let result = task.await.map_err(|e| ExportError::Invalid {
-        message: format!("内部错误：{e}"),
-    });
-    guard.disarm();
-    result?
+    project
+        .export_versions(options, true, false, encoder, listener, cancel)
+        .await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl Project {
+    /// 两版共享一次工程快照、同一时间轴，分别测量并编码。无活动音轨时只写一份。
+    pub async fn export_versions(
+        self: Arc<Self>,
+        options: ExportOptions,
+        include_mix: bool,
+        include_voice: bool,
+        encoder: Arc<dyn AacFrameEncoder>,
+        listener: Arc<dyn ExportListener>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<Vec<ExportedFile>, ExportError> {
+        if !include_mix && !include_voice {
+            return Err(ExportError::Invalid {
+                message: "请至少选择一种导出版本".into(),
+            });
+        }
+        let guard = CancelOnDrop(Some(cancel.clone()));
+        let task = tokio::task::spawn_blocking(move || {
+            super::run::export(
+                &self,
+                &options,
+                include_mix,
+                include_voice,
+                encoder.as_ref(),
+                listener.as_ref(),
+                &cancel,
+            )
+        });
+        let result = task.await.map_err(|e| ExportError::Invalid {
+            message: format!("内部错误：{e}"),
+        });
+        guard.disarm();
+        result?
+    }
 }

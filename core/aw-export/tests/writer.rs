@@ -244,3 +244,11 @@ fn too_many_chapters_message_suggests_per_volume() {
     let err = ExportError::TooManyChapters { count: 300 };
     assert!(err.to_string().contains("每卷一个文件"), "{err}");
 }
+
+#[test]
+fn refuses_mismatched_aac_rate_before_creating_temporary_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let asc = aw_export::aac_lc_config(44100, 2).unwrap();
+    assert!(M4bWriter::create(&dir.path().join("音乐.m4b"), 48000, asc).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

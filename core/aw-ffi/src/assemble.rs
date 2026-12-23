@@ -13,13 +13,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aw_dsp::{
-    ChannelLayout, ChapterLevels, ChapterPlan, DspError, PauseRules, Segment, SegmentAnalysis,
-    SegmentKind as DspKind, TrackRef, WavSource, analyze_segment,
-    measure_chapter_levels_cancellable, plan_chapter_at_rate_with, plan_chapter_with,
+    ChannelLayout, ChapterLevels, ChapterPlan, DEFAULT_SAMPLE_RATE, DspError, PROJECT_RATE,
+    PauseRules, Segment, SegmentAnalysis, SegmentKind as DspKind, TrackRef, WavSource,
+    analyze_segment, measure_chapter_levels_cancellable, plan_chapter_at_rate_with,
+    plan_chapter_with,
 };
 use aw_project::{AssemblySegment, SegmentKind, SegmentStatus};
 
 use crate::audio_errors::AudioError;
+use crate::mix::Sounds;
 use crate::project::Project;
 
 /// LRU 里最多缓存的章数。
@@ -37,6 +39,7 @@ pub struct StreamOptions {
 
 /// 从项目读出的一章：已去掉就绪的空白句（跳过模式下还去掉了失败句）。
 pub(crate) struct ChapterInput {
+    pub mix: crate::mix::MixPlan,
     pub chapter_id: i64,
     pub segments: Vec<AssemblySegment>,
     /// 第一句没有可用音频的有声句（未渲染、失败、缓存文件丢失）。
@@ -91,6 +94,7 @@ pub(crate) fn load_chapter_with(
     let segments: Vec<AssemblySegment> = rest.into_iter().filter(|s| kept(s, false)).collect();
     let first_unready = segments.iter().position(unready);
     Ok(ChapterInput {
+        mix: crate::mix::MixPlan::load(project, chapter_id)?,
         chapter_id,
         segments,
         first_unready,
@@ -167,6 +171,9 @@ fn dsp_segment(s: &AssemblySegment) -> Segment<WavSource> {
 
 /// 做好的章计划。
 pub(crate) struct Planned {
+    pub mix: Option<Arc<crate::mix::MixBus>>,
+    /// 有混音时，同一批句子按纯人声做的计划。章增益以它为准，见 [`Planned::basis`]。
+    pub voice: Option<Arc<Planned>>,
     pub plan: Arc<ChapterPlan>,
     pub segments: Arc<[Segment<WavSource>]>,
     /// 整章都就绪。
@@ -175,6 +182,8 @@ pub(crate) struct Planned {
     pub limit: u64,
     /// 第一遍的测量值（积分响度和 RMS，与响度预设无关；增益在开流时按预设算）。
     measured: OnceLock<ChapterLevels>,
+    /// 播放途中分段测完的整章积分响度，与一次测完逐位相同。
+    lufs: OnceLock<f64>,
 }
 
 impl Planned {
@@ -186,17 +195,42 @@ impl Planned {
             plan.total_samples - plan.tail_silence
         };
         Self {
+            mix: None,
+            voice: None,
             plan: Arc::new(plan),
             segments: segments.into(),
             complete,
             limit,
             measured: OnceLock::new(),
+            lufs: OnceLock::new(),
         }
+    }
+
+    /// 标准响度的测量对象。口径：章增益只由纯人声决定，按单声道测到 -18 LUFS，
+    /// 单声道人声放进双声道时左右各取原值、不减 3.01 dB。于是有无音轨、单声道还是双声道，
+    /// 人声每声道一样响，加配乐或静音音轨也不会让人声忽大忽小；配乐相对人声的大小由音轨
+    /// 增益决定，峰值由限幅器保证。ACX 和播客按平台要求测量整份成品，不用这个口径。
+    pub fn basis(&self) -> &Planned {
+        self.voice.as_deref().unwrap_or(self)
+    }
+
+    /// 已经测过的积分响度。
+    pub fn known_lufs(&self) -> Option<f64> {
+        let full = self.measured.get().map(|l| l.lufs);
+        full.or_else(|| self.lufs.get().copied())
+    }
+
+    /// 记下分段测完的整章积分响度，之后打开不再测。
+    pub fn remember_lufs(&self, lufs: f64) {
+        let _ = self.lufs.set(lufs);
     }
 
     /// 积分响度（第一遍），算过就直接用。前缀计划时是“已就绪部分”的估计值。
     pub fn measured(&self, stop: &dyn Fn() -> bool) -> Result<f64, DspError> {
-        Ok(self.levels(stop)?.lufs)
+        match self.known_lufs() {
+            Some(lufs) => Ok(lufs),
+            None => Ok(self.levels(stop)?.lufs),
+        }
     }
 
     /// 积分响度和 RMS（第一遍，一次测出），算过就直接用。
@@ -349,8 +383,62 @@ pub(crate) fn plan_segments(
     Ok(Planned::new(plan, segments, complete))
 }
 
+/// 混音总线（48 kHz）用的句子分析。原生 24 kHz 的句子沿用纯人声的分析结果再换算，
+/// 裁剪和句增益与纯人声一致，也省去重采样后再分析一遍。
+pub(crate) fn bus_analysis(
+    seg: &Segment<WavSource>,
+    src: &WavSource,
+    rate: u32,
+    analyzer: &mut Analyzer<'_>,
+) -> Result<SegmentAnalysis, DspError> {
+    let native = analyzer(seg, src, DEFAULT_SAMPLE_RATE)?;
+    if rate == PROJECT_RATE && native.plan.source_rate == DEFAULT_SAMPLE_RATE {
+        return Ok(native.doubled());
+    }
+    analyzer(seg, src, rate)
+}
+
+/// 混音计划：工程时钟上的人声、音轨总线，以及决定章增益的纯人声计划。试听用，缺素材只静音那一轨。
+pub(crate) fn plan_mixed(
+    used: &[AssemblySegment],
+    horizon: Option<u32>,
+    mix: &crate::mix::MixPlan,
+    voice: Arc<Planned>,
+    analyzer: &mut Analyzer<'_>,
+) -> Result<Planned, DspError> {
+    let mut planned = plan_segments(
+        used,
+        horizon.is_none(),
+        Some(PROJECT_RATE),
+        &mut |seg, src, rate| bus_analysis(seg, src, rate, analyzer),
+    )?;
+    mix.attach(&mut planned, used, horizon, Sounds::Playback, &|| false)?;
+    planned.voice = Some(voice);
+    Ok(planned)
+}
+
 /// 一章（或其就绪前缀）的计划，优先用缓存。
 pub(crate) fn planned_chapter(
+    project: &Path,
+    input: &ChapterInput,
+) -> Result<Arc<Planned>, AudioError> {
+    let voice = planned_voice(project, input)?;
+    if input.mix.is_empty() {
+        return Ok(voice);
+    }
+    let end = input.first_unready.unwrap_or(input.segments.len());
+    let horizon = input.first_unready.map(|i| input.segments[i].idx);
+    Ok(Arc::new(plan_mixed(
+        &input.segments[..end],
+        horizon,
+        &input.mix,
+        voice,
+        &mut cached_analysis,
+    )?))
+}
+
+/// 同 [`planned_chapter`]，不含音轨。
+pub(crate) fn planned_voice(
     project: &Path,
     input: &ChapterInput,
 ) -> Result<Arc<Planned>, AudioError> {

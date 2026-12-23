@@ -61,6 +61,13 @@ impl M4bWriter {
         if sample_rate == 0 {
             return Err(ExportError::EmptyAudio);
         }
+        let channels = (asc[1] >> 3) & 0x0f;
+        if crate::aac_lc_config(sample_rate, channels)? != asc {
+            return Err(ExportError::UnsupportedFormat {
+                sample_rate,
+                channels,
+            });
+        }
         let mdat_path = with_suffix(out, ".partial.mdat");
         let mdat = BufWriter::new(File::create(&mdat_path)?);
         Ok(Self {

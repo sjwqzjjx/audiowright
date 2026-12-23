@@ -84,6 +84,8 @@ enum AppBootstrap {
         if let page = launch.smoke {
             await SmokeFixture.apply(page, to: model, launch: launch)
         } else {
+            ReleaseUpdater.start()
+            Task.detached(priority: .utility) { VoiceCapture.cleanStaleRecordings() }
             await model.refreshEngine()
         }
     }

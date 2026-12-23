@@ -25,7 +25,7 @@ final class CloudUsageTests: XCTestCase {
         tmp = nil
     }
 
-    private func open() async throws -> (AppModel, ProjectStore, URL) {
+    private func open(charges: [Charge] = []) async throws -> (AppModel, ProjectStore, URL) {
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)), persist: false)
         let recents = RecentProjectsStore(fileURL: tmp.url.appendingPathComponent("recents.json"))
         let engine = FakeEngine()
@@ -33,12 +33,18 @@ final class CloudUsageTests: XCTestCase {
                          configBox: ServiceConfigBox(settings.serviceConfig), makeEngine: { engine })
         model = m
         let url = try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 2))
+        for item in charges { try insertCharge(url, item) }
         await m.open(url: url)
         return (m, try XCTUnwrap(m.project, m.banner ?? "项目没有打开"), url)
     }
 
+    private struct Charge {
+        let key: String, micro: Int, state: String
+    }
+
     /// 核心没有对外的“造一笔待核账”接口：直接写库模拟结果不明 / 已入账未保存的请求。
-    private func insertCharge(_ project: URL, key: String, micro: Int, state: String) throws {
+    /// 只能在工程打开之前写：App 独占工程库，打开期间另开连接互相看不见，还会丢掉文件锁。
+    private func insertCharge(_ project: URL, _ item: Charge) throws {
         var db: OpaquePointer?
         guard sqlite3_open(project.appendingPathComponent("project.sqlite").path, &db) == SQLITE_OK else {
             throw XCTSkip("无法打开项目数据库")
@@ -46,7 +52,7 @@ final class CloudUsageTests: XCTestCase {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 2000)
         let sql = "INSERT INTO cloud_charge(book_id, render_key, chars, micro, state) "
-            + "SELECT id, '\(key)', 100, \(micro), '\(state)' FROM book LIMIT 1"
+            + "SELECT id, '\(item.key)', 100, \(item.micro), '\(item.state)' FROM book LIMIT 1"
         var error: UnsafeMutablePointer<CChar>?
         let rc = sqlite3_exec(db, sql, nil, nil, &error)
         let message = error.map { String(cString: $0) } ?? ""
@@ -55,9 +61,8 @@ final class CloudUsageTests: XCTestCase {
     }
 
     func testResolvingChargesUpdatesListAndSpend() async throws {
-        let (m, store, url) = try await open()
-        try insertCharge(url, key: "k-unknown", micro: 1500, state: "unknown")
-        try insertCharge(url, key: "k-charged", micro: 2000, state: "charged")
+        let (m, store, _) = try await open(charges: [Charge(key: "k-unknown", micro: 1500, state: "unknown"),
+                                                     Charge(key: "k-charged", micro: 2000, state: "charged")])
         let usage = CloudUsageModel(store: store)
         await usage.refresh(model: m)
         XCTAssertFalse(usage.readFailed)
@@ -94,8 +99,7 @@ final class CloudUsageTests: XCTestCase {
 
     /// 项目切换后旧视图的核账不再写入。
     func testResolveIgnoredAfterProjectSwitch() async throws {
-        let (m, store, url) = try await open()
-        try insertCharge(url, key: "k-unknown", micro: 1500, state: "unknown")
+        let (m, store, _) = try await open(charges: [Charge(key: "k-unknown", micro: 1500, state: "unknown")])
         let usage = CloudUsageModel(store: store)
         await usage.refresh(model: m)
         let item = try XCTUnwrap(usage.pending.first)

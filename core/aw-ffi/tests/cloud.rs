@@ -235,3 +235,44 @@ fn voice_catalog_reports_emotion_support() {
     ));
     assert!(!aw_ffi::voice_supports_emotion("other:x".into()));
 }
+
+/// 确认切换期间扣住的云端句不发请求；放开后照常合成。
+#[test]
+fn held_cloud_line_sends_nothing_until_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, ch, line, he) = dialogue_project(dir.path());
+    project.set_character_voice(he, Some(VOLC.into())).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(FakeServer::start(vec![success_reply()]));
+    let (engine, events) = (Arc::new(FakeTts::default()), Arc::new(Events::default()));
+    let cloud = CloudRenderOptions {
+        volc: Some(volc_config(&server)),
+        local_only: false,
+        price_micro_yuan_per_10k_chars: 10_000,
+    };
+    let paused = aw_ffi::RendererConfig {
+        start_paused: true,
+        held_cloud: vec![line],
+        ..config()
+    };
+    let r = Renderer::start_with_cloud(
+        project.clone(),
+        engine.clone(),
+        events.clone(),
+        paused,
+        cloud,
+        secrets(),
+    )
+    .unwrap();
+    r.enqueue_chapter(ch).unwrap();
+    r.resume();
+    events.wait("本机做完", |e| e.contains(&CoreEvent::Idle));
+    assert!(!engine.requests.lock().unwrap().is_empty());
+    assert_eq!(project.cloud_spend().unwrap().spent_micro_yuan, 0);
+    r.hold_cloud(vec![]);
+    events.wait("章就绪", |e| {
+        e.contains(&CoreEvent::ChapterReady { chapter_id: ch })
+    });
+    rt.block_on(r.shutdown());
+    assert!(project.cloud_spend().unwrap().spent_micro_yuan > 0);
+}

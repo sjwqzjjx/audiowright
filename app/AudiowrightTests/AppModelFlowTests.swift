@@ -3,6 +3,7 @@
 // AppModel 级流程：打开项目、换声音、改设置、切章、关闭（真 Rust 核心 + 临时项目 + 假引擎）。
 
 import AWCore
+import AWInferenceProtocol
 import XCTest
 @testable import Audiowright
 
@@ -15,12 +16,15 @@ final class AppModelFlowTests: XCTestCase {
     override func setUp() async throws {
         tmp = try TempDir("aw-app-flow")
         suiteName = "aw-flow-\(UUID().uuidString)"
+        // 不依赖本机装了哪些模型：目录里没有目标模型时不会作废成品
+        ModelSnapshots.shared.read = { _ in Dictionary(uniqueKeysWithValues: ModelID.allCases.map { ($0, "test") }) }
     }
 
     override func tearDown() async throws {
         await model?.closeProject()
         model = nil
         UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        ModelSnapshots.shared.read = ModelSnapshots.scan
         tmp = nil
     }
 
@@ -214,5 +218,45 @@ final class AppModelFlowTests: XCTestCase {
         await r.enqueueBook()
         XCTAssertNotNil(r.lastError, "渲染器停了之后入队没有任何提示")
         XCTAssertEqual(m.studioMessage, r.lastError)
+    }
+}
+
+extension AppModelFlowTests {
+    func testM4ChangeRequiresFreshPreviewAndRestoresOriginalVoice() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        let original = store.voiceID
+        let proposed = VoiceSwitch.narrator(voiceId: "qwen3:eric")
+        await m.previewSwitch(proposed)
+        let plan = try XCTUnwrap(m.pendingVoiceSwitch)
+        XCTAssertEqual(plan.plan.cloud.segments, 0)
+        XCTAssertFalse(plan.plan.segmentIds.isEmpty)
+        XCTAssertEqual(store.voiceID, original)
+        m.pendingVoiceSwitch = nil
+        XCTAssertEqual(store.voiceID, original)
+        await m.previewSwitch(proposed)
+        try await m.commitSwitch(XCTUnwrap(m.pendingVoiceSwitch))
+        XCTAssertEqual(store.voiceID, "qwen3:eric")
+        await m.undoVoiceSwitch()
+        XCTAssertEqual(store.voiceID, original)
+        XCTAssertTrue(store.segments.allSatisfy { $0.status == .ready })
+    }
+
+    func testM4ModelSwitchCanKeepAudioAndUndoSettings() async throws {
+        let engine = FakeEngine()
+        let (m, store) = try await openBook(TestBooks.big(chapters: 1, sentences: 4), engine: engine, memoryLimitMB: 12_000)
+        try await waitUntil("全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        let calls = engine.callCount
+        await m.previewSettings { $0.preferSmall = true }
+        XCTAssertFalse(m.settings.preferSmall)
+        try await m.commitSwitch(XCTUnwrap(m.pendingVoiceSwitch), keep: true)
+        XCTAssertTrue(m.settings.preferSmall)
+        XCTAssertEqual(m.renderer?.profile.modelID, .qwen3CustomVoice0_6B)
+        XCTAssertTrue(store.segments.allSatisfy { $0.status == .ready })
+        XCTAssertEqual(engine.callCount, calls)
+        await m.undoVoiceSwitch()
+        XCTAssertFalse(m.settings.preferSmall)
+        XCTAssertEqual(m.renderer?.profile.modelID, .qwen3CustomVoice1_7B)
     }
 }

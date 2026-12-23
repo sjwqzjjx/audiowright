@@ -61,7 +61,14 @@ fn requests_for(voice: &str) -> Vec<SynthRequest> {
     rec.wait_chapter(ch);
     common::shutdown(r);
     let reqs = inner.requests.lock().unwrap().clone();
-    reqs.into_iter().filter(|q| q.voice_id == voice).collect()
+    let manifest = Project::open(&path)
+        .unwrap()
+        .render_manifest(d.id)
+        .unwrap()
+        .unwrap();
+    let matching: Vec<_> = reqs.into_iter().filter(|q| q.voice_id == voice).collect();
+    assert_eq!(manifest.style, matching[0].instruct);
+    matching
 }
 
 #[test]

@@ -76,6 +76,8 @@ fn config() -> RendererConfig {
         voice_id_default: "qwen3:Vivian".into(),
         lookahead: 8,
         model_profile: "fake-small".into(),
+        clone_model_profile: None,
+        held_cloud: Vec::new(),
         start_paused: false,
         cloud_paused: false,
     }
@@ -125,7 +127,15 @@ fn renders_chapter_through_ffi() {
         assert_eq!(s.status, SegmentStatus::Ready);
         let file = project.segment_audio_path(s.id).unwrap().expect("缓存文件");
         assert!(std::path::Path::new(&file).is_file());
+        let m = project.render_manifest(s.id).unwrap().unwrap();
+        assert_eq!(m.model_id, "fake-small");
+        assert_eq!(m.voice_id, "qwen3:Vivian");
+        assert_eq!(m.voice_revision, 1);
+        assert_eq!(m.reference_fingerprint, None);
+        assert!(!m.degraded);
     }
+    assert_eq!(project.degraded_count("fake-small".into()).unwrap(), 0);
+    assert_eq!(project.mark_degraded_stale("fake-small".into()).unwrap(), 0);
     let status = project.chapter_render_status(ch).unwrap();
     assert_eq!(
         (status.total, status.ready, status.failed, status.rendering),

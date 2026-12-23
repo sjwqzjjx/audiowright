@@ -1,0 +1,16 @@
+{
+  "repository": "mlx-community/silero-vad",
+  "revision": "7bc17f22d3c0451bd3a6cd71e759b009271ff49a",
+  "files": [
+    {
+      "path": "config.json",
+      "size": 549,
+      "sha256": "f411ebae77d635372a636645fca4a4bb574b2da73e49b21bfef9685ae90e31bc"
+    },
+    {
+      "path": "model.safetensors",
+      "size": 2179454,
+      "sha256": "185e0bc3ee2c48ce425a37209fe917a1aca22ab6b85799430dd1b4894087a8b8"
+    }
+  ]
+}

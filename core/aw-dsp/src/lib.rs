@@ -22,10 +22,10 @@ mod trim;
 mod truepeak;
 
 pub use convert::ConvertedStream;
-pub use limiter::{LIMITER_CEILING_DBFS, LIMITER_LOOKAHEAD_MS, Limiter};
+pub use limiter::{LIMITER_CEILING_DBFS, LIMITER_LOOKAHEAD_MS, Limiter, StereoLimiter};
 pub use loudness::{
-    MIN_MEASURE_MS, SEGMENT_GAIN_LIMIT_DB, SEGMENT_TARGET_LUFS, measure_lufs, median_gain_db,
-    segment_gain_db,
+    BusMeter, MIN_MEASURE_MS, SEGMENT_GAIN_LIMIT_DB, SEGMENT_TARGET_LUFS, measure_lufs,
+    median_gain_db, segment_gain_db,
 };
 pub use master::{
     CHAPTER_GAIN_LIMIT_DB, CHAPTER_TARGET_LUFS, MasteredStream, chapter_gain_db, master_chapter,
@@ -35,7 +35,7 @@ pub use pause::{PauseRules, SegmentKind};
 pub use plan::{
     Analyzer, AudioPlan, ChannelLayout, ChapterPlan, DEFAULT_SAMPLE_RATE, EMPTY_SEGMENT_MS,
     PROJECT_RATE, PlanItem, Segment, SegmentAnalysis, TimelineEntry, TrackRef, analyze_segment,
-    chapter_rate, plan_chapter, plan_chapter_at_rate_with, plan_chapter_with,
+    chapter_rate, plan_chapter, plan_chapter_at_rate_with, plan_chapter_with, power_db,
 };
 pub use preset::{
     ACX_NOISE_FLOOR_MAX_DB, ACX_PEAK_DBFS, ACX_RMS_MAX_DB, ACX_RMS_MIN_DB, ACX_TARGET_RMS_DB,
@@ -49,7 +49,8 @@ pub use render::{
 pub use resample::resample_linear;
 pub use sinc_resample::{SincResampler, resampled_len};
 pub use source::{
-    MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource, read_all,
+    MemorySource, SAMPLE_CLAMP, SampleReader, SegmentAudio, SegmentSource, WavSource,
+    decoded_samples, read_all,
 };
 pub use trim::{TRIM_MARGIN_MS, TRIM_THRESHOLD_DBFS, TRIM_WINDOW_MS, trim_range};
 pub use truepeak::TruePeakEstimator;

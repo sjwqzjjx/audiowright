@@ -167,6 +167,12 @@ final class ReviewFixTests: XCTestCase {
         let id = try await cloudLine(store)
         m.showExport()
         await m.renderExportRange()
+        XCTAssertNotNil(m.costConfirm)
+        m.closeExport()
+        XCTAssertNil(m.exporter)
+        XCTAssertEqual(m.costConfirmAction, .exportRange(nil))
+        // 显式触发当前章后台渲染，不依赖改声音时打开项目的预热任务是否仍在运行。
+        m.afterEdit()
         try await assertGated(m, store, id, "导出范围")
     }
 
@@ -230,6 +236,8 @@ final class ReviewFixTests: XCTestCase {
         m.showExport()
         await m.renderExportRange()
         XCTAssertNotNil(m.costConfirm)
+        m.closeExport()
+        XCTAssertNil(m.exporter)
         await m.confirmCost()
         XCTAssertNil(m.renderer?.spendLimitMessage)
         try await waitStarted(store, id, "导出范围")
@@ -341,6 +349,25 @@ final class ReviewFixTests: XCTestCase {
         await renderer.restart()
         try await waitUntil("重启后再被拦") { renderer.cloudBlock != nil }
         XCTAssertEqual(renderer.state, .paused, "横幅说已暂停，状态也必须是已暂停")
+    }
+
+    /// 渲染器启动途中打开切换确认框：扣住的句子要补发给新渲染器。
+    func testHoldDuringLaunchReachesTheNewRenderer() async throws {
+        let (m, store) = try await open { $0.cloudSpendLimitMicro = 100_000_000 }
+        let renderer = try XCTUnwrap(m.renderer)
+        renderer.pause()
+        let line = try await cloudLine(store)
+        renderer.beforeRendererAssigned = { renderer.holdCloud([line]) }
+        await renderer.restart()
+        renderer.beforeRendererAssigned = nil
+        renderer.resume()
+        try await waitUntil("本机句做完") {
+            store.segments.allSatisfy { $0.id == line || $0.kind == .pause || $0.status == .ready }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(renderer.cloudBlock, "扣住的句子还是被派发了")
+        renderer.holdCloud([])
+        try await waitUntil("放开后才轮到它") { renderer.cloudBlock != nil }
     }
 
     // MARK: - I-5 试听遇到暂停

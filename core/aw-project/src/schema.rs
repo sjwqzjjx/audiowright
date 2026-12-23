@@ -5,9 +5,10 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 
 use crate::ProjectError;
 
@@ -22,7 +23,10 @@ use crate::ProjectError;
 /// v11：永久文本身份、编辑历史、场景锚点、表演与角色词典、选角缓存。
 /// v12：渲染修订下限、审核版本和跨重启的云端核账记录。兼容已打开的 v11 开发工程。
 /// v13：编辑历史按字节数封顶（每步记字节数、超限说明），撤销恢复的音频交给渲染器按当前配置复核。
-pub const SCHEMA_VERSION: u32 = 13;
+/// v14：按音频缓存键保存产物清单。旧成品保留，无法从当前设置反推当时的声音修订和参数。
+/// v15：声音事件绑定永久句子标识，工程内仅保存素材摘要和混音设置。
+/// v16：切换模型档位的历史步骤同时记下切换前后的偏好，撤销 / 重做时一起还原。
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -99,6 +103,35 @@ CREATE TABLE lexicon (
 CREATE INDEX segment_chapter_idx ON segment (chapter_id, idx);
 CREATE INDEX chapter_book_idx ON chapter (book_id, idx);
 ";
+
+/// 同一进程的多个连接共用、但不许别的进程同时打开的 SQLite 文件层。WAL 的共享索引（-shm）
+/// 默认用内存映射，外置盘被强行拔掉后一访问就 SIGBUS，整个 App 崩溃；用它时索引放在进程内存里，
+/// 磁盘没了只会得到读写错误。磁盘上的格式不变，旧版本照常能打开。
+const IN_PROCESS_VFS: &str = "unix-excl";
+
+/// 打开工程库的可写连接。
+pub fn open_database(path: &Path, flags: OpenFlags) -> Result<Connection, ProjectError> {
+    open_probed(path, flags, |conn| {
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+    })
+}
+
+fn open_probed(
+    path: &Path,
+    flags: OpenFlags,
+    probe: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+) -> Result<Connection, ProjectError> {
+    let conn = Connection::open_with_flags_and_vfs(path, flags, IN_PROCESS_VFS)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    // 读一次就会拿到进程锁，之后本进程的连接都用内存里的索引
+    match probe(&conn) {
+        // 有的网络盘不支持这种锁：退回默认方式，由 SQLite 按文件系统选锁
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::SystemIoFailure) => {
+            Ok(Connection::open_with_flags(path, flags)?)
+        }
+        r => r.map(|()| conn).map_err(Into::into),
+    }
+}
 
 /// 打开连接后的通用设置：WAL、synchronous=NORMAL、外键。
 pub fn configure(conn: &Connection) -> Result<(), ProjectError> {
@@ -212,19 +245,24 @@ CREATE TABLE casting_redo_chapter (
 );
 ";
 
+/// 开发中的工程可能被降过版本号重新迁移，已有的列不重复加。
+fn add_column(tx: &Connection, table: &str, column: &str, ty: &str) -> Result<(), ProjectError> {
+    let exists = tx
+        .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+        .exists(params![table, column])?;
+    if !exists {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty};"))?;
+    }
+    Ok(())
+}
+
 /// v12 → v13：每步历史的字节数（按字节封顶）、最近一次超限说明、待复核的恢复音频。
-/// 加列前先看列在不在：开发中的工程可能被降过版本号重新迁移。
 fn migrate_v13(tx: &Connection) -> Result<(), ProjectError> {
     for (table, column, ty) in [
         ("edit_log", "bytes", "INTEGER NOT NULL DEFAULT 0"),
         ("edit_state", "notice", "TEXT"),
     ] {
-        let exists = tx
-            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
-            .exists(params![table, column])?;
-        if !exists {
-            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty};"))?;
-        }
+        add_column(tx, table, column, ty)?;
     }
     tx.execute_batch(MIGRATE_V13)?;
     Ok(())
@@ -303,6 +341,39 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
     if version < 13 {
         migrate_v13(&tx)?;
     }
+    if version < 14 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS render_manifest (
+                render_key TEXT PRIMARY KEY,
+                key_version INTEGER NOT NULL,
+                voice_id TEXT NOT NULL,
+                voice_revision INTEGER NOT NULL,
+                reference_fingerprint TEXT,
+                model_profile TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                engine TEXT NOT NULL,
+                language TEXT NOT NULL,
+                seed INTEGER NOT NULL,
+                style TEXT
+            ) WITHOUT ROWID;",
+        )?;
+    }
+    if version < 15 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mix_event (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chapter_id INTEGER NOT NULL REFERENCES chapter(id),
+            start_uid TEXT NOT NULL, end_uid TEXT NOT NULL,
+            config TEXT NOT NULL CHECK(length(config) <= 8192 AND json_valid(config))
+        );
+        CREATE INDEX IF NOT EXISTS mix_by_chapter ON mix_event(chapter_id);",
+        )?;
+    }
+    if version < 16 {
+        for column in ["settings_before", "settings_after"] {
+            add_column(&tx, "edit_log", column, "TEXT")?;
+        }
+    }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;
     Ok(())
@@ -324,4 +395,30 @@ pub fn seed_to_sql(seed: u64) -> i64 {
 
 pub fn seed_from_sql(v: i64) -> u64 {
     u64::from_ne_bytes(v.to_ne_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 有的网络盘不支持进程独占锁，第一次读就报 I/O 错误：退回默认方式，照常读写。
+    #[test]
+    fn falls_back_when_the_exclusive_lock_is_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sqlite");
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        let io_error = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        let conn = open_probed(&path, flags, |_| Err(io_error(rusqlite::ffi::SQLITE_IOERR)))
+            .expect("应当退回默认方式");
+        configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+            .unwrap();
+        assert!(dir.path().join("a.sqlite-shm").exists(), "仍在用独占方式");
+        drop(conn);
+        // 其他错误照常报出来，不换方式重试
+        let corrupt = open_probed(&path, flags, |_| {
+            Err(io_error(rusqlite::ffi::SQLITE_CORRUPT))
+        });
+        assert!(matches!(corrupt, Err(ProjectError::Corrupt(_))));
+    }
 }

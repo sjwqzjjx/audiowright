@@ -301,9 +301,9 @@ struct SchedulerDispatchTests {
     }
 
     @Test func explicitModelSwitches() async throws {
-        let f = try await makeFixture(models: [Self.small, Self.large], limitMB: 4096)
+        let f = try await makeFixture(models: [Self.small, Self.large], limitMB: 8192)
         defer { f.cleanup() }
-        let first = await f.submitQueued(request("r1"), expectQueued: 1)
+        let first = await f.submitQueued(request("r1", model: Self.small), expectQueued: 1)
         let old = try #require(await f.launcher.waitForLaunches(1).first)
         old.emitReady()
         #expect(await old.waitForSynthesize(count: 1))

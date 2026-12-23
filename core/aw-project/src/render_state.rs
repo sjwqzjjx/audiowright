@@ -345,30 +345,17 @@ impl Project {
         ensure_found(n)
     }
 
-    /// 缓存命中时借用同一键的其他句子记录的模型。
+    /// 以成品清单为准。旧工程没有清单，回退到同键句子的实际模型。
     pub fn model_for_key(&self, key: &str) -> Result<Option<String>, ProjectError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT model_id FROM segment WHERE render_key = ?1 AND model_id IS NOT NULL LIMIT 1",
+            "SELECT model_id FROM render_manifest WHERE render_key = ?1
+             UNION ALL SELECT model_id FROM segment WHERE render_key = ?1 AND model_id IS NOT NULL LIMIT 1",
         )?;
         let mut rows = stmt.query([key])?;
         Ok(match rows.next()? {
             Some(r) => r.get(0)?,
             None => None,
         })
-    }
-
-    /// 用户换了模型档位：不是用这个档位合成的就绪句置 Stale（rev + 1）。返回句数。
-    /// 按档位而不是实际模型比较：服务因内存回退到小模型时，档位不变就不重做，避免反复命中同一键。
-    /// 停顿句、空白句没有缓存键，不受影响；v4 之前合成的句子没有档位，一律置过时。
-    /// 云端合成的句子（档位 [`CLOUD_PROFILE_VOLC`]）与本机档位无关，不置过时、不重复付费。
-    pub fn mark_stale_unless_profile(&self, model_profile: &str) -> Result<u32, ProjectError> {
-        let n = self.conn.execute(
-            "UPDATE segment SET status = 'Stale', rev = rev + 1 \
-             WHERE status = 'Ready' AND render_key IS NOT NULL \
-             AND (model_profile IS NULL OR (model_profile != ?1 AND model_profile != ?2))",
-            params![model_profile, CLOUD_PROFILE_VOLC],
-        )?;
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// 清理从取键到删除、导出从读修订到固定素材，都持有这把跨进程锁。

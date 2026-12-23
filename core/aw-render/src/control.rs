@@ -65,6 +65,10 @@ impl Scheduler {
                 }
             }
             Command::Pause => self.paused = true,
+            Command::HoldCloud(ids) => {
+                self.held_cloud = ids.into_iter().collect();
+                self.idle_sent = false;
+            }
             Command::PauseCloud => self.engines.throttle.pause(),
             // 收尾中不再恢复取句
             Command::Resume | Command::ResumeLocal if self.settling.is_some() => {}

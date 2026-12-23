@@ -3,8 +3,10 @@
 
 //! 导出流程：读元数据 → 分文件 → 检查就绪 → 逐文件逐章拼接、编码、写 M4B / M4A / SRT。
 //!
-//! 每章用和播放相同的计划与 `MasteredStream`；每 1 秒一块交给编码器。章节起点按已喂给
-//! 编码器的 PCM 样本数换算（M4bWriter 写 elst 跳过 AAC 前导，展示时间轴就是 PCM 时间轴）。
+//! 与播放共用计划和母带，按交付声道测量，最多每秒一块交给编码器。
+//! 章节起点按工程帧累计，M4bWriter 通过编辑列表和预滚分组跳过 AAC 前导。
+
+mod prepare;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,18 +15,19 @@ use aw_dsp::{ConvertedStream, MasteredStream, OutputMeter, PROJECT_RATE, resampl
 use aw_export::{Chapter, FileKind, Gapless, M4bMeta, M4bWriter, format_cue};
 use aw_project::SegmentKind;
 
+use super::MixedMaster;
 use super::api::{
     AacFrameEncoder, ExportError, ExportFileKind, ExportListener, ExportOptions, ExportPhase,
     ExportProgress, ExportedChapter, ExportedFile, UnreadySegment,
 };
-use super::layout::{FileChapter, FilePlan, plan_files};
+use super::layout::{FilePlan, plan_files};
 use super::mastering::{
-    OutputFormat, estimated_bytes, low_bitrate_warning, master_spec, too_large,
+    OutputFormat, estimated_bytes, low_bitrate_warning, master_spec, mixed_spec, too_large,
 };
 use super::naming::{Reserved, reserve_base};
 use super::settings::{self, ExportSettings, LoudnessPreset};
 use super::srt::{Cue, format_srt};
-use crate::assemble::{ChapterInput, Planned, cached_analysis, load_chapter, plan_segments};
+use crate::assemble::{ChapterInput, Planned, load_chapter};
 use crate::project::Project;
 use crate::render::CancelToken;
 
@@ -254,6 +257,7 @@ impl Encoding {
 /// 一章的输出流：输出采样率等于章采样率时原样（限幅在章采样率上，与 M1 逐位相同），
 /// 否则先增益、再重采样、最后在输出采样率上限幅。
 enum ChapterStream {
+    Mixed(Box<MixedMaster>),
     Direct(Box<MasteredStream<'static, aw_dsp::WavSource>>),
     Converted(Box<ConvertedStream<'static, aw_dsp::WavSource>>),
 }
@@ -261,25 +265,35 @@ enum ChapterStream {
 impl ChapterStream {
     fn next_block(&mut self, max: usize) -> Result<Option<Vec<f32>>, aw_dsp::DspError> {
         match self {
+            Self::Mixed(s) => s.next_block(max),
             Self::Direct(s) => s.next_block(max),
             Self::Converted(s) => s.next_block(max),
         }
     }
 }
 
-/// 单声道样本按声道数复制成交错的小端 f32 字节（立体声是左右相同的双单声道）。
-fn interleaved_le(block: &[f32], channels: u32) -> Vec<u8> {
+/// 交错小端 f32。已混合的声道原样传输，只有旧单声道转双单声道时才复制样本。
+fn interleaved_le(block: &[f32], copies: u32) -> Vec<u8> {
     block
         .iter()
-        .flat_map(|v| std::iter::repeat_n(v.to_le_bytes(), channels as usize))
+        .flat_map(|v| std::iter::repeat_n(v.to_le_bytes(), copies as usize))
         .flatten()
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Version {
+    Original,
+    Mix,
+    Voice,
+}
+
 struct Job<'a> {
+    version: Version,
     ctx: &'a Context,
     encoder: &'a dyn AacFrameEncoder,
     cancel: &'a CancelToken,
+    accept_mix_issues: bool,
 }
 
 impl Job<'_> {
@@ -303,6 +317,11 @@ impl Job<'_> {
             .map_err(|_| ExportError::Encoder {
                 message: "编码器给的 AudioSpecificConfig 不是 2 字节".into(),
             })?;
+        if asc != aw_export::aac_lc_config(sample_rate, channels as u8)? {
+            return Err(ExportError::Encoder {
+                message: "AAC 配置与请求的采样率或声道数不符".into(),
+            });
+        }
         Ok(Encoding {
             writer: M4bWriter::create_with_kind(out, sample_rate, asc, kind)?,
             priming: setup.priming_samples,
@@ -313,61 +332,58 @@ impl Job<'_> {
         })
     }
 
-    /// 一章做好计划、测好响度（Measuring 阶段）。
-    fn prepare(&self, chapter: &FileChapter) -> Result<Planned, ExportError> {
-        let input = &self.ctx.inputs[&chapter.chapter_id];
-        // 快照路径只在本次任务内有效，不写入播放的计划缓存；逐句分析按缓存文件名和处理
-        // 采样率复用（快照是同名硬链接），导出不必把全书重新解码分析一遍。
-        let planned = plan_segments(&input.segments, true, None, &mut |seg, src, rate| {
-            if self.cancel.is_cancelled() {
-                return Err(aw_dsp::DspError::Cancelled);
-            }
-            cached_analysis(seg, src, rate)
-        })?;
-        planned.measured(&|| self.cancel.is_cancelled())?;
-        Ok(planned)
-    }
-
     /// 按响度预设拼接一章并交给编码器，累加喂入的样本数；返回没达到预设要求的项（中文）。
     fn encode_chapter(
         &self,
         planned: &Planned,
+        levels: aw_dsp::ChapterLevels,
         enc: &mut Encoding,
     ) -> Result<Vec<String>, ExportError> {
-        let levels = planned.levels(&|| self.cancel.is_cancelled())?;
-        let preset = self.ctx.settings.loudness.dsp();
-        let spec = master_spec(
-            self.ctx.settings.loudness,
-            enc.format(self.ctx.bitrate_kbps),
-        );
-        let mastered = MasteredStream::owned_with_spec(
-            planned.plan.clone(),
-            planned.segments.clone(),
-            levels,
-            spec,
-        );
+        let preset = self.ctx.settings.loudness;
+        let fmt = enc.format(self.ctx.bitrate_kbps);
         let end = enc.project_frames + planned.plan.total_frames;
         let out_end = resampled_len(end, PROJECT_RATE, enc.sample_rate);
-        let mut stream = if enc.sample_rate == planned.sample_rate() {
-            ChapterStream::Direct(Box::new(mastered))
-        } else {
-            // 输出长度按整个文件累计取整，章与章之间不积累误差
-            ChapterStream::Converted(Box::new(ConvertedStream::new(
-                mastered.without_limiter(),
+        let target = out_end - enc.pcm_samples;
+        let bus = self.version != Version::Original;
+        let mut stream = if bus {
+            ChapterStream::Mixed(Box::new(MixedMaster::export(
+                planned,
+                enc.channels,
+                levels,
+                mixed_spec(preset, fmt),
                 enc.sample_rate,
-                out_end - enc.pcm_samples,
-                spec,
+                target,
             )?))
+        } else {
+            let spec = master_spec(preset, fmt);
+            let mastered = MasteredStream::owned_with_spec(
+                planned.plan.clone(),
+                planned.segments.clone(),
+                levels,
+                spec,
+            );
+            if enc.sample_rate == planned.sample_rate() {
+                ChapterStream::Direct(Box::new(mastered))
+            } else {
+                ChapterStream::Converted(Box::new(ConvertedStream::new(
+                    mastered.without_limiter(),
+                    enc.sample_rate,
+                    target,
+                    spec,
+                )?))
+            }
         };
-        let mut meter = (self.ctx.settings.loudness != LoudnessPreset::Standard)
-            .then(|| OutputMeter::new(enc.sample_rate));
+        let channels = if bus { enc.channels } else { 1 };
+        // 交错缓冲区每秒含 rate × channels 个样本，底噪窗口仍是 50 ms。
+        let mut meter =
+            (preset == LoudnessPreset::Acx).then(|| OutputMeter::new(enc.sample_rate * channels));
         while let Some(block) = stream.next_block(enc.sample_rate as usize)? {
             self.check_cancel()?;
             if let Some(m) = meter.as_mut() {
                 m.feed(&block);
             }
-            enc.pcm_samples += block.len() as u64;
-            let bytes = interleaved_le(&block, enc.channels);
+            enc.pcm_samples += block.len() as u64 / u64::from(channels);
+            let bytes = interleaved_le(&block, enc.channels / channels);
             enc.writer.push_frames(&self.encoder.encode(bytes)?)?;
         }
         if enc.pcm_samples != out_end {
@@ -379,7 +395,7 @@ impl Job<'_> {
             });
         }
         enc.project_frames = end;
-        Ok(meter.map_or_else(Vec::new, |m| preset.check(&m.stats())))
+        Ok(meter.map_or_else(Vec::new, |m| preset.dsp().check(&m.stats())))
     }
 
     /// 字幕与章标使用同一工程零点，最后一步才截到毫秒。
@@ -456,7 +472,7 @@ fn write_file(
     for ch in &plan.chapters {
         job.check_cancel()?;
         tracker.emit(ExportPhase::Measuring);
-        let planned = job.prepare(ch)?;
+        let (planned, levels) = job.prepare(ch)?;
         warnings.extend(
             planned
                 .plan
@@ -497,7 +513,7 @@ fn write_file(
             cues.extend(job.cues(ch.chapter_id, &planned, start_frame));
         }
         warnings.extend(
-            job.encode_chapter(&planned, e)?
+            job.encode_chapter(&planned, levels, e)?
                 .into_iter()
                 .map(|w| format!("{}：{w}", ch.title)),
         );
@@ -620,6 +636,8 @@ fn file_meta(ctx: &Context, plan: &FilePlan) -> M4bMeta {
 pub(crate) fn export(
     project: &Project,
     opts: &ExportOptions,
+    include_mix: bool,
+    include_voice: bool,
     encoder: &dyn AacFrameEncoder,
     listener: &dyn ExportListener,
     cancel: &CancelToken,
@@ -646,24 +664,51 @@ pub(crate) fn export(
         }
         (ctx, audio)
     };
-    let job = Job {
-        ctx: &ctx,
-        encoder,
-        cancel,
+    let versions: &[Version] = if ctx.inputs.values().all(|i| i.mix.is_empty()) {
+        &[Version::Original]
+    } else if include_mix && include_voice {
+        &[Version::Mix, Version::Voice]
+    } else if include_voice {
+        &[Version::Voice]
+    } else {
+        &[Version::Mix]
     };
     let mut tracker = Tracker {
         listener,
         file_index: 0,
-        file_count: ctx.files.len() as u32,
+        file_count: (ctx.files.len() * versions.len()) as u32,
         chapter_done: 0,
-        chapter_total: ctx.chapter_total(),
+        chapter_total: ctx.chapter_total() * versions.len() as u32,
     };
     let mut done = Vec::new();
-    for (i, plan) in ctx.files.iter().enumerate() {
-        tracker.file_index = i as u32;
-        let file = write_file(&job, plan, &mut tracker)?;
-        listener.on_file_finished(file.clone());
-        done.push(file);
+    for &version in versions {
+        let job = Job {
+            ctx: &ctx,
+            encoder,
+            cancel,
+            version,
+            accept_mix_issues: opts.accept_mix_issues,
+        };
+        if version == Version::Mix && !opts.accept_mix_issues {
+            tracker.emit(ExportPhase::Measuring);
+            job.check_mix()?;
+        }
+        for original in &ctx.files {
+            job.check_cancel()?;
+            let mut plan = original.clone();
+            let suffix = match version {
+                Version::Original => "",
+                Version::Mix => " - 混音",
+                Version::Voice => " - 纯人声",
+            };
+            plan.base_name.push_str(suffix);
+            plan.meta_title.push_str(suffix);
+            tracker.file_index = done.len() as u32;
+            let file = write_file(&job, &plan, &mut tracker)
+                .map_err(|e| job.explain_lost_sound(e, &plan, &done))?;
+            listener.on_file_finished(file.clone());
+            done.push(file);
+        }
     }
     Ok(done)
 }
@@ -720,6 +765,7 @@ mod tests {
             out_dir: dir.path().to_string_lossy().into_owned(),
             bitrate_kbps: 64,
             srt: false,
+            accept_mix_issues: false,
         };
         // 模拟界面正在用这条连接（翻页、查状态）
         let guard = project.lock().unwrap();

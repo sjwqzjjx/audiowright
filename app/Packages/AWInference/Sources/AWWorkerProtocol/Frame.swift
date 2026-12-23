@@ -35,6 +35,25 @@ public enum FrameCodec {
         return out
     }
 
+    /// 30 秒参考音频超出 JSON 头上限。走帧负载，仍允许 WorkerJob 单独用 Codable 往返。
+    public static func encode(_ message: SchedulerToWorker) throws(FrameError) -> Data {
+        guard case .synthesize(var job) = message, let pcm = job.referencePCM else {
+            return try encode(message, payload: Data())
+        }
+        job.referencePCM = nil
+        return try encode(SchedulerToWorker.synthesize(job), payload: pcm)
+    }
+
+    public static func decode(_ type: SchedulerToWorker.Type, from frame: Frame) throws(FrameError) -> SchedulerToWorker {
+        let message = try decodeHeader(type, from: frame)
+        guard !frame.payload.isEmpty else { return message }
+        guard case .synthesize(var job) = message, job.referencePCM == nil else {
+            throw .malformedHeader("参考音频负载重复或不适用于该消息")
+        }
+        job.referencePCM = frame.payload
+        return .synthesize(job)
+    }
+
     /// 编码消息并检查发送侧上限，避免长度字段回绕。
     public static func encode<M: Encodable>(_ message: M, payload: Data = Data()) throws(FrameError) -> Data {
         let header: Data
@@ -49,6 +68,10 @@ public enum FrameCodec {
     }
 
     public static func decode<M: Decodable>(_ type: M.Type, from frame: Frame) throws(FrameError) -> M {
+        try decodeHeader(type, from: frame)
+    }
+
+    private static func decodeHeader<M: Decodable>(_ type: M.Type, from frame: Frame) throws(FrameError) -> M {
         do {
             return try JSONDecoder().decode(type, from: frame.header)
         } catch {

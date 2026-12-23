@@ -61,6 +61,50 @@ final class RenderControllerTests: XCTestCase {
         XCTAssertNil(store.failureReasons[bad.id])
     }
 
+    /// 选角审核期间没有受理就要说明原因，句子和引擎都不动。
+    func testRegenerateDuringCastingReviewExplainsRefusal() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make("第1章 标题\n　　张三说：“你好。”\n　　夜深了。\n", engine: engine)
+        try await waitUntil("先全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        // 说话人还没确认的台词，审核期间一律不受理
+        let id = try XCTUnwrap(store.segments.first { !c.stableLocalSegment($0) }).id
+        let calls = engine.callCount
+        let before = try store.project.segment(id: id)
+        c.waitForCastingReview()
+        let reason = await c.regenerate(id)
+        XCTAssertEqual(reason, "请在选角审核后再重新合成这句")
+        XCTAssertEqual(c.lastError, reason)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try store.project.segment(id: id), before, "没受理就不能改句子")
+        XCTAssertEqual(engine.callCount, calls)
+
+        c.finishCastingReview()
+        let accepted = await c.regenerate(id)
+        XCTAssertNil(accepted, "审核结束后正常受理")
+        try await waitUntil("重新合成完") { engine.callCount == calls + 1 }
+    }
+
+    /// 暂停时照常排队（继续后合成）；渲染器没在跑、句子不存在时说明原因。
+    func testRegenerateReportsErrorsButQueuesWhilePaused() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
+        try await waitUntil("先全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+        let id = try XCTUnwrap(store.segments.last).id
+        let calls = engine.callCount
+        let missing = await c.regenerate(-1)
+        XCTAssertNotNil(missing)
+        c.pause()
+        let queued = await c.regenerate(id)
+        XCTAssertNil(queued)
+        XCTAssertNil(c.lastError)
+        XCTAssertEqual(engine.callCount, calls)
+        c.resume()
+        try await waitUntil("继续后合成") { engine.callCount == calls + 1 }
+        await c.shutdown()
+        let closed = await c.regenerate(id)
+        XCTAssertEqual(closed, "项目已经关闭")
+    }
+
     func testPauseStopsNewWork() async throws {
         let engine = FakeEngine(delay: .milliseconds(80))
         let (_, c) = try await make(TestBooks.big(chapters: 1, sentences: 60), engine: engine)

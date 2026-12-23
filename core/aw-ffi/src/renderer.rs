@@ -24,9 +24,8 @@ pub struct RendererConfig {
     pub voice_id_default: String,
     /// 播放位置之后优先渲染的句数（建议 8）。
     pub lookahead: u32,
-    /// 首选模型档位：App 按推理设置算出的模型 id（`ModelID` 的原始值，例如
-    /// "qwen3-tts-1.7b-customvoice-8bit"）。进缓存键；换档位时先调
-    /// `Project.mark_stale_unless_profile`，再用新档位重新 `start`。
+    /// 预设音色的目标模型，传 ModelID.rawValue@快照修订，兼容只有 ModelID.rawValue 的旧调用。
+    /// 保留成品时直接启动。切换前按需调用 mark_stale_unless_profile 或 mark_degraded_stale。
     pub model_profile: String,
     /// 启动时就处于暂停（手动暂停、选角、回听占用、云端提示）：在第一次取句之前生效，
     /// 不会先派发请求或拉起合成进程。`resume()` / `resume_local()` 后才取句。
@@ -36,6 +35,12 @@ pub struct RendererConfig {
     /// 不推送 CloudPaused。`resume()` 解除。
     #[uniffi(default = false)]
     pub cloud_paused: bool,
+    /// 克隆专用 Base 模型档位和快照。省略时只沿用预设音色的模型大小。
+    #[uniffi(default = None)]
+    pub clone_model_profile: Option<String>,
+    /// 启动时就扣住的云端句，见 `hold_cloud`。
+    #[uniffi(default = [])]
+    pub held_cloud: Vec<i64>,
 }
 
 impl From<RendererConfig> for aw_render::RendererConfig {
@@ -48,6 +53,8 @@ impl From<RendererConfig> for aw_render::RendererConfig {
             stall: aw_render::StallPolicy::default(),
             start_paused: c.start_paused,
             cloud_paused: c.cloud_paused,
+            clone_model_profile: c.clone_model_profile,
+            held_cloud: c.held_cloud,
         }
     }
 }
@@ -202,7 +209,9 @@ impl aw_render::RenderListener for ListenerAdapter {
                 detail,
                 limited_requests,
             },
-            E::StorageUnavailable { message } => CoreEvent::StorageUnavailable { message },
+            E::StorageUnavailable { message, reopen } => {
+                CoreEvent::StorageUnavailable { message, reopen }
+            }
             E::CloudSpendLimitReached {
                 spent_micro,
                 limit_micro,
@@ -304,6 +313,12 @@ impl Renderer {
     /// `resume()` 同时解除云端暂停。
     pub fn pause_cloud(&self) {
         self.inner.pause_cloud();
+    }
+
+    /// 扣住这些句子（例如切换声音的确认框打开时）：其中用云端声音的先不派发，在飞的照常做完；
+    /// 本机句和其他云端句不受影响。每次整体替换，传空表示全部放开。不改变暂停状态，不发事件。
+    pub fn hold_cloud(&self, segment_ids: Vec<i64>) {
+        self.inner.hold_cloud(segment_ids);
     }
 
     /// 从暂停或 EngineUnavailable 中恢复（也解除云端暂停）。

@@ -30,6 +30,7 @@ extension AppModel {
             banner = nil
             let limited = await applySpendLimit(to: store)
             await startRenderer(for: store, paused: holdRendering, spendLimitWritten: limited)
+            await restoreSounds(for: store)
             makePlayer(for: store)
             await attachCasting(to: store)
         } catch {
@@ -37,9 +38,58 @@ extension AppModel {
         }
     }
 
+    /// 界面上的“重试”。外置盘断开过之后，旧的数据库连接接回也不能用，要重新打开工程；其余情况接着渲染。
+    func retryRendering() async {
+        guard let renderer, let store = project, !isOpening else { return }
+        guard case .storageUnavailable = renderer.state, renderer.needsReopen else {
+            return await renderer.retryConnection()
+        }
+        let url = store.url
+        let database = url.appendingPathComponent("project.sqlite").path
+        // 断开的网络盘上查文件可能卡住，放后台；还没接回就保留当前工程和提示
+        let exists = await Task.detached { FileManager.default.fileExists(atPath: database) }.value
+        guard project === store, !isOpening else { return }
+        guard exists else {
+            banner = "还找不到这个工程：请把外置盘接回原来的位置，再点“重试”"
+            return
+        }
+        await reopen(url: url, chapter: store.selectedChapterID)
+    }
+
+    private func reopen(url: URL, chapter: Int64?) async {
+        let awaiting = awaitingCastingApply
+        let queue = showQueue
+        for attempt in 1...Self.reopenAttempts {
+            await open(url: url, holdRendering: awaiting)
+            if project != nil { break }
+            // 旧连接还有后台查询没收尾时会打不开，稍等再试
+            if attempt < Self.reopenAttempts { try? await Task.sleep(for: .milliseconds(300)) }
+        }
+        guard let store = project else { return }
+        awaitingCastingApply = awaiting
+        showQueue = queue
+        if let chapter, chapter != store.selectedChapterID, store.chapters.contains(where: { $0.id == chapter }) {
+            await selectChapter(chapter)
+        }
+    }
+
+    private static let reopenAttempts = 10
+
+    /// 分享来的副本可能没带内置音效，播放前补齐。补不了的音轨由混音窗口提示缺素材，不挡打开。
+    private func restoreSounds(for store: ProjectStore) async {
+        let project = store.project
+        guard let used = try? await Task.detached(operation: {
+            Set(try VoiceProjectShare.soundReferences(in: project))
+        }).value, !used.isEmpty else { return }
+        do { _ = try await SoundLibrary.shared.restoreBuiltins(projectURL: store.url, references: used) }
+        catch { banner = "内置音效没有补齐：\(CoreErrorText.message(error))" }
+    }
+
     private func startRenderer(for store: ProjectStore, paused: Bool, spendLimitWritten: Bool) async {
         let controller = RenderController(store: store, engine: makeEngine(), profile: settings.renderProfile,
                                           cloud: cloudOptions(spendLimitWritten: spendLimitWritten), secrets: credentials)
+        controller.keepReadyAudio = settings.keepReadyAudio
+        controller.restoreSettings = { [weak self] in await self?.restoreVoiceSettings($0) }
         renderer = controller
         controller.queueVisible = showQueue
         if paused { controller.waitForCastingReview() }
@@ -49,9 +99,12 @@ extension AppModel {
 
     /// 关闭当前项目：停渲染器，把进度记回书架。
     func closeProject() async {
+        showMixStudio = false
         if let store = project, let id = currentRecentID {
             recents.update(id: id, progress: store.bookFraction, lastChapterTitle: store.selectedChapter?.displayTitle)
         }
+        pendingVoiceSwitch = nil
+        lastVoiceSwitch = nil
         closeExport()
         preview.stop()
         let closing = casting

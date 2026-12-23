@@ -129,6 +129,14 @@ final class VoicePreview: NSObject, AVAudioPlayerDelegate {
         loadingID = nil
     }
 
+    func listen(_ pcm: Data, key: String) {
+        let wasPlaying = playingID == key
+        stop()
+        guard !wasPlaying else { return }
+        errorText = nil
+        play(TtsAudio(sampleRate: 24_000, modelId: "试听", pcmF32le: pcm), voiceID: key)
+    }
+
     private func play(_ audio: TtsAudio, voiceID: String) {
         loadingID = nil
         do {

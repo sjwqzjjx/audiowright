@@ -6,10 +6,13 @@
 mod api;
 mod layout;
 mod mastering;
+mod mixed;
 mod naming;
 mod run;
 mod settings;
 mod srt;
+
+pub(crate) use mixed::MixedMaster;
 
 pub use api::{
     AacEncoderSetup, AacFrameEncoder, EncoderError, ExportError, ExportFileKind, ExportListener,

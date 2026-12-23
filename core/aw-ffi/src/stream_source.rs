@@ -20,22 +20,24 @@ use aw_dsp::{
 use aw_project::{AssemblyDigest, AssemblySegment};
 
 use crate::assemble::{
-    ChapterInput, Planned, StreamOptions, cached_analysis, kept, plan_segments, planned_chapter,
-    unready,
+    ChapterInput, Planned, StreamOptions, cached_analysis, kept, plan_mixed, plan_segments,
+    planned_chapter, unready,
 };
+use crate::audio_errors::AudioError;
+use crate::mix::MixPlan;
+use crate::project::Project;
 
 /// 播放要停下来等的句子：留下的、还没有可用音频的有声句（跳过模式下失败句不算）。
 fn blocks(s: &AssemblySegment, skip_failed: bool) -> bool {
     kept(s, skip_failed) && unready(s)
 }
-use crate::audio_errors::AudioError;
-use crate::project::Project;
 
 pub(crate) struct StreamSource {
     chapter_id: i64,
     /// 跳过失败句（播放用，见 `StreamOptions`）。
     skip_failed: bool,
     project_dir: PathBuf,
+    mix: MixPlan,
     /// 已读到的可用前缀（去掉了就绪的空白句），都已就绪。
     segments: Vec<AssemblySegment>,
     /// 下次从这个 idx 往后读。
@@ -56,28 +58,29 @@ impl StreamSource {
         opts: StreamOptions,
     ) -> Result<Self, AudioError> {
         let skip = opts.skip_failed;
-        let project_dir = {
+        let (project_dir, mix, rows) = {
             let guard = project.lock()?;
             if !guard.has_chapter(chapter_id)? {
                 return Err(AudioError::Invalid {
                     message: format!("章不存在：{chapter_id}"),
                 });
             }
-            guard.path().to_path_buf()
+            let mix = MixPlan::load(&guard, chapter_id)?;
+            let (_, rows) =
+                guard.assembly_segments_until(chapter_id, 0, &mut |s| blocks(s, skip))?;
+            (guard.path().to_path_buf(), mix, rows)
         };
         let mut source = Self {
             chapter_id,
             skip_failed: skip,
             project_dir,
+            mix,
             segments: Vec::new(),
             next_idx: 0,
             digest: AssemblyDigest::default(),
             waiting: None,
             analyses: HashMap::new(),
         };
-        let (_, rows) = project
-            .lock()?
-            .assembly_segments_until(chapter_id, 0, &mut |s| blocks(s, skip))?;
         source.absorb(rows);
         Ok(source)
     }
@@ -102,6 +105,10 @@ impl StreamSource {
             return Ok((self.segments.len(), self.waiting) != before);
         }
         let (_, rows) = guard.assembly_segments_until(self.chapter_id, 0, &mut |_| false)?;
+        if !self.mix.is_empty() {
+            self.mix
+                .follow_text(&MixPlan::load(&guard, self.chapter_id)?);
+        }
         drop(guard);
         self.rebuild(rows, played);
         Ok(true)
@@ -165,22 +172,11 @@ impl StreamSource {
         }
     }
 
-    /// 当前可用前缀的计划。整章就绪时走章计划缓存（与导出、时间线共用整章响度）。
-    pub fn planned(&mut self) -> Result<Arc<Planned>, AudioError> {
-        if self.waiting.is_none() {
-            let input = ChapterInput {
-                chapter_id: self.chapter_id,
-                segments: self.segments.clone(),
-                first_unready: None,
-                skipped: Vec::new(),
-            };
-            return planned_chapter(&self.project_dir, &input);
-        }
-        let analyses = &mut self.analyses;
-        let mut rate = DEFAULT_SAMPLE_RATE;
+    /// 纯人声前缀尽量直接使用原来的单声道缓存。混音另按工程采样率做一份计划。
+    fn prefix_rate(&self) -> Result<u32, AudioError> {
         for s in &self.segments {
             let Some(path) = &s.audio_path else { continue };
-            let source_rate = match analyses.get(&s.id) {
+            let source_rate = match self.analyses.get(&s.id) {
                 Some((prior, _, a)) if prior == path => a.plan.source_rate,
                 _ => WavSource::new(path)
                     .open()
@@ -191,10 +187,26 @@ impl StreamSource {
                     .sample_rate(),
             };
             if source_rate != DEFAULT_SAMPLE_RATE {
-                rate = PROJECT_RATE;
-                break;
+                return Ok(PROJECT_RATE);
             }
         }
+        Ok(DEFAULT_SAMPLE_RATE)
+    }
+
+    /// 当前可用前缀的计划。整章就绪时走章计划缓存（与导出、时间线共用整章响度）。
+    pub fn planned(&mut self) -> Result<Arc<Planned>, AudioError> {
+        if self.waiting.is_none() {
+            let input = ChapterInput {
+                chapter_id: self.chapter_id,
+                mix: self.mix.clone(),
+                segments: self.segments.clone(),
+                first_unready: None,
+                skipped: Vec::new(),
+            };
+            return planned_chapter(&self.project_dir, &input);
+        }
+        let rate = self.prefix_rate()?;
+        let analyses = &mut self.analyses;
         let mut analyzer = |seg: &Segment<WavSource>, src: &WavSource, rate: u32| {
             if let Some((path, r, a)) = analyses.get(&seg.id)
                 && *path == src.path
@@ -206,10 +218,15 @@ impl StreamSource {
             analyses.insert(seg.id, (src.path.clone(), rate, a.clone()));
             Ok(a)
         };
-        Ok(Arc::new(plan_segments(
+        let voice = plan_segments(&self.segments, false, Some(rate), &mut analyzer)?;
+        if self.mix.is_empty() {
+            return Ok(Arc::new(voice));
+        }
+        Ok(Arc::new(plan_mixed(
             &self.segments,
-            false,
-            Some(rate),
+            Some(self.next_idx),
+            &self.mix,
+            Arc::new(voice),
             &mut analyzer,
         )?))
     }

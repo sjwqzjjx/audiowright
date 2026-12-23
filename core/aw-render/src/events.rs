@@ -54,8 +54,11 @@ pub enum RenderEvent {
     },
     /// 存放位置不可用（磁盘满、外置盘断开、只读）：循环已暂停，句子改回待合成、不计重试次数，
     /// 用户处理后调 `resume()` 继续。`message` 是可以直接显示的中文。
+    /// `reopen` 为 true 时工程库的连接可能已经失效（外置盘断开过、库读不出来），要重新打开工程才能继续；
+    /// 磁盘满时为 false。
     StorageUnavailable {
         message: String,
+        reopen: bool,
     },
     /// 本书云端花费到了上限：循环已暂停（在飞的做完），提高上限后调 `resume()` 继续。
     /// 金额单位微元（百万分之一元）；`message` 是可以直接显示的中文。

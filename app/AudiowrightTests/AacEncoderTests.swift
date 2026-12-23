@@ -6,6 +6,15 @@ import XCTest
 @testable import Audiowright
 
 final class AacEncoderTests: XCTestCase {
+    func testIncompleteStereoFrameIsRejectedWithoutChangingPosition() throws {
+        let encoder = try AacEncoder(sampleRate: 48_000, channels: 2, bitrateKbps: 192)
+        XCTAssertThrowsError(try encoder.encode([0, 0, 1]))
+        XCTAssertEqual(encoder.inputFrameCount, 0)
+        let adapter = AacFrameEncoderAdapter()
+        _ = try adapter.begin(sampleRate: 48_000, channels: 2, bitrateKbps: 192)
+        XCTAssertThrowsError(try adapter.encode(pcmF32le: Data(count: 9)))
+    }
+
     private static let sampleRate = 24_000.0
 
     private static func sine(seconds: Double, frequency: Double = 1000, amplitude: Float = 0.3) -> [Float] {

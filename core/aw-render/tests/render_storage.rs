@@ -15,7 +15,7 @@ use common::{FakeEngine, Recorder};
 
 fn storage_message(rec: &Recorder) -> Option<String> {
     rec.events().into_iter().find_map(|e| match e {
-        RenderEvent::StorageUnavailable { message } => Some(message),
+        RenderEvent::StorageUnavailable { message, .. } => Some(message),
         _ => None,
     })
 }
@@ -56,10 +56,51 @@ fn unwritable_cache_pauses_without_burning_retries() {
             .all(|s| s.status != SegmentStatus::Failed)
     );
 
+    assert_eq!(
+        rec.count(|e| matches!(e, RenderEvent::StorageUnavailable { reopen: true, .. })),
+        1
+    );
+
     // 修好后“重试”（resume）就继续合成完
     std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o755)).unwrap();
     r.resume();
     rec.wait_chapter(ch);
     common::shutdown(r);
     assert!(common::all_ready(&path, ch));
+}
+
+/// 外置盘断开后，旧连接读到的内容像是损坏：库文件不在了，就按存放位置不可用提示，不说“损坏”。
+/// 文件还在才报损坏。两种情况都要求重新打开工程。
+#[test]
+fn unreadable_database_is_reported_by_whether_the_file_is_still_there() {
+    for gone in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = common::make_project(dir.path(), 1, 6000);
+        let ch = common::chapter_ids(&path)[0];
+        let engine = Arc::new(FakeEngine::new(1));
+        let rec = Arc::new(Recorder::default());
+        let config = aw_render::RendererConfig {
+            start_paused: true,
+            ..common::config(1)
+        };
+        let r = aw_render::Renderer::start(&path, engine.clone(), rec.clone(), config).unwrap();
+        r.enqueue_chapter(ch).unwrap();
+        for name in ["project.sqlite", "project.sqlite-wal"] {
+            let file = path.join(name);
+            let size = std::fs::metadata(&file).unwrap().len() as usize;
+            std::fs::write(&file, vec![0x5a; size]).unwrap();
+            if gone {
+                std::fs::remove_file(&file).unwrap();
+            }
+        }
+        r.resume();
+        rec.wait("存放位置不可用", |e| {
+            e.iter()
+                .any(|e| matches!(e, RenderEvent::StorageUnavailable { reopen: true, .. }))
+        });
+        let message = storage_message(&rec).unwrap();
+        assert_eq!(message.contains("存放位置不可用"), gone, "{message}");
+        assert_eq!(message.contains("重新打开工程"), !gone, "{message}");
+        common::shutdown(r);
+    }
 }

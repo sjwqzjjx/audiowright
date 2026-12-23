@@ -62,8 +62,65 @@ fn queued(q: aw_project::QueuedChapter) -> QueuedChapter {
     }
 }
 
+/// 就绪成品的声音和模型版本。模型标识保留完整的“档位@快照”，风格是实际生效的参数。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RenderManifest {
+    pub render_key: String,
+    pub key_version: u32,
+    pub voice_id: String,
+    pub voice_revision: u32,
+    pub reference_fingerprint: Option<String>,
+    pub model_profile: String,
+    pub model_id: String,
+    pub model_version: String,
+    pub engine: String,
+    pub language: String,
+    pub seed: u64,
+    pub style: Option<String>,
+    pub degraded: bool,
+}
+
+impl From<aw_project::RenderManifest> for RenderManifest {
+    fn from(m: aw_project::RenderManifest) -> Self {
+        Self {
+            degraded: m.degraded(),
+            model_version: m.model_version().to_owned(),
+            render_key: m.render_key,
+            key_version: m.key_version,
+            voice_id: m.voice_id,
+            voice_revision: m.voice_revision,
+            reference_fingerprint: m.reference_fingerprint,
+            model_profile: m.model_profile,
+            model_id: m.model_id,
+            engine: m.engine,
+            language: m.language,
+            seed: m.seed,
+            style: m.style,
+        }
+    }
+}
+
 #[uniffi::export]
 impl Project {
+    /// 旧项目中没有记录清单的成品返回空。
+    pub fn render_manifest(&self, segment_id: i64) -> Result<Option<RenderManifest>, ProjectError> {
+        Ok(self.lock()?.render_manifest(segment_id)?.map(Into::into))
+    }
+
+    /// 指定系列中由高档回落低档的就绪句数。
+    pub fn degraded_ids(&self, model_profile: String) -> Result<Vec<i64>, ProjectError> {
+        Ok(self.lock()?.degraded_ids(&model_profile)?)
+    }
+
+    pub fn degraded_count(&self, model_profile: String) -> Result<u32, ProjectError> {
+        Ok(self.lock()?.degraded_count(&model_profile)?)
+    }
+
+    /// 仅升级降级句。停止渲染器后调用，再按同一目标档位启动并排队。
+    pub fn mark_degraded_stale(&self, model_profile: String) -> Result<u32, ProjectError> {
+        Ok(self.lock()?.mark_degraded_stale(&model_profile)?)
+    }
+
     /// 一章全部句子的渲染状态。
     pub fn chapter_render_status(&self, chapter_id: i64) -> Result<RenderStatus, ProjectError> {
         Ok(self.lock()?.chapter_render_status(chapter_id)?.into())
@@ -92,8 +149,7 @@ impl Project {
             .map(|p| p.to_string_lossy().into_owned()))
     }
 
-    /// 用户换了模型档位：不是用这个档位合成的就绪句标为 Stale，返回句数。之后用新档位
-    /// （`RendererConfig.model_profile`）启动渲染器并重新排队，这些句子会真正重新合成。
+    /// 切换本系列的请求档位或快照。保留成品时跳过，预设和克隆分别传入对应模型。
     pub fn mark_stale_unless_profile(&self, model_profile: String) -> Result<u32, ProjectError> {
         Ok(self.lock()?.mark_stale_unless_profile(&model_profile)?)
     }

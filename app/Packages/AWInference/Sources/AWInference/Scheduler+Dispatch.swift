@@ -8,7 +8,12 @@ import AWWorkerProtocol
 // MARK: - 派发
 
 extension Scheduler {
-    /// 从队首开始派给空闲的工作进程；最后按需启动新进程。
+    /// 换模型要先腾内存时，最多让这么多句别的模型的后台请求先做完，再换过去。
+    static let maxBypass = 8
+    /// 别的模型空闲这么久后，才为多开一条通道把它卸掉，避免来回换。
+    static let scaleUpLinger: Duration = .seconds(30)
+
+    /// 派给空闲的工作进程；再按需腾内存、启动新进程。
     /// 启动失败让排队请求失败后，队首可能变成别的模型，所以再走一遍；每轮至少移走一个请求，不会无限循环。
     func dispatch() {
         repeat {
@@ -16,78 +21,166 @@ extension Scheduler {
         } while launchWorkersIfNeeded()
     }
 
-    /// 队首是显式请求且要别的模型时切过去；队首是非显式请求而当前处于显式切换状态时，回到 configure 的模型。
+    /// 压力期只看前台队列，后台队首不能触发换模或补位。
+    func runnable(_ item: Pending) -> Bool {
+        pressureUntil == nil || item.request.foreground
+    }
+
+    func hasRunnable(_ model: ModelInfo) -> Bool { runnableCount(model) > 0 }
+
+    private func runnableCount(_ model: ModelInfo) -> Int {
+        queue.filter { id in pending[id].map { runnable($0) && $0.model.info == model } ?? false }.count
+    }
+
+    private var head: Pending? { queue.first.flatMap { pending[$0] }.flatMap { runnable($0) ? $0 : nil } }
+
+    private var busyCount: Int { workers.values.filter { $0.requestID != nil }.count }
+
+    private func live(_ model: ModelInfo) -> [Worker] {
+        workers.values.filter { $0.model == model && $0.state != .stopping }.sorted { $0.id < $1.id }
+    }
+
+    /// 结束中的进程算作即将归还；要新的内存只能从还活着的进程里腾。
+    private var projectedFreeMB: Int {
+        synthesisLimitMB - workers.values.filter { $0.state != .stopping }
+            .reduce(0) { $0 + MemoryBudget.estimatedPeakMB($1.model.id) }
+    }
+
+    /// 这个模型没有活着的进程，且不结束别的进程就起不来。
+    private func needsEviction(_ model: ModelInfo) -> Bool {
+        live(model).isEmpty && (MemoryBudget.estimatedPeakMB(model.id) > projectedFreeMB
+            || workers.values.filter { $0.state != .stopping }.count >= processLimit)
+    }
+
     private func assignQueued() {
-        while let head = queue.first, let item = pending[head], let current {
-            if item.model.id != current.info.id {
-                guard item.explicit || item.model.id == configured?.info.id else {
-                    // 不应出现：非显式请求在 configure 换模型时已改绑。
-                    schedulerLog.fault("非显式请求的模型与 configure 结果不符 id=\(head, privacy: .public)")
-                    failQueued(where: { $0.request.id == head },
-                               with: InferenceError(.modelNotFound, "请求的目标模型已失效"))
-                    continue
-                }
-                switchModel(to: item.model)
-                continue
-            }
-            guard let workerID = idleWorker(for: current.info.id) else { break }
-            assign(head, to: workerID)
+        while busyCount < laneLimit, let (id, workerID) = nextAssignment() {
+            assign(id, to: workerID)
         }
     }
 
-    /// 队首（及紧随其后）要当前模型的请求还没有进程可用时，启动新进程，直到达到有效通道数。
-    /// 返回 true 表示启动失败并让排队请求失败了，需要重新派发。
-    private func launchWorkersIfNeeded() -> Bool {
-        guard let current else { return false }
-        let model = current.info
-        let waiting = queue.prefix { pending[$0]?.model.id == model.id }.count
-        guard !workers.values.contains(where: { $0.state == .loading && $0.waitingForLoadRecovery }) else { return false }
-        // terminate 只是发出信号，直到 exited 才能补位。
-        while workers.count < effectiveLanes && loadingWorkerCount(for: model.id) < waiting
-                && fitsMemoryBudget(model.id) {
-            switch launchWorker(model) {
-            case .launched: continue
-            case .failed(let failedQueued): return failedQueued
-            }
+    /// 队首优先。队首在等加载或腾内存时，后面的请求可以先用别的模型的空闲进程：
+    /// - 队首是前台句：只有不占用它的通道、不拖延换模型时才让。
+    /// - 队首是后台句且要腾内存：同模型的句子连着做，最多越过它 `maxBypass` 句。
+    private func nextAssignment() -> (String, Int)? {
+        guard let first = queue.first, let head else { return nil }
+        if let worker = idleWorker(for: head.model.info) { return (first, worker) }
+        let blocked = needsEviction(head.model.info)
+        if head.request.foreground, blocked || busyCount + 1 >= laneLimit { return nil }
+        if blocked, head.bypassed >= Self.maxBypass { return nil }
+        for id in queue.dropFirst() {
+            guard let item = pending[id], runnable(item), let worker = idleWorker(for: item.model.info) else { continue }
+            if blocked { pending[first]?.bypassed += 1 }
+            return (id, worker)
         }
+        return nil
+    }
+
+    /// 只有退出事件能归还预算，所以腾内存后要等进程真正退出，下一轮才会启动。
+    private func launchWorkersIfNeeded() -> Bool {
+        stopSurplusLoading()
+        guard let head else { return false }
+        current = head.model
+        var seen: [ModelInfo] = []
+        for id in queue {
+            guard let item = pending[id], runnable(item), !seen.contains(item.model.info) else { continue }
+            let isHead = seen.isEmpty
+            seen.append(item.model.info)
+            if isHead { makeRoom(for: head) }
+            if case .failed(failedQueued: true) = launch(item.model) { return true }
+            // 队首还在等别的进程退出：腾出来的内存留给它，不能被后面的模型占走。
+            if isHead, live(item.model.info).isEmpty { break }
+        }
+        reclaimGenerationForForeground(head)
         return false
     }
 
-    /// 再启动一个 id 模型的进程后，所有尚未退出的进程（含 stopping）的估算峰值之和不超过内存上限。
-    /// 切换模型时也要计入正在退出的进程。
-    /// 没有任何进程时总允许启动一个，避免显式指定超出预算的模型时永远挂起。
-    private func fitsMemoryBudget(_ id: ModelID) -> Bool {
-        guard !workers.isEmpty else { return true }
-        let alive = workers.values.reduce(0) { $0 + MemoryBudget.estimatedPeakMB($1.model.id) }
-        return alive + MemoryBudget.estimatedPeakMB(id) <= memoryLimitMB
+    /// 取消、压力或换模后回收失去需求的加载进程。
+    private func stopSurplusLoading() {
+        var kept: [ModelID: Int] = [:]
+        for worker in workers.values.filter({ $0.state == .loading }).sorted(by: { $0.id < $1.id }) {
+            if kept[worker.model.id, default: 0] < runnableCount(worker.model) {
+                kept[worker.model.id, default: 0] += 1
+            } else {
+                stopWorker(worker.id)
+            }
+        }
     }
 
-    /// configure 的内存上限（取下限 4096 后）。
-    var maxLanes: Int { config?.maxLanes ?? MemoryBudget.defaultMaxLanes }
-
-    var memoryLimitMB: Int {
-        max(config?.memoryLimitMB ?? 0, InferenceSettings.minimumMemoryLimitMB)
+    private func launch(_ target: ResolvedModel) -> LaunchOutcome {
+        let model = target.info, peak = MemoryBudget.estimatedPeakMB(model.id)
+        while true {
+            let same = live(model)
+            let loading = same.filter { $0.state == .loading }
+            // 结束中的进程真正退出前仍占通道（生产者可能还在用 GPU）。
+            let occupied = workers.values.filter { $0.model == model }.count
+            let active = workers.values.filter { $0.state != .idle }.count
+            guard laneLimit > 0, loading.count < runnableCount(model), !loading.contains(where: { $0.waitingForLoadRecovery }),
+                  occupied < min(target.lanes, laneLimit), same.isEmpty || active < laneLimit,
+                  workers.values.filter({ $0.state != .stopping }).count < processLimit,
+                  fitsMemoryBudget(peak) else { return .settled }
+            if case .failed(let failedQueued) = launchWorker(model) { return .failed(failedQueued: failedQueued) }
+        }
     }
 
-    /// 有效通道数：当前模型的通道数，critical 压力期内不超过 1。
-    var effectiveLanes: Int {
-        let lanes = current?.lanes ?? 0
-        return pressureUntil == nil ? lanes : min(lanes, 1)
+    /// 为队首腾内存，只结束必要的数量。
+    private func makeRoom(for head: Pending) {
+        let model = head.model.info, peak = MemoryBudget.estimatedPeakMB(model.id)
+        if live(model).isEmpty {
+            guard !groupsBefore(head) else { return }
+            while needsEviction(model) {
+                let others = workers.values.filter { $0.state != .stopping }
+                guard let victim = evictionOrder(others).first else { break }
+                schedulerLog.info("为 \(model.id.rawValue, privacy: .public) 腾内存，结束 pid=\(victim.handle.pid)")
+                retire(victim.id)
+            }
+            if head.request.foreground, pressureLevel == .critical, !fitsMemoryBudget(peak) {
+                suspendBackgroundForForeground()
+            }
+        } else if peak > projectedFreeMB, live(model).count < min(head.model.lanes, laneLimit),
+                  live(model).allSatisfy({ $0.state == .busy }) {
+            // 只是多开一条通道：长时间没用的其他模型才让位。
+            let stale = workers.values.filter { worker in
+                worker.state == .idle && worker.model != model && !hasRunnable(worker.model)
+                    && (worker.idleSince.map { now() - $0 >= Self.scaleUpLinger } ?? false)
+            }
+            if let victim = stale.min(by: { $0.id < $1.id }) { retire(victim.id) }
+        }
     }
 
-    private func loadingWorkerCount(for id: ModelID) -> Int {
-        workers.values.filter { $0.model.id == id && $0.state == .loading }.count
+    /// 放不下两个模型时先把手上模型的后台句做一批。没有同模型的句子、到了上限或队首是前台就不等。
+    private func groupsBefore(_ head: Pending) -> Bool {
+        guard !head.request.foreground, head.bypassed < Self.maxBypass, needsEviction(head.model.info) else { return false }
+        return queue.contains { id in
+            guard let item = pending[id], runnable(item), item.model.info != head.model.info else { return false }
+            return !live(item.model.info).isEmpty
+        }
     }
 
-    private func idleWorker(for id: ModelID) -> Int? {
-        workers.values
-            .filter { $0.model.id == id && $0.state == .idle }
-            .min { $0.id < $1.id }?.id
+    /// 先结束闲得最久的，再是加载中的，最后才等忙的做完。
+    private func evictionOrder(_ list: [Worker]) -> [Worker] {
+        let idle = list.filter { $0.state == .idle }
+        if let oldest = idle.min(by: { ($0.idleSince ?? now()) < ($1.idleSince ?? now()) }) { return [oldest] }
+        return retirementOrder(list)
+    }
+
+    /// 可选生成恰好挡住了前台需要的通道或内存时，请它停下。
+    private func reclaimGenerationForForeground(_ head: Pending) {
+        guard !reservations.isEmpty else { return }
+        let model = head.model.info
+        let waiting = queue.filter { id in
+            pending[id].map { $0.request.foreground && $0.model.info == model } ?? false
+        }.count
+        let loading = live(model).filter { $0.state == .loading }.count
+        if waiting > loading, live(model).count < head.model.lanes { stopAuxiliaryGeneration() }
+    }
+
+    private func idleWorker(for model: ModelInfo) -> Int? {
+        workers.values.filter { $0.model == model && $0.state == .idle }.min { $0.id < $1.id }?.id
     }
 
     private func assign(_ requestID: String, to workerID: Int) {
         guard var worker = workers[workerID], var item = pending[requestID] else { return }
-        queue.removeFirst()
+        queue.removeAll { $0 == requestID }
         item.workerID = workerID
         pending[requestID] = item
         worker.state = .busy
@@ -101,12 +194,10 @@ extension Scheduler {
         worker.requestID = requestID
         worker.idleSince = nil
         workers[workerID] = worker
-        let r = item.request
-        worker.handle.send(.synthesize(WorkerJob(id: r.id, text: r.text, voice: r.voice, language: r.language, seed: r.seed,
-                                                 instruct: r.instruct)))
+        worker.handle.send(.synthesize(WorkerJob(request: item.request)))
     }
 
-    private enum LaunchOutcome { case launched, failed(failedQueued: Bool) }
+    private enum LaunchOutcome { case settled, failed(failedQueued: Bool) }
 
     /// 启动一个工作进程并发送 load。失败且该模型没有其他进程时，排队中要这个模型的请求都报 modelLoadFailed。
     private func launchWorker(_ model: ModelInfo) -> LaunchOutcome {
@@ -118,7 +209,7 @@ extension Scheduler {
             let hasOthers = workers.values.contains { $0.model.id == model.id && $0.state != .stopping }
             guard !hasOthers else { return .failed(failedQueued: false) }
             let before = queue.count
-            failQueued(where: { $0.model.id == model.id },
+            failQueued(where: { $0.model.info.id == model.id },
                        with: InferenceError(.modelLoadFailed, "无法启动工作进程：\(error)"))
             return .failed(failedQueued: queue.count < before)
         }
@@ -136,24 +227,10 @@ extension Scheduler {
                              deadline: now() + loadTimeout, eventTask: task)
         schedulerLog.info("启动工作进程 pid=\(handle.pid) 模型=\(model.id.rawValue, privacy: .public)")
         handle.send(.load(modelDir: model.directory.path, modelID: model.id))
-        return .launched
+        return .settled
     }
 
-    // MARK: - 模型切换与停止
-
-    /// 切换工作进程使用的模型；空闲和加载中的进程立即结束，忙进程做完后结束（见 finish）。
-    /// 回到 configure 的模型时恢复它的通道数和降级原因；显式模型的通道数按预算重算。
-    private func switchModel(to model: ModelInfo) {
-        if let configured, configured.info.id == model.id {
-            current = configured
-        } else {
-            current = ResolvedModel(info: model,
-                                    lanes: MemoryBudget.plan(limitMB: memoryLimitMB, requested: model.id, maxLanes: maxLanes).lanes)
-        }
-        schedulerLog.info("切换模型到 \(model.id.rawValue, privacy: .public)，通道数 \(self.current?.lanes ?? 0)")
-        retireWorkers { $0.model.id != model.id }
-        enforceLaneLimit()
-    }
+    // MARK: - 退役与停止
 
     /// 让满足条件的进程退役：没在合成的立即结束，正在合成的标为 stopping、做完再结束。
     func retireWorkers(where match: (Worker) -> Bool) {
@@ -188,92 +265,5 @@ extension Scheduler {
         for id in failing {
             pending.removeValue(forKey: id)?.reply.resume(returning: .failure(error))
         }
-    }
-}
-
-// MARK: - 事件处理
-
-extension Scheduler {
-    func handle(_ event: WorkerEvent, workerID: Int) {
-        guard workers[workerID] != nil else { return }
-        switch event {
-        case .message(let message, let payload):
-            // 每秒一次的 tick 之间也可能过期，迟到的首块或结果不能挽救已超时的请求。
-            let instant = now()
-            if let deadline = workers[workerID]?.deadline, deadline <= instant {
-                expireWorkers(at: instant)
-            }
-            guard workers[workerID]?.killed == false else { return }
-            handle(message, payload: payload, workerID: workerID)
-        case .exited(let status):
-            workerExited(workerID, status: status)
-        }
-    }
-
-    private func handle(_ message: WorkerToScheduler, payload: Data, workerID: Int) {
-        switch message {
-        case .ready:
-            guard var worker = workers[workerID], worker.state == .loading else { return }
-            worker.state = .idle
-            worker.deadline = nil
-            worker.idleSince = now()
-            workers[workerID] = worker
-            dispatch()
-        case .loadFailed(let reason):
-            guard let worker = workers[workerID], worker.state == .loading else { return }
-            schedulerLog.error("模型加载失败 pid=\(worker.handle.pid)：\(reason, privacy: .public)")
-            stopWorker(workerID)
-            handleLoadFailure(worker.model.id, reason: "加载失败：\(reason)")
-            dispatch()
-        case .transcript:
-            return
-        case .firstAudio(let id):
-            guard var worker = workers[workerID], worker.requestID == id,
-                  pending[id]?.interruption == nil, var timing = worker.timing,
-                  timing.firstAudio == nil else { return }
-            timing.firstAudio = now()
-            worker.timing = timing
-            worker.deadline = timing.endDeadline
-            workers[workerID] = worker
-        case .result(let id, let metadata):
-            finish(id, on: workerID, with: .success(SynthesisOutput(pcm: payload, metadata: metadata)),
-                   peakMemoryMB: metadata.workerPeakMemoryMB)
-        case .failed(let id, let error):
-            finish(id, on: workerID, with: .failure(error), peakMemoryMB: nil)
-        }
-    }
-
-    /// 回复请求并让工作进程回到空闲。id 与进程当前请求不符时忽略（例如已因取消超时结束的请求）。
-    /// 执行超时的进程即使在宽限期内回复也要回收，等退出后再重试。
-    private func finish(_ id: String, on workerID: Int, with result: Result<SynthesisOutput, InferenceError>,
-                        peakMemoryMB: Int?) {
-        guard var worker = workers[workerID], worker.requestID == id else {
-            schedulerLog.notice("忽略不匹配的回复 id=\(id, privacy: .public)")
-            return
-        }
-        if pending[id]?.interruption == .timedOut {
-            stopWorker(workerID)
-            return
-        }
-        if let peakMemoryMB { worker.peakMemoryMB = peakMemoryMB }
-        if case .success = result, let item = pending[id], item.interruption == nil, let timing = worker.timing {
-            speeds[worker.model.id, default: [:]][item.request.language, default: SynthesisTiming()]
-                .record(timing, length: item.request.text.count, end: now())
-        }
-        worker.timing = nil
-        worker.requestID = nil
-        worker.deadline = nil
-        let retiring = worker.state == .stopping
-        if !retiring {
-            worker.state = .idle
-            worker.idleSince = now()
-        }
-        workers[workerID] = worker
-        if let item = pending.removeValue(forKey: id) {
-            item.reply.resume(returning: item.interruption == nil ? result : .failure(Self.cancelledError))
-        }
-        // 标了退役，或模型已切换：做完这一句就结束，让出通道。
-        if retiring || worker.model.id != current?.info.id { stopWorker(workerID) }
-        dispatch()
     }
 }

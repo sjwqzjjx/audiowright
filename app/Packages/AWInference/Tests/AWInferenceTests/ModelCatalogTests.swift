@@ -98,14 +98,39 @@ struct ModelCatalogTests {
         }
     }
 
-    /// 唯一允许读真实文件的测试：仓库 models/hub 存在时校验 0.6B 的 9 个音色。
-    @Test func realLocalModelsIfPresent() throws {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { url.deleteLastPathComponent() }
-        let hub = url.appendingPathComponent("models/hub")
-        guard FileManager.default.fileExists(atPath: hub.path) else { return }
-        #expect(hub.path.hasSuffix("audiowright/models/hub"))
-        guard let info = ModelCatalog(root: hub).find(.qwen3CustomVoice0_6B) else { return }
+    /// 设置页据此显示“已安装”，空快照或没下完的都不能算。
+    @Test func auxiliaryModelsNeedTheirFiles() throws {
+        let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let catalog = ModelCatalog(root: root)
+        func put(_ repository: String, _ files: [String]) throws -> URL {
+            let repo = root.appendingPathComponent("models--mlx-community--\(repository)")
+            for file in files {
+                let url = repo.appendingPathComponent("snapshots/a/\(file)")
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("{}".utf8).write(to: url)
+            }
+            return repo
+        }
+        let detector = try put("silero-vad", ["README.md"])
+        _ = try put("DeepFilterNet-mlx", ["config.json"])
+        _ = try put("Qwen3-ASR-0.6B-4bit", ["config.json", "tokenizer_config.json", "model.safetensors"])
+        #expect(catalog.speechDetector == nil && catalog.speechFilter == nil && catalog.speechRecognizer == nil)
+        _ = try put("silero-vad", ["config.json"])
+        _ = try put("DeepFilterNet-mlx", ["v3/config.json"])
+        _ = try put("Qwen3-ASR-0.6B-4bit", ["tokenizer.json"])
+        #expect(catalog.speechDetector != nil && catalog.speechFilter != nil && catalog.speechRecognizer != nil)
+        try FileManager.default.createDirectory(at: detector.appendingPathComponent("blobs"), withIntermediateDirectories: true)
+        try Data().write(to: detector.appendingPathComponent("blobs/x.incomplete"))
+        #expect(catalog.speechDetector == nil)
+    }
+
+    private static let localHub = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        .appendingPathComponent("models/hub")
+
+    /// 唯一允许读真实文件的测试：仓库 models/hub 里有 0.6B 时校验 9 个音色，没有则计为跳过。
+    @Test(.enabled(if: ModelCatalog(root: localHub).find(.qwen3CustomVoice0_6B) != nil, "仓库 models/hub 里没有 0.6B 模型"))
+    func realLocalModelsIfPresent() throws {
+        let info = try #require(ModelCatalog(root: Self.localHub).find(.qwen3CustomVoice0_6B))
         #expect(info.config.voices == ["aiden", "dylan", "eric", "ono_anna", "ryan", "serena", "sohee", "uncle_fu", "vivian"])
     }
 }

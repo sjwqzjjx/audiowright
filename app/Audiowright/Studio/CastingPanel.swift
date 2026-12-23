@@ -414,7 +414,10 @@ private struct CharacterList: View {
                               ball: p.role(voice.colorIndex),
                               items: VoiceCatalog.choices(language: store.summary.language, localOnly: model.voicesLocalOnly),
                               label: { "\($0.name) · \($0.detail)" }) { v in
-                    Task { await model.setCharacterVoice(c, to: v.id) }
+                    Task {
+                        await model.previewSwitch(c.isNarrator ? .narrator(voiceId: v.id)
+                                                  : .character(characterId: c.id, voiceId: v.id))
+                    }
                 }
                 let held = model.renderer?.isHeldForCasting == true
                 AuditionButton(isPlaying: model.voicePreview.playingID == key, size: 30,

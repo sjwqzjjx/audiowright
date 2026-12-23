@@ -42,6 +42,7 @@ pub use job::{
 };
 pub use lock::CASTING_LOCK_FILE;
 
+pub mod voice_assignment;
 mod voices;
 
 pub use voices::{

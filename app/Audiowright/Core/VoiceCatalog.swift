@@ -20,11 +20,28 @@ struct VoiceOption: Identifiable, Hashable, Sendable {
     var supportsEmotion = true
 }
 
-/// 内置音色表。名字与模型 config.json 的 spk_id 一致（小写）。
+/// 选项仅缓存显示信息，授权和素材在每次请求时重新核对。
+private final class VoiceOptions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [VoiceOption] = []
+
+    func read() -> [VoiceOption] { lock.withLock { items } }
+    func update(_ choices: [VoiceOption]) { lock.withLock { items = choices } }
+}
+
 enum VoiceCatalog {
     static let defaultID = "qwen3:vivian"
 
-    static let all: [VoiceOption] = [
+    private static let custom = VoiceOptions()
+    static var all: [VoiceOption] { builtins + custom.read() }
+    static func update(_ records: [VoiceRecord]) {
+        custom.update(records.filter(\.isUsable).map {
+            VoiceOption(id: $0.id, name: $0.name, detail: "声音库 · 第 \($0.revision) 版",
+                        language: $0.language, colorIndex: 5, supportsEmotion: false)
+        })
+    }
+
+    static let builtins: [VoiceOption] = [
         VoiceOption(id: "qwen3:vivian", name: "Vivian", detail: "明亮的年轻女声 · 中文", language: "zh", colorIndex: 0),
         VoiceOption(id: "qwen3:serena", name: "Serena", detail: "温柔的女声 · 中文", language: "zh", colorIndex: 4),
         VoiceOption(id: "qwen3:uncle_fu", name: "Uncle Fu", detail: "醇厚的中年男声 · 中文", language: "zh", colorIndex: 3),
@@ -38,7 +55,12 @@ enum VoiceCatalog {
 
     /// 找不到时退回默认声音。
     static func option(_ id: String?) -> VoiceOption {
-        all.first { $0.id == id } ?? cloud.first { $0.id == id } ?? all[0]
+        if let v = all.first(where: { $0.id == id }) ?? cloud.first(where: { $0.id == id }) { return v }
+        if let id, id.hasPrefix("clone:") {
+            return VoiceOption(id: id, name: "声音不可用", detail: "请在声音库核对授权或重连",
+                               language: "", colorIndex: 5, supportsEmotion: false)
+        }
+        return builtins[0]
     }
 
     /// 云端声音（来自核心的声音目录）。

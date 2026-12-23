@@ -18,7 +18,7 @@ let package = Package(
         .target(name: "AWInferenceProtocol"),
         .target(name: "AWWorkerProtocol", dependencies: ["AWInferenceProtocol"]),
         .target(name: "AWInference", dependencies: ["AWInferenceProtocol", "AWWorkerProtocol"]),
-        .executableTarget(name: "aw-fake-tts-worker", dependencies: ["AWInference"]),
+        .executableTarget(name: "aw-fake-tts-worker", dependencies: ["AWInference", "AWInferenceProtocol"]),
         .testTarget(name: "AWInferenceTests", dependencies: ["AWInference", "aw-fake-tts-worker"]),
     ]
 )

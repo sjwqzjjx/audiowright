@@ -124,6 +124,27 @@ final class ExportControllerTests: XCTestCase {
         XCTAssertEqual(e.lastProgress?.finished.count, 1)
     }
 
+    /// 缺素材：先列出来、不写文件；用户确认后照样导出，结果里注明缺了哪条。
+    func testMissingSoundAsksBeforeExporting() async throws {
+        let store = try await open(TestBooks.big(chapters: 1, sentences: 3))
+        try await render(store)
+        let first = try XCTUnwrap(store.segments.first?.id)
+        try FileManager.default.removeItem(at: TestSound.add(to: store, at: first, name: "远处的雷声"))
+        let e = ExportController(store: store, directory: outDir)
+        e.start()
+        try await waitDone(e)
+        guard case .failed(let failure) = e.phase else { return XCTFail("应先列出缺素材：\(e.phase)") }
+        XCTAssertEqual(failure.mixIssues.count, 1)
+        XCTAssertTrue(failure.mixIssues.first?.message.contains("远处的雷声") ?? false)
+        XCTAssertTrue(failure.message.contains("还没有写任何文件"), failure.message)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outDir.path).isEmpty, "确认前不写文件")
+        e.start(acceptMixIssues: true)
+        try await waitDone(e)
+        guard case .finished(let files) = e.phase else { return XCTFail("确认后应导出成功：\(e.phase)") }
+        XCTAssertEqual(files.count, 1)
+        XCTAssertTrue(files[0].warnings.contains { $0.contains("远处的雷声") })
+    }
+
     func testCancelStopsExport() async throws {
         let store = try await open(TestBooks.big(chapters: 2, sentences: 3))
         try await render(store)

@@ -168,7 +168,7 @@ fn snapshot(conn: &Connection) -> Snap {
 /// 从 v4、v5、v6、v7 升到当前版本：没有角色说话的书是单人，已有角色台词的书是多人。
 #[test]
 fn migrate_v4_to_v7_into_v8_keep_data() {
-    assert_eq!(SCHEMA_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, 16);
     for from in [4, 5, 6, 7] {
         for with_cast in [false, true] {
             let (_dir, path) = open_sample();

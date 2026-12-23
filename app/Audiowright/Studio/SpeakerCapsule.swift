@@ -68,22 +68,44 @@ struct SpeakerCapsule: View {
 
     private func change(to id: Int64) {
         Task {
-            await store.setSpeaker(segment.id, to: id)
-            model.afterEdit()
+            guard store === model.project else { return }
+            await model.changeSpeaker(of: segment.id, to: id)
         }
     }
 
     private func reassign(from: Int64, to: Int64) {
-        Task {
-            _ = await store.reassignInChapter(from: from, to: to)
-            model.afterEdit()
-        }
+        previewChapter(from: from, candidate: nil, to: to)
     }
 
     private func assignPattern(_ candidate: String, to: Int64) {
+        previewChapter(from: nil, candidate: candidate, to: to)
+    }
+
+    private func previewChapter(from: Int64?, candidate: String?, to: Int64) {
+        guard let chapter = store.selectedChapterID else { return }
         Task {
-            _ = await store.assignRulePattern(candidate, to: to)
-            model.afterEdit()
+            guard let (revision, ids) = await store.write({ project in
+                (try project.editStatus().revision,
+                 try project.speakerSwitchIds(chapterId: chapter, from: from, candidate: candidate))
+            }), store === model.project, chapter == store.selectedChapterID else { return }
+            guard !ids.isEmpty else { model.voiceFailure = "本章没有符合条件的未锁定台词。"; return }
+            await model.previewSwitch(.speaker(segmentIds: ids, characterId: to), expected: revision)
         }
+    }
+}
+
+extension AppModel {
+    /// 连续纠错时不打断：不产生云端费用的单句直接改，可从精修历史撤销。要花钱才先确认。
+    func changeSpeaker(of segment: Int64, to character: Int64) async {
+        guard let store = project else { return }
+        let core = store.project, fallback = store.voiceID, price = settings.volcPriceMicro
+        let change = VoiceSwitch.speaker(segmentIds: [segment], characterId: character)
+        let plan = try? await Task.detached {
+            try core.previewVoiceSwitch(change: change, voiceIdDefault: fallback, priceMicroYuanPer10kChars: price)
+        }.value
+        guard store === project else { return }
+        guard let plan, plan.changed, plan.cloud.segments == 0 else { return await previewSwitch(change) }
+        await store.setSpeaker(segment, to: character)
+        afterEdit()
     }
 }
