@@ -29,7 +29,7 @@ fn parts<'a>(text: &'a str, voice: &'a str) -> KeyParts<'a> {
 
 #[test]
 fn key_is_stable_hex_and_sensitive_to_every_field() {
-    assert_eq!((KEY_VERSION, VOICE_VERSION), (3, 1));
+    assert_eq!((KEY_VERSION, VOICE_VERSION), (4, 1));
     let base = render_key(&parts("你好。", "qwen3:Vivian"));
     assert_eq!(base, render_key(&parts("你好。", "qwen3:Vivian")));
     assert_eq!(base.len(), 64);

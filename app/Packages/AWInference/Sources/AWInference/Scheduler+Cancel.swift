@@ -19,6 +19,10 @@ extension Scheduler {
     /// 未知 id（可能是 synthesize 还没进入调度者）：记下来，之后同一 id 的 submit 直接回 .cancelled。
     /// 已在等取消确认：忽略。
     func cancelRequest(_ id: String) {
+        if let task = generationTasks[id] {
+            task.cancel()
+            return
+        }
         guard var item = pending[id] else {
             rememberEarlyCancel(id)
             return
@@ -27,6 +31,7 @@ extension Scheduler {
             queue.removeAll { $0 == id }
             pending.removeValue(forKey: id)
             item.reply.resume(returning: .failure(Self.cancelledError))
+            dispatch()
             return
         }
         guard item.interruption != .cancelled, let worker = workers[workerID] else { return }

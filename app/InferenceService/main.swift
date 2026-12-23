@@ -31,7 +31,8 @@ private func makeScheduler() -> Scheduler? {
         log.fault("找不到 aw-tts-worker：\(Bundle.main.bundlePath, privacy: .public)")
         return nil
     }
-    return Scheduler(launcher: ProcessWorkerLauncher(executable: worker))
+    return Scheduler(launcher: ProcessWorkerLauncher(executable: worker),
+                     currentPressure: { MemoryPressureLevel.current() })
 }
 
 /// 每秒一次：取消超时、压力恢复、空闲回收。
@@ -49,16 +50,23 @@ private func startTicking(_ scheduler: Scheduler) -> Task<Void, Never> {
 }
 
 private func startMemoryPressureMonitor(_ scheduler: Scheduler) -> any DispatchSourceMemoryPressure {
-    let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+    let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .global())
     source.setEventHandler { [weak source] in
         guard let event = source?.data else { return }
-        let level: MemoryPressureLevel = event.contains(.critical) ? .critical : .warning
-        log.notice("内存压力：\(event.contains(.critical) ? "critical" : "warning", privacy: .public)")
+        let level: MemoryPressureLevel
+        if event.contains(.critical) { level = .critical }
+        else if event.contains(.warning) { level = .warning }
+        else if event.contains(.normal) { level = .normal }
+        else { return }
+        log.notice("内存压力：\(String(describing: level), privacy: .public)")
         Task { await scheduler.memoryPressure(level) }
     }
     source.resume()
     return source
 }
+
+// 上次服务异常退出时可能留下生成进程和临时目录，先清掉再接请求，免得预算外还占着内存。
+GenerationTools.cleanStale()
 
 let scheduler = makeScheduler()
 let ticker = scheduler.map(startTicking)

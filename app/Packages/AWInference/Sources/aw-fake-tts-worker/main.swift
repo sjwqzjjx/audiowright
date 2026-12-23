@@ -6,8 +6,19 @@
 import Foundation
 import os
 import AWInference
+import AWInferenceProtocol
 
 private let log = Logger(subsystem: "org.audiowright.inference", category: "FakeWorker")
+
+// 冒充推理服务做一次生成，供“服务被强杀后工具也要退出”的测试使用：--generate <根目录>
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--generate" {
+    let root = URL(fileURLWithPath: CommandLine.arguments[2])
+    let scheduler = Scheduler(launcher: ProcessWorkerLauncher(executable: root))
+    _ = await scheduler.configure(ServiceConfig(modelsRoot: root.path, memoryLimitMB: 8192))
+    let request = GenerationRequest(mode: .music, prompt: "钢琴", seconds: 10, seed: 42)
+    _ = try? await scheduler.generate(request, tools: GenerationTools(directory: root))
+    exit(0)
+}
 
 let environment = ProcessInfo.processInfo.environment
 let delayMS = environment["AW_FAKE_DELAY_MS"].flatMap { Int($0) } ?? 1

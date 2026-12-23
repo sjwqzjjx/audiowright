@@ -83,6 +83,21 @@ pub(super) fn master_spec(preset: LoudnessPreset, fmt: OutputFormat) -> aw_dsp::
     }
 }
 
+/// 总线已按实际交付声道测量，播客不再做双单声道补偿。独立左右声道平分编码预算。
+pub(super) fn mixed_spec(preset: LoudnessPreset, fmt: OutputFormat) -> aw_dsp::MasterSpec {
+    let spec = aw_dsp::MasterSpec {
+        true_peak: true,
+        ..preset.dsp().spec()
+    };
+    match preset {
+        LoudnessPreset::Standard => spec,
+        _ => spec.with_headroom(codec_headroom_db(OutputFormat {
+            bitrate_kbps: fmt.bitrate_kbps / fmt.channels,
+            ..fmt
+        })),
+    }
+}
+
 /// ACX / 播客用了过低的码率时的警告（界面不会给这样的组合，只有直接调接口才会碰到）。
 pub(super) fn low_bitrate_warning(preset: LoudnessPreset, fmt: OutputFormat) -> Option<String> {
     let min = min_strict_bitrate(fmt);

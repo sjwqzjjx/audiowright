@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::engine::Synth;
-use crate::key::EngineKind;
+use crate::key::{BookVoices, EngineKind};
 use crate::throttle::{CloudThrottle, RateLimitPolicy};
 
 /// 云端并发默认值（火山引擎）。
@@ -183,25 +183,65 @@ fn for_each_cloud_unready(
     fallback: &str,
     mut f: impl FnMut(&str),
 ) -> Result<(), aw_project::ProjectError> {
-    use crate::key::{VoiceSources, engine_for_voice, resolve_segment_voice};
-    let single = project.narration_mode()? == aw_project::NarrationMode::Single;
+    let voices = BookVoices {
+        single: project.narration_mode()? == aw_project::NarrationMode::Single,
+        book,
+        fallback,
+    };
     project.for_each_unready_voice_row(&mut |row| {
         if row.text_spoken.trim().is_empty() {
             return;
         }
-        let voice = resolve_segment_voice(&VoiceSources {
-            segment_override: row.voice_override.as_deref(),
-            character: if single {
-                None
-            } else {
-                row.character_voice.as_deref()
-            },
-            is_narrator: single || row.is_narrator,
-            book,
-            fallback,
-        });
-        if engine_for_voice(&voice) == EngineKind::Volc {
+        let (_, kind) = voices.route(
+            row.voice_override.as_deref(),
+            row.character_voice.as_deref(),
+            row.is_narrator,
+        );
+        if kind == EngineKind::Volc {
             f(&row.text_spoken);
         }
+    })
+}
+
+/// 重新合成一句时实际会用的声音和云端费用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentVoice {
+    pub voice_id: String,
+    pub cloud: bool,
+    /// 计费字数；本机声音、停顿和空白句为 0。
+    pub billed_chars: u64,
+    pub cost_micro: u64,
+}
+
+/// 只看声音和字数，不看缓存、是否就绪、“只用本机”：重新合成会换种子，云端句一定再次计费。
+pub fn segment_voice(
+    project: &aw_project::Project,
+    segment_id: i64,
+    opts: &EstimateOptions,
+) -> Result<SegmentVoice, aw_project::ProjectError> {
+    let c = project.candidate(segment_id)?;
+    let book = project.default_voice_id()?;
+    let voices = BookVoices {
+        single: project.narration_mode()? == aw_project::NarrationMode::Single,
+        book: book.as_deref(),
+        fallback: &opts.voice_id_default,
+    };
+    let (voice_id, kind) = voices.route(
+        c.voice_override.as_deref(),
+        c.character_voice.as_deref(),
+        c.is_narrator,
+    );
+    let silent = c.kind == aw_project::SegmentKind::Pause || c.text_spoken.trim().is_empty();
+    let cloud = kind == EngineKind::Volc && !silent;
+    let billed_chars = if cloud {
+        billable_chars(&c.text_spoken)
+    } else {
+        0
+    };
+    Ok(SegmentVoice {
+        voice_id,
+        cloud,
+        billed_chars,
+        cost_micro: cloud_cost_micro(billed_chars, opts.price_micro_per_10k_chars),
     })
 }

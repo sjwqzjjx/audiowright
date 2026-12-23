@@ -120,13 +120,13 @@ final class RendererFlowTests: XCTestCase {
             config: RendererConfig(concurrency: UInt32(max(status.lanes, 1)), voiceIdDefault: "qwen3:\(voice)",
                                    lookahead: 8, modelProfile: model.rawValue)
         )
-        _ = try renderer.enqueueChapter(chapterId: chapter.id)
+        _ = try await renderer.performBlocking { try $0.enqueueChapter(chapterId: chapter.id) }
         try await waitFor("第一句开始合成", timeout: 120) {
             log.events.contains { if case .segmentStarted = $0 { true } else { false } }
         }
         renderer.cancelAll()
         // 阻塞调用排在取消之后，返回时取消已经处理完
-        _ = try renderer.gcCache()
+        _ = try await renderer.performBlocking { try $0.gcCache() }
         let readyAtCancel = Self.readyCount(log)
         try await Task.sleep(for: .seconds(2))
         XCTAssertEqual(Self.readyCount(log), readyAtCancel, "取消后 2 秒内又出现了 SegmentReady")

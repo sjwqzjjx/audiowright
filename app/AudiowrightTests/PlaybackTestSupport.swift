@@ -3,6 +3,7 @@
 // 播放测试的公共工具：音调引擎（按文字长度出不同时长的正弦，可门控）、离线驱动播放器。
 
 import AWCore
+import CryptoKit
 import Foundation
 import XCTest
 @testable import Audiowright
@@ -106,5 +107,33 @@ final class HookLog {
                     nextChapter: { [weak self] in self?.next($0) },
                     chapterChanged: { [weak self] in self?.changed.append($0) },
                     blockedReason: { [weak self] in self?.blocked($0) })
+    }
+}
+
+/// 往项目里放一段正弦音并建一条音轨，返回素材文件（删掉它就是“缺素材”）。
+@MainActor
+enum TestSound {
+    @discardableResult
+    static func add(to store: ProjectStore, at segment: Int64, name: String) throws -> URL {
+        // 名字参与频率，让每条素材的内容（指纹）不同。
+        let hz = 300 + Double(name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 500)
+        let pcm = (0..<48_000).flatMap { i -> [Float] in
+            let value = Float(0.1 * sin(Double(i) * 2 * .pi * hz / 48_000))
+            return [value, value]
+        }
+        let data = pcm.withUnsafeBytes { Data($0) }
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let dir = store.url.appendingPathComponent("sounds")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent(hash + ".f32")
+        try data.write(to: file)
+        let settings = MixSettings(fingerprint: hash, name: name, kind: "music", frames: 48_000,
+                                   rangeMode: "chapter", offsetMs: 0, durationMs: 5000, gainDb: -16, pan: 0,
+                                   fadeInMs: 0, fadeOutMs: 0, looping: true, loopStart: 0, loopEnd: 0,
+                                   crossfadeMs: 0, freeTail: false, muted: false, duckDb: 0, attackMs: 80,
+                                   releaseMs: 400, lookaheadMs: 80, holdMs: 180)
+        _ = try store.project.saveMixClip(revision: store.project.editStatus().revision, id: nil,
+                                          first: segment, last: segment, settings: settings)
+        return file
     }
 }

@@ -77,10 +77,10 @@ fn switching_profile_rerenders_stale_segments() {
     );
 }
 
-/// 改字后换档位，再撤销：恢复出的旧档位“已就绪”在渲染器启动时按当前档位复核，置过时重做；
-/// 档位没变时复核通过，保持就绪、不重新合成。
+/// 改字后换档位，再撤销：恢复出的旧成品按它自己的档位复核，保持就绪；要不要换档重做，
+/// 由调用方启动渲染器前的 `mark_stale_unless_profile` 决定（App 每次启动前都做，选了保留时跳过）。
 #[test]
-fn undo_restored_audio_is_rechecked_against_current_profile() {
+fn undo_restored_audio_follows_the_explicit_profile_step() {
     let dir = tempfile::tempdir().unwrap();
     let path = common::make_project(dir.path(), 1, 2);
     let ch = common::chapter_ids(&path)[0];
@@ -101,7 +101,17 @@ fn undo_restored_audio_is_rechecked_against_current_profile() {
     p.replay_edit(p.edit_revision().unwrap(), true).unwrap();
     p.mark_stale_unless_profile("large").unwrap();
     p.replay_edit(p.edit_revision().unwrap(), false).unwrap();
+    // 保留成品：直接启动，恢复的旧档位音频仍可用
+    let paused = RendererConfig {
+        start_paused: true,
+        ..with_profile("large")
+    };
+    let engine = Arc::new(FakeEngine::new(1));
+    let r = Renderer::start(&path, engine, Arc::new(Recorder::default()), paused).unwrap();
+    common::shutdown(r);
     assert_eq!(p.segment(seg.id).unwrap().status, SegmentStatus::Ready);
+    // 不保留：启动前按档位标过时，真的重做
+    assert!(p.mark_stale_unless_profile("large").unwrap() > 0);
     drop(p);
     let (second, _) = render_with(&path, ch, "large");
     assert!(second.texts().iter().any(|t| t == &seg.text_spoken));
@@ -112,7 +122,7 @@ fn undo_restored_audio_is_rechecked_against_current_profile() {
     );
 }
 
-/// 渲染器运行中别处做了撤销：聚焦章时就复核恢复出的就绪，不等下次重启。
+/// 渲染器运行中别处做了撤销：聚焦章时就按现在的配置复核恢复出的就绪，不等下次重启。
 #[test]
 fn running_renderer_rechecks_restored_audio_on_focus() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,19 +132,23 @@ fn running_renderer_rechecks_restored_audio_on_focus() {
     let seg = common::segments(&path, ch)[1].clone();
     let engine = Arc::new(FakeEngine::new(1));
     let rec = Arc::new(Recorder::default());
-    let r = Renderer::start(&path, engine.clone(), rec.clone(), with_profile("large")).unwrap();
-    // 运行中：改字 → 换档位（只标就绪句，改过的句子已过时）→ 撤销，恢复出旧档位的就绪
+    let r = Renderer::start(&path, engine.clone(), rec.clone(), with_profile("small")).unwrap();
+    // 运行中：改字 → 换一版（不进历史）→ 撤销，恢复出上一版的就绪
     let p = Project::open(&path).unwrap();
+    let old = p.candidate(seg.id).unwrap().render_key;
     p.set_spoken_text(seg.id, "改过的字。").unwrap();
-    p.mark_stale_unless_profile("large").unwrap();
+    p.bump_nonce(seg.id).unwrap();
     p.replay_edit(p.edit_revision().unwrap(), false).unwrap();
     assert_eq!(p.segment(seg.id).unwrap().status, SegmentStatus::Ready);
     r.focus_chapter(Some(ch));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while model_columns(&path, seg.id).1.as_deref() != Some("large") {
+    while p
+        .candidate(seg.id)
+        .is_ok_and(|c| c.status != SegmentStatus::Ready || c.render_key == old)
+    {
         assert!(
             std::time::Instant::now() < deadline,
-            "运行中的渲染器应复核撤销恢复的旧档位音频并重做"
+            "运行中的渲染器应复核撤销恢复的上一版音频并重做"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

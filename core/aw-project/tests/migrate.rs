@@ -48,7 +48,7 @@ fn version(path: &std::path::Path) -> u32 {
 fn fresh_project_is_current_with_seed() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = common::create(dir.path(), common::SAMPLE);
-    assert_eq!(SCHEMA_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, 16);
     assert_eq!(version(&path), SCHEMA_VERSION);
     let p = Project::open(&path).unwrap();
     assert_ne!(p.book_seed().unwrap(), 0);
@@ -128,4 +128,28 @@ fn concurrent_writer_waits_not_locked() {
     std::thread::sleep(Duration::from_millis(50));
     p.set_spoken_text(seg, "改过的朗读文本").unwrap();
     holder.join().unwrap();
+}
+
+#[test]
+fn v13_keeps_old_audio_and_can_upgrade_only_known_fallbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = common::create(dir.path(), common::SAMPLE);
+    let db = Connection::open(path.join("project.sqlite")).unwrap();
+    db.execute_batch("DROP TABLE render_manifest;
+        UPDATE schema_version SET version = 13;
+        UPDATE segment SET status='Ready', render_key='legacy', model_profile='volc', model_id='volc-tts';
+        UPDATE segment SET model_profile='qwen3-tts-1.7b-customvoice-8bit',
+            model_id='qwen3-tts-0.6b-customvoice-8bit' WHERE id=(SELECT min(id) FROM segment);").unwrap();
+    let id = db
+        .query_row("SELECT min(id) FROM segment", [], |r| r.get(0))
+        .unwrap();
+    let p = Project::open(&path).unwrap();
+    assert_eq!(version(&path), SCHEMA_VERSION);
+    assert_eq!(p.candidate(id).unwrap().status, SegmentStatus::Ready);
+    assert!(p.render_manifest(id).unwrap().is_none());
+    let high = "qwen3-tts-1.7b-customvoice-8bit";
+    assert_eq!(p.degraded_count(high).unwrap(), 1);
+    assert_eq!(p.mark_degraded_stale(high).unwrap(), 1);
+    assert_eq!(p.candidate(id).unwrap().status, SegmentStatus::Stale);
+    assert_eq!(p.degraded_count(high).unwrap(), 0);
 }

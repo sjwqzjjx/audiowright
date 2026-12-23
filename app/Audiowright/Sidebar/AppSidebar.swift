@@ -3,32 +3,38 @@
 
 import SwiftUI
 
-/// 侧栏主导航。M1 只有书架、制作、渲染队列（声音库等 M2 再加）。
+/// 侧栏与「前往」菜单共用入口和快捷键。
 enum NavItem: String, CaseIterable, Identifiable {
-    case shelf, studio, queue
+    case shelf, voices, studio, queue, mix
     var id: String { rawValue }
 
     var icon: String {
         switch self {
+        case .voices: "voice-library"
         case .shelf: "library"
         case .studio: "text-view"
         case .queue: "render-queue"
+        case .mix: "music"
         }
     }
 
     var title: String {
         switch self {
+        case .voices: "声音库"
         case .shelf: "书架"
         case .studio: "制作"
         case .queue: "渲染队列"
+        case .mix: "对白与混音"
         }
     }
 
     var shortcutKey: KeyEquivalent {
         switch self {
+        case .voices: "2"
         case .shelf: "1"
         case .studio: "3"
         case .queue: "4"
+        case .mix: "5"
         }
     }
 
@@ -135,6 +141,8 @@ struct AppSidebar: View {
 
     private func isSelected(_ item: NavItem) -> Bool {
         switch item {
+        case .voices: model.showVoiceStudio
+        case .mix: model.showMixStudio
         case .queue: model.showQueue
         case .shelf: model.nav == .shelf && !model.showQueue
         case .studio: model.nav == .studio && !model.showQueue
@@ -143,6 +151,8 @@ struct AppSidebar: View {
 
     private func select(_ item: NavItem) {
         switch item {
+        case .voices: model.showVoiceStudio = true
+        case .mix: model.openMixStudio()
         case .queue: model.showQueue.toggle()
         case .shelf: model.go(.shelf)
         case .studio: model.go(.studio)

@@ -3,7 +3,7 @@
 // 编码后的峰值（M2 段 F 审查 I2、复审 I2）：用真 AudioToolbox AAC 编码导出（24 / 44.1 / 48 kHz × 单声道 / 立体声，
 // 码率取界面在该格式下给 ACX / 播客开放的全部码率），再用 AVFoundation 解码回 PCM，
 // 测编码前后的采样峰值和真峰值（BS.1770 的 4 倍过采样口径）。播客编码后须 ≤ -1 dBTP，ACX 编码后须 ≤ -3 dBFS。
-// 解码结果比喂给编码器的 PCM 短 2112 个样本：那是导出时补在开头的零（AAC priming），解码时按 gapless 信息裁掉。
+// AAC 前导由编辑列表与预滚分组共同描述，解码后的有效帧数只允许毫秒取整误差。
 
 import AVFoundation
 import AWCore
@@ -274,6 +274,8 @@ final class ExportCodecPeakTests: XCTestCase {
         let ch = Int(channels.count)
         let pre = PeakMeter.channel(encoder.pcm, 0, of: ch)
         let decoded = try await PeakMeter.decode(URL(fileURLWithPath: try XCTUnwrap(files.first).path))
+        XCTAssertEqual(Double(decoded.pcm.count / ch), Double(encoder.pcm.count / ch),
+                       accuracy: decoded.rate / 2000 + 1, "解码后不能重复裁掉 AAC 前导")
         XCTAssertEqual(decoded.channels, ch)
         XCTAssertEqual(decoded.rate, Double(rate.hz))
         let posts = (0..<decoded.channels).map { PeakMeter.channel(decoded.pcm, $0, of: decoded.channels) }

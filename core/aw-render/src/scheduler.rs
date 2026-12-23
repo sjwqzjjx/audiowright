@@ -4,28 +4,25 @@
 //! 调度循环：取下一句 → 缓存命中直接就绪 → 否则提交引擎；同时在飞 ≤ 并发数。
 //! 循环独占项目的写连接，跑在渲染线程的 current_thread 运行时上。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use aw_project::{
-    CLOUD_PROFILE_VOLC, CloudSpend, Emotion, NarrationMode, Project, ProjectError, ReadyInfo,
-    RenderCandidate, SegmentKind, SegmentStatus,
+    CloudSpend, NarrationMode, Project, ProjectError, ReadyInfo, RenderCandidate, RenderManifest,
+    SegmentKind, SegmentStatus, clone_profile_for,
 };
 use futures::future::{AbortHandle, Abortable, Aborted, BoxFuture};
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
 use crate::cache::AudioCache;
-use crate::engine::{Synth, SynthAudio, SynthError, SynthRequest};
+use crate::engine::{Synth, SynthAudio, SynthError};
 use crate::events::{RenderEvent, RenderListener};
-use crate::instruct::{DEFAULT_INTENSITY, emotion_instruct};
-use crate::key::{
-    EngineKind, KeyParts, VOICE_VERSION, VoiceSources, engine_for_voice, engine_language,
-    render_key, resolve_segment_voice, segment_seed,
-};
+use crate::key::{BookVoices, EngineKind, engine_language};
 use crate::lock::RenderLock;
+use crate::prepare::{Fallbacks, ModelFamily, Prepared};
 use crate::progress::ProgressTracker;
 use crate::renderer::{Command, RendererConfig};
 use crate::routing::{Engines, billable_chars, cloud_cost_micro};
@@ -53,12 +50,6 @@ pub(crate) struct RequestId {
     pub ticket: u64,
 }
 
-pub(crate) struct Prepared {
-    pub key: String,
-    profile: String,
-    req: SynthRequest,
-}
-
 /// 播放提示：记下所在章和位置，句子被删除重建时按位置找回新句。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hint {
@@ -75,7 +66,7 @@ pub(crate) type Outcome = Result<Result<SynthAudio, SynthError>, Aborted>;
 
 pub(crate) struct InFlight {
     pub jobs: Vec<Job>,
-    pub profile: String,
+    pub manifest: RenderManifest,
     pub ticket: u64,
     pub abort: AbortHandle,
     /// 取消和 HTTP 提交竞争同一个标志。先取消就不发，先提交再取消要记未决。
@@ -96,6 +87,7 @@ pub(crate) struct Scheduler {
     pub lookahead: u32,
     pub voice_default: String,
     pub model_profile: String,
+    pub clone_model_profile: String,
     pub book_seed: u64,
     pub book_voice: Option<String>,
     /// 书的朗读模式（启动时读一次）：单人模式不用角色声音、不带情绪。
@@ -104,6 +96,10 @@ pub(crate) struct Scheduler {
     /// 每个缓存键只占一个通道、预留一份费用。
     pub in_flight: HashMap<String, InFlight>,
     pub next_ticket: u64,
+    pub fallbacks: Fallbacks,
+    /// 上一句本机请求的模型类别，和为它连续越过另一类的句数（见 `grouped`）。
+    pub last_family: Option<ModelFamily>,
+    pub jumped: u32,
     /// 句子 ID → (内容版本, 已失败次数)，编辑后的新版本不继承旧错误。
     pub attempts: HashMap<i64, (i64, u32)>,
     /// 换一版的句子 (segment_id, chapter_id)，最高优先级。
@@ -115,6 +111,8 @@ pub(crate) struct Scheduler {
     pub focus: Option<i64>,
     /// 云端不可用时上次找到本机句的页（章、起点句）。只记位置，取句时重读内容和状态。
     local_page: Option<(i64, i64)>,
+    /// 确认切换期间扣住的句子：用云端声音的先不派发，免得为即将作废的声音付费。
+    pub held_cloud: HashSet<i64>,
     pub paused: bool,
     pub engine_down: bool,
     pub idle_sent: bool,
@@ -167,16 +165,23 @@ impl Scheduler {
             listener,
             lookahead: config.lookahead,
             voice_default: config.voice_id_default,
+            clone_model_profile: config
+                .clone_model_profile
+                .unwrap_or_else(|| clone_profile_for(&config.model_profile).to_owned()),
             model_profile: config.model_profile,
             futures: FuturesUnordered::new(),
             in_flight: HashMap::new(),
             next_ticket: 0,
+            fallbacks: Fallbacks::default(),
+            last_family: None,
+            jumped: 0,
             attempts: HashMap::new(),
             regen: VecDeque::new(),
             preview: VecDeque::new(),
             hint: None,
             focus: None,
             local_page: None,
+            held_cloud: config.held_cloud.into_iter().collect(),
             paused: config.start_paused,
             engine_down: false,
             idle_sent: false,
@@ -261,8 +266,9 @@ impl Scheduler {
 
     /// 数据库读写失败：暂停循环并告诉界面，等 `resume` 再试。
     pub fn halt(&mut self, e: &ProjectError) {
-        if e.is_storage() {
-            return self.storage_down(e);
+        let e = self.project.explain(e);
+        if e.is_storage() || matches!(e, ProjectError::Corrupt(_)) {
+            return self.storage_down(&e);
         }
         self.paused = true;
         self.emit(RenderEvent::EngineUnavailable {
@@ -271,6 +277,7 @@ impl Scheduler {
     }
 
     /// 存放位置不可用：暂停取句（和引擎不可用一样等 `resume`），只通知一次。
+    /// 工程库读不出来也走这里：外置盘断开又接回后，旧连接读到的就是“损坏”。
     pub fn storage_down(&mut self, e: &ProjectError) {
         if self.engine_down {
             return;
@@ -278,6 +285,7 @@ impl Scheduler {
         self.engine_down = true;
         self.emit(RenderEvent::StorageUnavailable {
             message: e.to_string(),
+            reopen: !matches!(e, ProjectError::StorageFull),
         });
     }
 
@@ -309,19 +317,16 @@ impl Scheduler {
 
     /// 这一句用的声音与引擎。单人模式按旁白解析（单句换声音 → 书默认 → 渲染器默认）。
     pub(crate) fn route(&self, c: &RenderCandidate) -> (String, EngineKind) {
-        let voice = resolve_segment_voice(&VoiceSources {
-            segment_override: c.voice_override.as_deref(),
-            character: if self.single {
-                None
-            } else {
-                c.character_voice.as_deref()
-            },
-            is_narrator: self.single || c.is_narrator,
+        let voices = BookVoices {
+            single: self.single,
             book: self.book_voice.as_deref(),
             fallback: &self.voice_default,
-        });
-        let kind = engine_for_voice(&voice);
-        (voice, kind)
+        };
+        voices.route(
+            c.voice_override.as_deref(),
+            c.character_voice.as_deref(),
+            c.is_narrator,
+        )
     }
 
     /// 在并发允许的范围内取句。缓存命中、停顿句当场就绪，不占并发，但计入 `FILL_BUDGET`；
@@ -357,12 +362,16 @@ impl Scheduler {
 
     /// 待合成、不在飞、所属引擎有空位（停顿句、空白句不占引擎）。
     /// 云端声音被设置拦下的句子也算：交给 `begin` 去暂停并说明原因。
-    fn renderable(&self, c: &RenderCandidate) -> bool {
+    pub(crate) fn renderable(&self, c: &RenderCandidate) -> bool {
         self.unready(c)
             && (c.kind == SegmentKind::Pause || c.text_spoken.trim().is_empty() || {
                 let kind = self.route(c).1;
-                self.engines.blocked(kind) || self.has_room(kind)
+                !self.held(c, kind) && (self.engines.blocked(kind) || self.has_room(kind))
             })
+    }
+
+    fn held(&self, c: &RenderCandidate, kind: EngineKind) -> bool {
+        kind == EngineKind::Volc && self.held_cloud.contains(&c.id)
     }
 
     fn first_renderable(&self, list: Vec<RenderCandidate>) -> Option<RenderCandidate> {
@@ -381,8 +390,8 @@ impl Scheduler {
         let Some(language) = engine_language(c.lang.as_code()) else {
             return false;
         };
-        let prepared = self.prepare(c, voice, kind, language, engine.as_ref());
-        self.in_flight.contains_key(&prepared.key)
+        self.prepare(c, voice, kind, language, engine.as_ref())
+            .is_some_and(|p| self.in_flight.contains_key(&p.manifest.render_key))
     }
 
     /// 选下一句：换一版 → 试听计划 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
@@ -447,7 +456,7 @@ impl Scheduler {
         Ok(None)
     }
 
-    /// 普通窗口被退避或暂停的云端句占满时，分页向后找本机句，避免每取一句都读入整章。
+    /// 普通窗口被退避、暂停或扣住的云端句占满时，分页向后找本机句，避免每取一句都读入整章。
     fn chapter_candidate(
         &mut self,
         ch: i64,
@@ -459,14 +468,14 @@ impl Scheduler {
         };
         let mut cursor = last.id;
         let full = list.len() == window as usize;
-        let first = self.first_renderable(list);
+        let first = self.grouped(ch, list, full)?;
         if first.is_some() || !full || !self.engines.cloud_usable() {
             return Ok(first);
         }
 
         const PAGE: u32 = 128;
         let mut hint = self.local_page.filter(|&(chapter, _)| chapter == ch);
-        while self.engines.limit(EngineKind::Volc) == 0 {
+        while self.engines.limit(EngineKind::Volc) == 0 || !self.held_cloud.is_empty() {
             // 优先重读上次命中的页。该页已做完或起点被删时，从普通窗口末尾重新查找。
             let start = hint.take().map_or(cursor, |(_, id)| id);
             let page = self
@@ -555,9 +564,14 @@ impl Scheduler {
                 return self.cloud_voice_blocked().map(|()| false);
             }
         };
-        let prepared = self.prepare(&c, voice, kind, language, engine.as_ref());
+        let Some(prepared) = self.prepare(&c, voice, kind, language, engine.as_ref()) else {
+            return self
+                .give_up(c.id, c.chapter_id, c.rev, "克隆声音的版本标识无效")
+                .map(|()| false);
+        };
+        let key = &prepared.manifest.render_key;
         // 合并必须早于费用检查，即使剩余预算为零也可以共享已经预留的请求。
-        if let Some(flight) = self.in_flight.get_mut(&prepared.key) {
+        if let Some(flight) = self.in_flight.get_mut(key) {
             if self.project.mark_rendering(c.id, c.rev)? {
                 flight.jobs.push(job);
                 self.emit(RenderEvent::SegmentStarted {
@@ -567,13 +581,7 @@ impl Scheduler {
             }
             return Ok(false);
         }
-        if let Some(ms) = self.cache.probe(&prepared.key) {
-            let info = ReadyInfo {
-                model_id: self.project.model_for_key(&prepared.key)?,
-                model_profile: Some(prepared.profile),
-                render_key: Some(prepared.key),
-                duration_ms: ms,
-            };
+        if let Some(info) = self.cached(&prepared.manifest, kind)? {
             return self
                 .ready(c.id, c.chapter_id, c.rev, &info, true)
                 .map(|()| false);
@@ -587,13 +595,13 @@ impl Scheduler {
         if kind == EngineKind::Volc {
             self.refresh_spend()?;
             // 同一份音频可能还有未加入上一波的订阅句，未知账单不能靠重新排章绕过。
-            if let Some(&message) = self.cloud.blocked.get(&prepared.key) {
+            if let Some(&message) = self.cloud.blocked.get(key) {
                 self.give_up(job.id, job.chapter_id, job.rev, message)?;
                 return Ok(false);
             }
             if self
                 .cloud
-                .retry_expired(&prepared.key, self.engines.throttle.policy())
+                .retry_expired(key, self.engines.throttle.policy())
             {
                 self.restore_source(&job);
                 self.engine_unavailable(kind, "云端重试已超过总时限，请稍后继续".into());
@@ -611,11 +619,10 @@ impl Scheduler {
         }
         // 先持久化，再把请求交给异步引擎。写入失败时不能发送，也不能留下合成中。
         let charge_id = if kind == EngineKind::Volc {
-            match self.project.reserve_cloud_request(
-                &prepared.key,
-                billable_chars(&c.text_spoken),
-                cost,
-            ) {
+            match self
+                .project
+                .reserve_cloud_request(key, billable_chars(&c.text_spoken), cost)
+            {
                 Ok(id) => Some(id),
                 Err(error) => {
                     self.restore_source(&job);
@@ -643,12 +650,14 @@ impl Scheduler {
         cost: u64,
         charge_id: Option<String>,
     ) {
-        let Prepared { key, profile, req } = prepared;
+        let Prepared { manifest, req } = prepared;
+        let key = manifest.render_key.clone();
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let now = Instant::now();
-        if kind == EngineKind::Volc {
-            self.cloud.submit(&key, now);
+        match kind {
+            EngineKind::Volc => self.cloud.submit(&key, now),
+            EngineKind::Local => self.last_family = Some(ModelFamily::of(&manifest.voice_id)),
         }
         if self.in_flight.is_empty() {
             self.stall.started(now);
@@ -683,7 +692,7 @@ impl Scheduler {
             key,
             InFlight {
                 jobs: vec![job],
-                profile,
+                manifest,
                 ticket,
                 abort,
                 dispatch,
@@ -692,62 +701,6 @@ impl Scheduler {
                 started: now,
             },
         );
-    }
-
-    pub(crate) fn prepare(
-        &self,
-        c: &RenderCandidate,
-        voice: String,
-        kind: EngineKind,
-        language: &str,
-        engine: &dyn Synth,
-    ) -> Prepared {
-        let seed = segment_seed(self.book_seed, &c.text_spoken, c.nonce);
-        let emotional = engine.supports_emotion(&voice);
-        let req = self.request(c, voice, language, seed, emotional);
-        let style = engine.style_key(&req);
-        let profile = match kind {
-            EngineKind::Local => self.model_profile.clone(),
-            EngineKind::Volc => CLOUD_PROFILE_VOLC.to_string(),
-        };
-        let key = render_key(&KeyParts {
-            text_spoken: &c.text_spoken,
-            voice_id: &req.voice_id,
-            voice_version: VOICE_VERSION,
-            language: c.lang.as_code(),
-            seed,
-            model_profile: &profile,
-            style: style.as_deref(),
-            engine: kind,
-        });
-        Prepared { key, profile, req }
-    }
-
-    /// 情绪只给角色台词：旁白（旁白角色或标题）固定平静，不带指令；单人模式、
-    /// 声音不支持情绪时一律不带情绪。
-    fn request(
-        &self,
-        c: &RenderCandidate,
-        voice: String,
-        language: &str,
-        seed: u64,
-        emotional: bool,
-    ) -> SynthRequest {
-        let speaks = emotional && !self.single && !c.is_narrator && c.kind != SegmentKind::Heading;
-        let emotion = c.emotion.filter(|e| speaks && *e != Emotion::Neutral);
-        let intensity = c.intensity.unwrap_or(DEFAULT_INTENSITY);
-        let instruct = emotion
-            .and_then(|e| emotion_instruct(e, intensity, c.lang))
-            .map(str::to_string);
-        SynthRequest {
-            text: c.text_spoken.clone(),
-            voice_id: voice,
-            language: language.to_string(),
-            seed,
-            instruct,
-            emotion,
-            intensity,
-        }
     }
 
     /// 卡住检测到点：在飞请求还在、这段时间没有句子完成，就通知一次。

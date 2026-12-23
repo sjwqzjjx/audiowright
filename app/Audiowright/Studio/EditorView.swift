@@ -136,7 +136,7 @@ private struct RenderActions: View {
             .buttonStyle(QuietButtonStyle()).help("打开渲染队列（⌘4）")
             Spacer()
             if let renderer, renderer.needsRetry {
-                Button(renderer.retryTitle) { Task { await renderer.retryConnection() } }
+                Button(renderer.retryTitle) { Task { await model.retryRendering() } }
                     .buttonStyle(GhostButtonStyle(height: 32)).help("推理服务或模型就绪后重新连接本机引擎")
             } else {
                 Button(paused ? "继续渲染" : "暂停渲染") { paused ? renderer?.resume() : renderer?.pause() }

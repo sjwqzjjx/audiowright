@@ -12,7 +12,7 @@ struct StudioView: View {
         VStack(spacing: 0) {
             StudioHeader(store: store)
             if let renderer = model.renderer, case .storageUnavailable(let message) = renderer.state {
-                StorageBanner(text: message) { Task { await renderer.retryConnection() } }
+                StorageBanner(text: message) { Task { await model.retryRendering() } }
                     .padding(.horizontal, 18).padding(.bottom, 8)
                     .transition(.opacity)
             }

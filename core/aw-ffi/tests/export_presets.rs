@@ -81,6 +81,7 @@ async fn export(
         out_dir: dir.to_string_lossy().into_owned(),
         bitrate_kbps: 64,
         srt: false,
+        accept_mix_issues: false,
     };
     let r = export_book(
         f.project.clone(),

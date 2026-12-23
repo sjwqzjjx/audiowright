@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Audiowright Authors
+name: 无凭据复验
+# 分支上的提交由 PR 触发，合并后由 main 的 push 触发，同一提交不会重复跑。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    # mlx-swift、mlx-audio-swift 要求 Swift 6.3，swift-collections 的锁定版本要求 6.4；
+    # xcode-27 镜像带有 Xcode 27.3（Swift 6.4.4），与本机开发所用的完全一致。
+    runs-on: xcode-27
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: rust, minutes: 120}
+          - {suite: swift, minutes: 45}
+          - {suite: app, minutes: 180}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP: none
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      AW_M7_STRICT: "1"
+    steps:
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 安装固定版本的 Rust 与 XcodeGen
+        run: |
+          source scripts/m7-tools.env
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target aarch64-apple-darwin
+          rustup default "$RUST_VERSION"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: 核对工具版本
+        run: scripts/m7-ci.sh tools
+      - name: 核对 Metal 工具链
+        if: matrix.suite == 'app'
+        run: xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
+      - name: 在干净检出核对构建输入
+        run: |
+          scripts/m7-clean.py "$RUNNER_TEMP/m7-source"
+          cmp spikes/music/embed-generation.sh "$RUNNER_TEMP/m7-source/spikes/music/embed-generation.sh"
+      - name: 预取锁定的 Rust 依赖
+        if: matrix.suite != 'swift'
+        run: cd core && cargo fetch --locked --target aarch64-apple-darwin
+      - name: 双次生成并验证桥接
+        if: matrix.suite == 'app'
+        run: scripts/m7-ci.sh bridge
+      - name: 准备带补丁的 MLX
+        if: matrix.suite == 'app'
+        run: scripts/setup-mlx-audio-swift.sh
+      - name: 离线核心、独立 Swift 或集成测试
+        run: scripts/m7-ci.sh "${{ matrix.suite }}"
+      - name: 第三方声明与锁定依赖一致
+        if: matrix.suite == 'app'
+        run: |
+          scripts/m7-notices.py --check --checkouts app/.build-xc/SourcePackages/checkouts \
+            --mlx-audio "$HOME/aw-thirdparty/patched/mlx-audio-swift"
+      - name: 回放和故障矩阵
+        if: matrix.suite == 'rust'
+        run: scripts/m7-matrix.sh "$RUNNER_TEMP/m7"
+      - name: 输出匿名记录
+        if: always() && matrix.suite == 'rust'
+        run: |
+          if test -f "$RUNNER_TEMP/m7/results.tsv"; then
+            sed 's/^/    /' "$RUNNER_TEMP/m7/results.tsv" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -329,3 +329,26 @@ fn without_elst_players_report_longer_duration() {
     let d = avfoundation_duration(&out);
     assert!(d - valid_secs > 2.0 * one_frame, "AVFoundation 时长 {d}");
 }
+
+/// 缺少 roll 分组时 AVAssetReader 会额外裁掉 2112 个有效帧，音频相对章标提前。
+#[test]
+fn aac_roll_group_covers_every_packet_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("roll.m4b");
+    let (frames, gapless) = thirty_seconds();
+    write(&out, &frames, Some(gapless), &chapters()).unwrap();
+    let bytes = std::fs::read(out).unwrap();
+    let trak = audio_trak(&bytes);
+    let stbl = find_in(&bytes, &trak, &["mdia", "minf", "stbl"]).unwrap();
+    let sgpd = find_in(&bytes, &stbl, &["sgpd"]).expect("缺少 AAC 预滚描述");
+    assert_eq!(sgpd.body[0], 1);
+    assert_eq!(&sgpd.body[4..8], b"roll");
+    assert_eq!(be_u32(sgpd.body, 8), 2);
+    assert_eq!(be_u32(sgpd.body, 12), 1);
+    assert_eq!(&sgpd.body[16..], &(-1i16).to_be_bytes());
+    let sbgp = find_in(&bytes, &stbl, &["sbgp"]).expect("缺少 AAC 分组");
+    assert_eq!(&sbgp.body[4..8], b"roll");
+    assert_eq!(be_u32(sbgp.body, 8), 1);
+    assert_eq!(be_u32(sbgp.body, 12) as usize, frames.len());
+    assert_eq!(be_u32(sbgp.body, 16), 1);
+}

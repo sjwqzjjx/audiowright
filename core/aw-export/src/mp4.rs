@@ -168,6 +168,24 @@ pub(crate) fn edts(duration_ms: u32, media_time: u32) -> Vec<u8> {
     container(b"edts", &[full_atom(b"elst", 0, 0, &b)])
 }
 
+/// AAC-LC 从任意包起播都要预读前一包以恢复重叠窗。显式声明预滚组，避免
+/// AVFoundation 在编辑列表之外再次按默认前导裁掉 2112 个有效 PCM 帧。
+fn aac_roll_group(packets: usize) -> [Vec<u8>; 2] {
+    let mut description = b"roll".to_vec();
+    description.extend_from_slice(&2u32.to_be_bytes()); // 每条描述占 2 字节
+    description.extend_from_slice(&1u32.to_be_bytes());
+    description.extend_from_slice(&(-1i16).to_be_bytes());
+    let mut mapping = b"roll".to_vec();
+    for n in [1, u32_len(packets), 1] {
+        // 整条音轨的包都使用第一条描述
+        mapping.extend_from_slice(&n.to_be_bytes());
+    }
+    [
+        full_atom(b"sgpd", 1, 0, &description),
+        full_atom(b"sbgp", 0, 0, &mapping),
+    ]
+}
+
 /// 所有样本放在一个 chunk 里。
 pub(crate) fn single_chunk_tables(sizes: &[u32], chunk_offset: u32) -> Vec<Vec<u8>> {
     let count = u32_len(sizes.len());
@@ -221,6 +239,9 @@ impl AudioTrack<'_> {
             stts_uniform(self.frame_sizes.len(), SAMPLES_PER_AAC_FRAME),
         ];
         stbl.extend(single_chunk_tables(self.frame_sizes, self.data_offset));
+        if self.priming_samples.is_some_and(|n| n > 0) {
+            stbl.extend(aac_roll_group(self.frame_sizes.len()));
+        }
         let smhd = full_atom(b"smhd", 0, 0, &[0; 4]);
         let minf = container(b"minf", &[smhd, dinf(), container(b"stbl", &stbl)]);
         let mdia = container(

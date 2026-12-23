@@ -8,6 +8,7 @@ enum AacEncoderError: Error, Equatable {
     case unsupportedFormat(sampleRate: Double, channels: Int)
     case converter(OSStatus)
     case missingAudioSpecificConfig
+    case incompleteFrame
     case finished
 }
 
@@ -77,6 +78,7 @@ final class AacEncoder {
     /// 喂一块 PCM（交错 f32），返回这次产出的帧。
     func encode(_ pcm: [Float]) throws -> [Data] {
         guard !isFinished else { throw AacEncoderError.finished }
+        guard pcm.count.isMultiple(of: channels) else { throw AacEncoderError.incompleteFrame }
         pending.append(contentsOf: pcm)
         inputFrameCount += pcm.count / channels
         let frames = try drain()

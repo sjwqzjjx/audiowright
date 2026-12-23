@@ -33,6 +33,8 @@ final class AppSettings {
     var isDark: Bool { didSet { save(isDark, Self.darkKey) } }
     var projectsDirectory: URL { didSet { save(projectsDirectory.path, Self.projectsKey) } }
     /// nil 表示用默认（AW_MODELS_DIR 或 Application Support/Audiowright/models）。
+    var keepReadyAudio: Bool { didSet { save(keepReadyAudio, "aw.voice.keepReady") } }
+    var preferSmall: Bool { didSet { save(preferSmall, "aw.voice.preferSmall") } }
     var modelsDirectory: String? { didSet { save(modelsDirectory, InferenceSettings.modelsDirectoryKey) } }
     var memoryLimitMB: Int? { didSet { save(memoryLimitMB, InferenceSettings.memoryLimitKey) } }
     var maxLanes: Int? { didSet { save(maxLanes, InferenceSettings.maxLanesKey) } }
@@ -67,6 +69,8 @@ final class AppSettings {
         isDark = defaults.object(forKey: Self.darkKey) as? Bool ?? true
         projectsDirectory = defaults.string(forKey: Self.projectsKey).map { URL(fileURLWithPath: $0) }
             ?? Self.defaultProjectsDirectory
+        keepReadyAudio = defaults.bool(forKey: "aw.voice.keepReady")
+        preferSmall = defaults.bool(forKey: "aw.voice.preferSmall")
         modelsDirectory = defaults.string(forKey: InferenceSettings.modelsDirectoryKey)
         memoryLimitMB = defaults.object(forKey: InferenceSettings.memoryLimitKey) as? Int
         maxLanes = defaults.object(forKey: InferenceSettings.maxLanesKey) as? Int
@@ -106,11 +110,19 @@ final class AppSettings {
         let env = ProcessInfo.processInfo.environment
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return ServiceConfig(
+        var config = ServiceConfig(
             modelsRoot: InferenceSettings.modelsRoot(environment: env, userValue: modelsDirectory, applicationSupport: support),
             memoryLimitMB: InferenceSettings.effectiveMemoryLimitMB(
                 userValue: memoryLimitMB, physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory),
             maxLanes: InferenceSettings.effectiveMaxLanes(userValue: maxLanes))
+        config.preferSmall = preferSmall ? true : nil
+        return config
+    }
+
+    /// 用户选过模型目录，或用环境变量指定过。没选过时下载前必须先选，不默认写进启动磁盘。
+    var hasChosenModelsDirectory: Bool {
+        let environment = ProcessInfo.processInfo.environment[InferenceSettings.modelsDirectoryEnvironmentKey] ?? ""
+        return !environment.isEmpty || modelsDirectory?.isEmpty == false
     }
 
     var renderProfile: RenderProfile { RenderProfile.make(config: serviceConfig) }

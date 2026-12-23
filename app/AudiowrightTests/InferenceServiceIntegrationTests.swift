@@ -3,6 +3,7 @@
 // 真模型 XPC 集成测试（只在本地跑）：scripts/test-inference.sh 传 TEST_RUNNER_AW_MODELS_DIR，
 // 测试宿主里看到的是 AW_MODELS_DIR；没有这个环境变量时全部跳过。
 
+import AWInference
 import AWInferenceProtocol
 import Darwin
 import XCTest
@@ -55,7 +56,7 @@ final class MaxLanesBox: @unchecked Sendable {
 /// 找到、结束本次构建产物里的服务和工作进程；按可执行文件的完整路径精确匹配。
 enum LiveService {
     static let smallTierMB = 4096
-    static let singleLargeLaneMB = 4600
+    static let singleLargeLaneMB = MemoryBudget.playbackReserveMB + MemoryBudget.estimatedPeakMB(.qwen3CustomVoice1_7B)
     static let largeTierMB = 32768
 
     static var modelsDirectory: String? {

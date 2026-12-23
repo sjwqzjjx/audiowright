@@ -173,7 +173,8 @@ struct SchedulerLifecycleTests {
         old.emitReady()
         #expect(await old.waitForSynthesize(count: 1))
         // r1 要回到 1.7B：旧 0.6B 进程退役，但 3600 + 4600 > 8192，要等它退出。
-        await h.submit("r1")
+        // r1 是前台句，排队的同模型后台句 r2 不能越过它。
+        await h.submit("r1", foreground: true)
         await h.submit("r2", model: Self.small)
         #expect(await h.scheduler.status().queued == 2)
         #expect(h.launcher.launched.count == 1)
@@ -341,12 +342,12 @@ struct SchedulerLifecycleTests {
     @Test func criticalLimitsToOneLaneThenRecovers() async throws {
         // 压力恢复窗口短于正常首块期限，避免把压力恢复和合成超时混在一起。
         let h = try await makeHarness(models: [Self.large], limitMB: 32768, pressureRecovery: .seconds(10))
-        let workers = try await busyWorkers(h, ["r1", "r2", "r3", "r4"])
+        let workers = try await busyWorkers(h, ["r1", "r2", "r3", "r4"], foreground: true)
 
         await h.scheduler.memoryPressure(.critical)
         #expect(await h.scheduler.status().lanes == 1)
         #expect(await h.activeWorkers() == 1)
-        for i in 5...10 { await h.submit("r\(i)") }
+        for i in 5...10 { await h.submit("r\(i)", foreground: true) }
         #expect(h.launcher.launched.count == 4)
 
         // 4 个都做完：多出来的 3 个结束，只剩 1 个处理新请求。

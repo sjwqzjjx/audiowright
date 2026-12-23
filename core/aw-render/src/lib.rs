@@ -19,6 +19,7 @@ mod engine;
 mod events;
 mod lock;
 mod outcome;
+mod prepare;
 mod progress;
 mod recheck;
 mod renderer;
@@ -33,8 +34,8 @@ pub use events::{CloudPauseReason, RenderEvent, RenderListener};
 pub use lock::LOCK_FILE;
 pub use renderer::{RenderError, Renderer, RendererConfig};
 pub use routing::{
-    CloudEstimate, CloudOptions, DEFAULT_CLOUD_CONCURRENCY, EstimateOptions, billable_chars,
-    cloud_cost_micro, estimate_cloud_cost,
+    CloudEstimate, CloudOptions, DEFAULT_CLOUD_CONCURRENCY, EstimateOptions, SegmentVoice,
+    billable_chars, cloud_cost_micro, estimate_cloud_cost, segment_voice,
 };
 pub use spend::{CloudMetrics, format_yuan};
 pub use stall::{StallPolicy, stall_threshold};

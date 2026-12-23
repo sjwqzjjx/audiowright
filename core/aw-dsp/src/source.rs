@@ -150,6 +150,16 @@ enum WavSamples {
     Float(hound::WavIntoSamples<BufReader<File>, f32>),
 }
 
+thread_local! {
+    static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 本线程至今从 WAV 解码的样本数。测试用它核对增量处理没有重读旧内容，不靠耗时。
+#[doc(hidden)]
+pub fn decoded_samples() -> u64 {
+    DECODED.get()
+}
+
 struct WavReader {
     rate: u32,
     samples: WavSamples,
@@ -180,6 +190,7 @@ impl SampleReader for WavReader {
             }
             n += 1;
         }
+        DECODED.set(DECODED.get() + n as u64);
         Ok(n)
     }
 }

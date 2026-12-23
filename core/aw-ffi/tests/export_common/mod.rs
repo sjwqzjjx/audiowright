@@ -101,6 +101,7 @@ pub fn options(dir: &std::path::Path, split: ExportSplit, srt: bool) -> ExportOp
         out_dir: dir.to_string_lossy().into_owned(),
         bitrate_kbps: 64,
         srt,
+        accept_mix_issues: false,
     }
 }
 

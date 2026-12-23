@@ -44,6 +44,20 @@ struct RenderAlertBanners: View {
                         Button("去设置") { model.openSettings(.cloud) }.buttonStyle(GhostButtonStyle(height: 28))
                     }
                 }
+                if let notice = renderer.modelNotice {
+                    ActionBanner(icon: "status-needs-review", text: notice) {
+                        Button("去设置") { model.openSettings(.models) }.buttonStyle(GhostButtonStyle(height: 28))
+                    }
+                }
+                if model.showsModelUpdate {
+                    ActionBanner(icon: "status-needs-review", text: Self.outdatedText(renderer.outdatedLines)) {
+                        Button("选择重做…") { Task { await model.previewOutdatedRedo() } }
+                            .buttonStyle(PrimaryButtonStyle(height: 28))
+                            .disabled(model.switchingVoice)
+                            .help("先看影响范围，确认后重做；可以撤销")
+                        Button("保留成品") { model.keepModelUpdate() }.buttonStyle(GhostButtonStyle(height: 28))
+                    }
+                }
                 if let since = renderer.stalledSinceMs {
                     ActionBanner(icon: "status-needs-review",
                                  text: "合成已经\(Format.duration(ms: since))没有进展，可能卡住了。可以导出诊断包反馈问题（不含书的正文和密钥）。") {
@@ -53,7 +67,8 @@ struct RenderAlertBanners: View {
                 }
             }
             .padding(.bottom, renderer.cloudBlock != nil || renderer.spendLimitMessage != nil
-                     || renderer.cloudPausedMessage != nil || renderer.stalledSinceMs != nil ? 8 : 0)
+                     || renderer.cloudPausedMessage != nil || renderer.stalledSinceMs != nil
+                     || renderer.modelNotice != nil || model.showsModelUpdate ? 8 : 0)
         }
     }
 }
@@ -63,6 +78,10 @@ extension RenderAlertBanners {
     static func blockedText(_ block: CloudBlock, localOnly: Bool) -> String {
         let reason = localOnly ? "开着“只用本机”" : "云端还没配好（火山引擎凭据或每本书花费上限）"
         return "本书有 \(block.segments) 句用到云端声音，但\(reason)，合成已暂停。"
+    }
+
+    static func outdatedText(_ lines: UInt32) -> String {
+        "模型版本已更新，本书有 \(lines) 句仍是旧版本合成的，可以照常播放和导出，也可以选择重做。"
     }
 
     static func limitText(_ limit: UInt64?) -> String {

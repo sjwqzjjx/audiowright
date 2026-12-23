@@ -26,8 +26,8 @@ pub struct RendererConfig {
     pub voice_id_default: String,
     /// 播放位置之后优先渲染的句数。
     pub lookahead: u32,
-    /// 首选模型档位（App 按推理设置算出的模型 id，如 "qwen3-tts-1.7b-customvoice-8bit"），进缓存键。
-    /// 换档位时先 `Project::mark_stale_unless_profile`，再用新档位启动渲染器。
+    /// 预设音色的目标模型，传 ModelID.rawValue@快照修订，兼容只有 ModelID.rawValue 的旧调用。
+    /// 保留成品时直接启动。切换前按需调用 mark_stale_unless_profile 或 mark_degraded_stale。
     pub model_profile: String,
     /// 卡住检测的参数（设计 §11-1），默认 6 倍中位数、下限 2 分钟、首句前 10 分钟。
     pub stall: crate::StallPolicy,
@@ -36,6 +36,10 @@ pub struct RendererConfig {
     /// 启动时云端就处于暂停（内部重启前云端已暂停）：第一次取句之前生效，本机照常；
     /// 不发 CloudPaused 事件（调用方已知道），`resume` 解除。
     pub cloud_paused: bool,
+    /// 克隆专用 Base 模型档位和快照。省略时只沿用预设音色的模型大小。
+    pub clone_model_profile: Option<String>,
+    /// 启动时就扣住的云端句，见 [`Renderer::hold_cloud`]。
+    pub held_cloud: Vec<i64>,
 }
 
 impl Default for RendererConfig {
@@ -48,6 +52,8 @@ impl Default for RendererConfig {
             stall: crate::StallPolicy::default(),
             start_paused: false,
             cloud_paused: false,
+            clone_model_profile: None,
+            held_cloud: Vec::new(),
         }
     }
 }
@@ -82,6 +88,7 @@ pub(crate) enum Command {
     CancelAll,
     Pause,
     PauseCloud,
+    HoldCloud(Vec<i64>),
     Resume,
     ResumeLocal,
     Regenerate(i64, Reply<()>),
@@ -219,6 +226,12 @@ impl Renderer {
     /// `resume()` 同时解除。
     pub fn pause_cloud(&self) {
         self.send(Command::PauseCloud);
+    }
+
+    /// 扣住这些句子：其中用云端声音的先不派发（在飞的照常做完），本机句和其他云端句不受影响。
+    /// 每次调用整体替换，传空表示全部放开。与暂停互不影响，也不发事件。
+    pub fn hold_cloud(&self, segment_ids: Vec<i64>) {
+        self.send(Command::HoldCloud(segment_ids));
     }
 
     /// 从暂停或“引擎不可用”中恢复（也解除云端暂停）。

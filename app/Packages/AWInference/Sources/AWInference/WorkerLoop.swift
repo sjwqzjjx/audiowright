@@ -133,9 +133,9 @@ private actor WorkerCore {
         guard case .load(let dir, let id) = message else {
             return send(.loadFailed(message: "第一条消息必须是 load")) ? ExitCode.firstMessageNotLoad : ExitCode.protocolError
         }
-        let directory = URL(fileURLWithPath: dir)
+        let directory = URL(fileURLWithPath: dir, isDirectory: true)
         do {
-            let config = try ModelConfig.read(directory: directory)
+            let config = try ModelConfig.read(directory: directory, modelID: id)
             let loaded = try await loader(directory, id)
             synthesizer = loaded
             modelID = id
@@ -147,10 +147,16 @@ private actor WorkerCore {
         }
     }
 
-    private func startSynthesis(_ job: WorkerJob) -> Int32? {
-        guard let synthesizer else { return nil }
+    private func startSynthesis(_ raw: WorkerJob) -> Int32? {
+        guard let synthesizer, let modelID else { return nil }
         if running != nil {
-            return reportFailure(job.id, InferenceError(.invalidRequest, "工作进程正忙，不能同时合成两个任务"))
+            return reportFailure(raw.id, InferenceError(.invalidRequest, "工作进程正忙，不能同时合成两个任务"))
+        }
+        let job: WorkerJob
+        do throws(InferenceError) {
+            job = try raw.validated(for: modelID)
+        } catch {
+            return reportFailure(raw.id, error)
         }
         let token = UUID()
         let start = clock.now

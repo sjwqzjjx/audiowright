@@ -107,13 +107,13 @@ final class ReadbackController {
             try Task.checkCancellation()
             guard let path = try project.segmentAudioPath(segmentId: segment.id) else { continue }
             result.append(ReadbackLine(id: segment.id, index: segment.idx, spoken: segment.textSpoken,
-                                       language: segment.lang, audio: URL(fileURLWithPath: path)))
+                                       language: segment.lang, audio: URL(fileURLWithPath: path, isDirectory: false)))
         }
         return result
     }
 
     func check(_ lines: [ReadbackLine], project: Project, properNames: [String], hold: ReadbackRenderHold? = nil) {
-        let root = URL(fileURLWithPath: InferenceConfiguration.current().modelsRoot)
+        let root = URL(fileURLWithPath: InferenceConfiguration.current().modelsRoot, isDirectory: true)
         let executable = Bundle.main.bundleURL
             .appendingPathComponent("Contents/XPCServices/InferenceService.xpc/Contents/MacOS/aw-tts-worker")
         run(lines, properNames: properNames, hold: hold) {

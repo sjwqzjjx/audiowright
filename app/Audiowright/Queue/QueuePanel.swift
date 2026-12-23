@@ -61,7 +61,7 @@ struct QueuePanel: View {
             }
             Spacer()
             if let renderer, renderer.needsRetry {
-                Button(renderer.retryTitle) { Task { await renderer.retryConnection() } }
+                Button(renderer.retryTitle) { Task { await model.retryRendering() } }
                     .buttonStyle(PrimaryButtonStyle()).help("推理服务或模型就绪后重新连接本机引擎")
             } else {
                 let paused = renderer?.state == .paused

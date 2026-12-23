@@ -23,15 +23,14 @@ for name in "${NAMES[@]}"; do
   snap="$(basename "$src")"
   folder="$(basename "$(dirname "$(dirname "$src")")")"   # models--org--name
   target="$DEST/$folder/snapshots/$snap"
-  if [ -e "$target/config.json" ]; then
+  if [ -e "$target/config.json" ] || [ -e "$target/v3/config.json" ]; then
     echo "已存在：$name → $target"
     continue
   fi
-  echo "复制 $name（$(du -shL "$src" | cut -f1)）→ $target"
+  echo "复制 ${name}（$(du -shL "$src" | cut -f1)）→ $target"
   # 先复制到 snapshots 之外的临时目录，复制完再挪进去，避免半成品被 fetch-models.sh 当成可用快照
-  tmp="$DEST/.partial/$folder-$snap"
-  rm -rf "$tmp"
-  mkdir -p "$tmp"
+  mkdir -p "$DEST/.partial"
+  tmp="$(mktemp -d "$DEST/.partial/$folder-$snap.XXXXXX")"
   cp -RL "$src/." "$tmp/"
   mkdir -p "$(dirname "$target")"
   mv "$tmp" "$target"

@@ -73,8 +73,9 @@ extension AppModel {
         store.selectedSegmentID = ids[min(max(i + offset, 0), ids.count - 1)]
     }
 
-    /// 空格是否该交给播放：制作页、有项目、没有弹出面板。
+    /// 空格是否该交给播放：制作页、有项目、没有弹出面板（含声音库和混音窗口）。
     var acceptsSpaceForPlayback: Bool {
         nav == .studio && project != nil && player != nil && !showSettings && sheet == nil
+            && !showVoiceStudio && !showMixStudio
     }
 }

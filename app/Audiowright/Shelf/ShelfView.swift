@@ -130,7 +130,8 @@ struct ShelfView: View {
 
     private var emptyShelf: some View {
         VStack(spacing: 14) {
-            NewBookDropCard(minHeight: 320).frame(maxWidth: 560)
+            NewBookDropCard(minHeight: 280).frame(maxWidth: 560)
+            ReleaseSampleButtons()
             Text("书架还是空的。导入一本 EPUB、MOBI、PDF、TXT 或 Markdown，开始做第一本有声书。")
                 .font(.system(size: 12.5)).foregroundStyle(p.text3)
         }

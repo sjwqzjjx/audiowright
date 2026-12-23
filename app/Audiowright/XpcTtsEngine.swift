@@ -9,15 +9,29 @@ import Foundation
 final class XpcTtsEngine: TtsEngine {
     private static let voicePrefix = "qwen3:"
     private let client: InferenceClient
+    private let foreground: Bool
+    private let vault: VoiceVault
 
-    init(client: InferenceClient) {
+    init(client: InferenceClient, foreground: Bool = false, vault: VoiceVault = .shared) {
         self.client = client
+        self.foreground = foreground
+        self.vault = vault
     }
 
     func synthesize(req: TtsRequest) async throws -> TtsAudio {
-        let request = try Self.request(from: req, id: UUID().uuidString)
+        var request = try Self.request(from: req, id: UUID().uuidString, vault: vault)
+        request.foreground = foreground
+        switch request.language {
+        case "zh": request.language = "chinese"
+        case "en": request.language = "english"
+        default: break
+        }
         do {
             let output = try await client.synthesize(request)
+            if request.referencePCM != nil {
+                // 声音库可能在异步合成期间撤销授权。此时不再交给渲染器写成品。
+                try vault.checkUsable(req.voiceId)
+            }
             return try Self.audio(from: output)
         } catch {
             throw Self.engineError(from: error)
@@ -30,11 +44,21 @@ final class XpcTtsEngine: TtsEngine {
         guard let sampleRate = UInt32(exactly: meta.sampleRate) else {
             throw .Failed(message: "推理服务返回的采样率无效：\(meta.sampleRate)")
         }
-        return TtsAudio(sampleRate: sampleRate, modelId: meta.modelID.rawValue, pcmF32le: output.pcm)
+        let revision = meta.modelRevision.map { "@" + $0 } ?? ""
+        return TtsAudio(sampleRate: sampleRate, modelId: meta.modelID.rawValue + revision, pcmF32le: output.pcm)
     }
 
-    /// voice_id 必须是 `qwen3:<音色>`；model 一律自动选择；情绪指令原样透传（服务端校验长度）。
-    static func request(from req: TtsRequest, id: String) throws(EngineError) -> SynthesisRequest {
+    /// 克隆只从本机声音库加载已授权的精确版本。Base 不接收 CustomVoice 情绪指令。
+    static func request(from req: TtsRequest, id: String, vault: VoiceVault = .shared) throws(EngineError) -> SynthesisRequest {
+        if req.voiceId.hasPrefix("clone:") {
+            do {
+                let reference = try vault.reference(for: req.voiceId)
+                return SynthesisRequest(id: id, text: req.text, voice: "", language: req.language, seed: req.seed,
+                                        referencePCM: reference.pcm, referenceText: reference.transcript)
+            } catch {
+                throw .Failed(message: error.localizedDescription)
+            }
+        }
         guard req.voiceId.hasPrefix(voicePrefix) else {
             throw .Unavailable(message: "不支持的声音：\(req.voiceId)")
         }

@@ -47,19 +47,22 @@ extension AppModel {
 
     /// 把导出范围排进渲染队列：要花云端费用时先确认。
     func renderExportRange() async {
-        guard exporter != nil else { return }
-        await withCostConfirm(.exportRange)
+        guard let exporter, exporter.store === project else { return }
+        // 面板会在弹费用确认前关闭。保留请求时的卷序，不重新读取下次打开的面板。
+        let volumes = !exporter.hasVolumes || exporter.allVolumesSelected ? nil
+            : exporter.store.volumes.map(\.id).filter(exporter.selectedVolumes.contains)
+        await withCostConfirm(.exportRange(volumes))
     }
 
     /// 全选时整本，部分卷时逐卷。
-    func enqueueExportRange() async {
-        guard let renderer, let exporter else { return }
-        if !exporter.hasVolumes || exporter.allVolumesSelected {
-            await renderer.enqueueBook()
-        } else {
-            for id in exporter.store.volumes.map(\.id) where exporter.selectedVolumes.contains(id) {
+    func enqueueExportRange(_ volumes: [Int64]?) async {
+        guard let renderer else { return }
+        if let volumes {
+            for id in volumes where self.renderer === renderer {
                 await renderer.enqueueVolume(id)
             }
+        } else {
+            await renderer.enqueueBook()
         }
     }
 }

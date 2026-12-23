@@ -341,3 +341,39 @@ fn create_cleans_stale_partial_of_same_name() {
     assert!(!stale.exists(), "同名残留应清掉");
     assert!(other.exists(), "别的书的临时目录不能动");
 }
+
+/// 建库时就用进程内的 WAL 索引：导入途中拔掉外置盘不会让 App 崩溃。
+#[test]
+fn creating_never_maps_the_wal_index_from_disk() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let book = import(dir.path(), SAMPLE);
+    let dest = dir.path().join("书.awproj");
+    let mut calls = 0;
+    let mut check = |_: Progress| {
+        calls += 1;
+        // 建库先写在同目录的临时文件夹里，找到正在用的那一份
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("读目录")
+            .flat_map(|e| {
+                std::fs::read_dir(e.expect("目录项").path())
+                    .into_iter()
+                    .flatten()
+            })
+            .map(|e| e.expect("文件").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "project.sqlite-wal"), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n == "project.sqlite-shm"),
+            "映射了磁盘文件"
+        );
+    };
+    create_project(
+        &book,
+        &dest,
+        &options(),
+        &mut check,
+        &AtomicBool::new(false),
+    )
+    .expect("建项目");
+    assert!(calls > 0);
+}

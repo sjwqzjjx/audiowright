@@ -40,6 +40,7 @@ const TABLES: &[(&str, &str)] = &[
     ("book", "narration_mode,default_voice_id"),
     ("lexicon", "book_id,term,reading"),
     ("voice_rule", "character_id,term,reading"),
+    ("mix_event", "chapter_id,start_uid,end_uid,config"),
     ("scene", "chapter_id,start_uid,place,moment,people,locked"),
     (
         "anchor",
@@ -129,6 +130,23 @@ fn replay_update_sql(table: &str, cols: &str, restore_audio: bool) -> String {
     format!("UPDATE {table} SET {assignments} WHERE id=?1")
 }
 
+/// 与某一步历史绑定的 App 偏好（JSON 文本，核心不解释内容）。撤销时应从 `from` 还原成 `to`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsStep {
+    pub from: String,
+    pub to: String,
+}
+
+/// 提交时这一步是怎样进历史的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recorded {
+    Undoable,
+    /// 单步超限：已提交，但这一步不能撤销，之前的历史也清空了。
+    Cleared,
+    /// 单步超限且要求可撤销：整个编辑已回滚。
+    TooLarge,
+}
+
 pub(crate) struct Edit<'a>(Transaction<'a>);
 impl<'a> std::ops::Deref for Edit<'a> {
     type Target = Transaction<'a>;
@@ -138,20 +156,45 @@ impl<'a> std::ops::Deref for Edit<'a> {
 }
 impl Edit<'_> {
     pub(crate) fn commit(self) -> Result<(), ProjectError> {
+        self.finish(false, None).map(|_| ())
+    }
+
+    /// 承诺可撤销的编辑：单步超过历史容量时连同编辑一起回滚并报错。
+    pub(crate) fn commit_undoable(self) -> Result<(), ProjectError> {
+        match self.finish(true, None)? {
+            Recorded::TooLarge => Err(ProjectError::Invalid("这一步改动太多，超出撤销容量".into())),
+            _ => Ok(()),
+        }
+    }
+
+    /// `require_undo` 时单步超过历史容量就连同编辑一起回滚，由调用方征得同意后再放开。
+    pub(crate) fn finish(
+        self,
+        require_undo: bool,
+        settings: Option<&SettingsStep>,
+    ) -> Result<Recorded, ProjectError> {
         let tx = self.0;
+        let mut recorded = Recorded::Undoable;
         if tx.prepare("SELECT 1 FROM pending_changes")?.exists([])? {
-            record(&tx)?;
+            recorded = record(&tx, require_undo, settings)?;
+            if recorded == Recorded::TooLarge {
+                return Ok(recorded);
+            }
             tx.execute("UPDATE edit_state SET revision=revision+1", [])?;
         }
         tx.execute_batch("DELETE FROM pending_changes; DELETE FROM active_edit;")?;
         tx.commit()?;
-        Ok(())
+        Ok(recorded)
     }
 }
 
 /// 把本次编辑写进历史，按步数和字节数裁剪最旧的步骤。单步就超过字节上限时不记这一步，
 /// 并清空整个历史（否则“撤销”会跳过这一步去撤更早的操作），留一条中文说明给界面。
-fn record(tx: &Transaction<'_>) -> Result<(), ProjectError> {
+fn record(
+    tx: &Transaction<'_>,
+    require_undo: bool,
+    settings: Option<&SettingsStep>,
+) -> Result<Recorded, ProjectError> {
     let label: String = tx.query_row("SELECT label FROM active_edit", [], |r| r.get(0))?;
     let bytes: i64 = tx.query_row(
         // length 对 TEXT 返回字符数，转成 BLOB 才是 UTF-8 字节数（中文一个字 3 字节）
@@ -163,6 +206,9 @@ fn record(tx: &Transaction<'_>) -> Result<(), ProjectError> {
     tx.execute("DELETE FROM edit_log WHERE undone=1", [])?;
     let limit = history_byte_limit();
     if bytes > limit {
+        if require_undo {
+            return Ok(Recorded::TooLarge);
+        }
         tx.execute("DELETE FROM edit_log", [])?;
         let mb = (bytes as f64 / (1024.0 * 1024.0)).max(0.1);
         tx.execute(
@@ -171,11 +217,16 @@ fn record(tx: &Transaction<'_>) -> Result<(), ProjectError> {
                 "“{label}”改动太多（约 {mb:.1} MB），无法撤销；之前的撤销记录也已清空"
             )],
         )?;
-        return Ok(());
+        return Ok(Recorded::Cleared);
     }
     tx.execute(
-        "INSERT INTO edit_log(label,bytes) VALUES(?1,?2)",
-        params![label, bytes],
+        "INSERT INTO edit_log(label,bytes,settings_before,settings_after) VALUES(?1,?2,?3,?4)",
+        params![
+            label,
+            bytes,
+            settings.map(|s| &s.from),
+            settings.map(|s| &s.to)
+        ],
     )?;
     let op = tx.last_insert_rowid();
     tx.execute(
@@ -201,7 +252,7 @@ fn record(tx: &Transaction<'_>) -> Result<(), ProjectError> {
         params![limit, HISTORY_MAX_STEPS],
     )?;
     tx.execute("UPDATE edit_state SET notice=NULL", [])?;
-    Ok(())
+    Ok(Recorded::Undoable)
 }
 
 impl Project {
@@ -304,6 +355,30 @@ impl Project {
         self.conn
             .execute("UPDATE edit_state SET notice=NULL WHERE id=1", [])?;
         Ok(())
+    }
+
+    /// 下一步撤销 / 重做要连带还原的偏好；这一步没有绑定偏好时为空。在 `replay_edit` 之前调用。
+    pub fn replay_settings(
+        &self,
+        revision: i64,
+        redo: bool,
+    ) -> Result<Option<SettingsStep>, ProjectError> {
+        if self.edit_revision()? != revision {
+            return Err(ProjectError::Invalid("其他窗口已编辑，请刷新后重试".into()));
+        }
+        let sql = if redo {
+            "SELECT settings_before,settings_after FROM edit_log WHERE undone=1 ORDER BY id LIMIT 1"
+        } else {
+            "SELECT settings_after,settings_before FROM edit_log WHERE undone=0 ORDER BY id DESC LIMIT 1"
+        };
+        let pair: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(match pair {
+            Some((Some(from), Some(to))) => Some(SettingsStep { from, to }),
+            _ => None,
+        })
     }
 
     /// 期望版本来自用户看到的历史，另一窗口刚完成新编辑时不撤销别人的操作。

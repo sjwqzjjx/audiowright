@@ -21,18 +21,23 @@ mod refine;
 mod scenes;
 #[doc(hidden)]
 pub use history::override_history_byte_limit;
-pub use history::{EditStatus, TextIdentity};
+pub use history::{EditStatus, SettingsStep, TextIdentity};
 pub use refine::{Performance, ReadingRule};
 pub use scenes::{Anchor, Scene};
+mod mix;
 mod model;
+pub use mix::{MixAnchor, MixRow};
 mod preview;
 mod project;
 mod read;
 mod ready_check;
+mod render_manifest;
 mod render_query;
 mod render_state;
 mod schema;
 mod segments;
+mod spoken;
+mod voice_switch;
 mod write;
 
 pub use billing::{CloudOutcome, PendingCloudCharge};
@@ -53,9 +58,13 @@ pub use model::{
 pub use preview::PreviewChapter;
 pub use project::Project;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
+pub use render_manifest::{RenderManifest, clone_profile_for, is_clone_profile};
 pub use render_query::{
     AUDIO_CACHE_DIR, AssemblyDigest, AssemblySegment, ChapterProgress, QueuedChapter, RenderStatus,
     aggregate_scans, cache_file,
 };
 pub use render_state::{CLOUD_PROFILE_VOLC, ReadyInfo, RenderCandidate};
 pub use schema::SCHEMA_VERSION;
+pub use voice_switch::{SwitchOutcome, VoiceSwitch, VoiceSwitchPlan};
+
+mod share;

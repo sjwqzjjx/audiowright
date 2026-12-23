@@ -15,9 +15,9 @@ struct PlayerHooks {
     var blockedReason: @MainActor (Int64) -> String? = { _ in nil }
 }
 
-/// 一章的播放：后台拉 ChapterStream 的块排进 AudioOutput，始终比正在播的块多预取 2 块；
+/// 一章的播放：后台拉 ChapterStream 的块排进 AudioOutput，普通播放预取 2 块，调音时改为短队列；
 /// 按时间线算当前句（跟读高亮）。拉到“等待渲染”时提示渲染器，播完已排的音频就进入缓冲，
-/// 补上后从停下处接着播。章末自动进下一个朗读章。
+/// 补上后从停下处接着播。章末自动进下一个朗读章，混音窗口打开时停在章末。
 ///
 /// `tick()` 由 30 Hz 定时器调用（离线测试里手动调）：更新位置与当前句、补预取、检测章末与欠载。
 @Observable
@@ -28,6 +28,7 @@ final class ChapterPlayer {
     static let rates: [Float] = [1.0, 1.25, 1.5, 2.0]
     nonisolated static let blockMs: UInt32 = 2_000
     static let prefetch = 2
+    static let mixBlockMs: UInt32 = 125
     static let retryInterval: Duration = .milliseconds(300)
     static let timelineRefreshInterval: Duration = .seconds(1)
     /// 跳过提示显示多久。
@@ -59,7 +60,7 @@ final class ChapterPlayer {
     @ObservationIgnored var hooks: PlayerHooks
     /// 每次 tick 后调用（NowPlaying 用）。
     @ObservationIgnored var onTick: (() -> Void)?
-    /// 本章已拉到的音频总长（测试核对用）。
+    /// 当前流已拉到的音频总长（测试核对用）。
     @ObservationIgnored private(set) var deliveredMs: UInt64 = 0
 
     @ObservationIgnored private var fetcher: BlockFetcher?
@@ -67,6 +68,12 @@ final class ChapterPlayer {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var blocks: [Scheduled] = []
     @ObservationIgnored private var scheduledFrames: Int64 = 0
+    @ObservationIgnored private var mixEditing = false
+    /// 已提示过的缺素材说明，播放途中有变化才再提示。
+    @ObservationIgnored private var soundNotice: String?
+    @ObservationIgnored private var mixTask: Task<Void, Never>?
+    @ObservationIgnored private var mixDirty = false
+    @ObservationIgnored private var pendingFormat: AudioBlock?
     @ObservationIgnored private var fetching = false
     @ObservationIgnored private var inflight: Task<Void, Never>?
     @ObservationIgnored private var ended = false
@@ -95,7 +102,7 @@ final class ChapterPlayer {
     @ObservationIgnored private let ticking: Bool
 
     private struct Scheduled {
-        let startMs: UInt64
+        let startFrame: UInt64
         let endMs: UInt64
         let firstFrame: Int64
         let frames: Int64
@@ -176,10 +183,13 @@ final class ChapterPlayer {
             openedAtMs = startMs
             currentSegmentID = line.segment(at: startMs)
             let opened = try await BlockFetcher.open(project: project, chapter: chapter, startMs: startMs)
+            let notice = await opened.soundNotice()
             guard gen == generation else { return }
             fetcher = opened
+            soundNotice = notice
+            if let notice { error = notice }
             startTimer()
-            pump()
+            if mixDirty { await refreshMix() } else { pump() }
         } catch {
             guard gen == generation else { return }
             fail(error)
@@ -273,6 +283,10 @@ final class ChapterPlayer {
             return
         }
         guard state == .paused else { return }
+        if ended, scheduledFrames <= output.playedFrames {
+            finish(chapter: chapter)
+            return
+        }
         if scheduledFrames > output.playedFrames, (try? output.play()) != nil {
             state = .playing
         } else {
@@ -305,6 +319,88 @@ final class ChapterPlayer {
         onTick?()
     }
 
+    // MARK: - 调音试听
+
+    private var blockMs: UInt32 { mixEditing ? Self.mixBlockMs : Self.blockMs }
+
+    func setMixEditing(_ active: Bool) {
+        guard mixEditing != active else { return }
+        mixEditing = active
+        // 进入调音时丢弃长队列，退出时回到当前混音的精确响度。
+        guard fetcher != nil else { return }
+        if active || output.channels == 2 || mixTask != nil {
+            requestMixRefresh()
+        } else {
+            pump()
+        }
+    }
+
+    /// 保存、撤销或重做音轨后调用。合并在途编辑，跳转、停播和关书优先。
+    func refreshMix() async {
+        requestMixRefresh()
+        await mixTask?.value
+    }
+
+    private func requestMixRefresh() {
+        guard let chapter = chapterID, state != .stopped, pendingTarget == nil, blockedNotice == nil else { return }
+        mixDirty = true
+        guard fetcher != nil, mixTask == nil else { return }
+        let gen = generation
+        mixTask = Task {
+            defer { if gen == generation { mixTask = nil } }
+            while gen == generation, mixDirty {
+                mixDirty = false
+                do {
+                    async let timeline = BlockFetcher.timeline(project: project, chapter: chapter)
+                    let fresh = try await BlockFetcher.open(project: project, chapter: chapter, startMs: 0)
+                    let line = try await timeline
+                    let notice = await fresh.soundNotice()
+                    // 旧队列在准备期间照常出声，只在新首块就绪后切换。
+                    while gen == generation, !mixDirty, blockedNotice == nil {
+                        let block = try await fresh.next(maxMs: blockMs, from: cursor)
+                        guard gen == generation, !mixDirty, blockedNotice == nil else { break }
+                        guard let first = try cursor.remaining(block) else { continue }
+                        mixTask = nil
+                        replaceMix(fresh, line: line, first: first, notice: notice)
+                        return
+                    }
+                } catch {
+                    guard gen == generation, !mixDirty else { continue }
+                    // 新素材不可用时继续播原快照。
+                    self.error = "试听更新失败：\(CoreErrorText.message(error))"
+                    pump()
+                }
+            }
+        }
+    }
+
+    private func replaceMix(_ fresh: BlockFetcher, line: PlaybackTimeline, first: AudioBlock, notice: String?) {
+        let previousHint = lastHint
+        let previousSkips = noticedSkips
+        resetPipeline()
+        lastHint = previousHint
+        noticedSkips = previousSkips
+        fetcher = fresh
+        apply(line)
+        soundNotice = notice
+        error = notice
+        deliveredMs = 0
+        positionMs = first.startMs
+        currentSegmentID = line.segment(at: positionMs)
+        state = wantsPlay ? .buffering : .paused
+        receive(first)
+        onTick?()
+    }
+
+    private var cursor: PlaybackCursor {
+        let played = output.playedFrames
+        guard let block = blocks.last(where: { $0.firstFrame <= played }) else {
+            return PlaybackCursor(frame: positionMs, rate: 1_000)
+        }
+        let offset = min(played - block.firstFrame, block.frames)
+        return PlaybackCursor(frame: block.startFrame + UInt64(offset), rate: UInt32(output.sampleRate))
+    }
+
     // MARK: - tick
 
     func tick() {
@@ -317,7 +413,13 @@ final class ChapterPlayer {
         }
         let played = output.playedFrames
         updatePosition(played: played)
-        if state == .playing, played >= scheduledFrames, !blocks.isEmpty || ended {
+        if played >= scheduledFrames, let pendingFormat {
+            self.pendingFormat = nil
+            blocks.removeAll()
+            scheduledFrames = 0
+            state = wantsPlay ? .buffering : .paused
+            receive(pendingFormat)
+        } else if state == .playing, played >= scheduledFrames, !blocks.isEmpty || ended {
             if ended {
                 finish(chapter: chapter)
                 return
@@ -332,7 +434,9 @@ final class ChapterPlayer {
     /// 等在飞的拉取全部做完（测试用）。
     func settle() async {
         while true {
-            if let task = pendingTask {
+            if let task = mixTask {
+                await task.value
+            } else if let task = pendingTask {
                 await task.value
             } else if let task = timelineTask {
                 await task.value
@@ -347,7 +451,7 @@ final class ChapterPlayer {
     private func updatePosition(played: Int64) {
         guard let block = blocks.last(where: { $0.firstFrame <= played }) else { return }
         let offset = min(played - block.firstFrame, block.frames)
-        let ms = block.startMs + UInt64(Double(offset) * 1000 / output.sampleRate)
+        let ms = (block.startFrame + UInt64(offset)) * 1_000 / UInt64(output.sampleRate)
         positionMs = min(ms, block.endMs)
         let current = timeline?.segment(at: positionMs)
         if current != currentSegmentID { currentSegmentID = current }
@@ -422,7 +526,8 @@ final class ChapterPlayer {
         positionMs = blocks.last?.endMs ?? positionMs
         durationMs = positionMs
         durationKnown = true
-        if let next = hooks.nextChapter(chapter) {
+        // 调音时停在章末，不跳到下一章。
+        if !mixEditing, let next = hooks.nextChapter(chapter) {
             resetPipeline()
             state = .buffering
             Task {
@@ -441,7 +546,7 @@ final class ChapterPlayer {
     // MARK: - 拉块
 
     private func pump() {
-        guard !fetching, !ended, blockedNotice == nil, let fetcher, state != .stopped else { return }
+        guard !fetching, !ended, pendingFormat == nil, blockedNotice == nil, let fetcher, state != .stopped else { return }
         if let retryAt, ContinuousClock.now < retryAt { return }
         if let id = heldBackAt {
             // 按重试间隔重新问一次：还拦着就继续等，解除了就接着拉块
@@ -452,15 +557,25 @@ final class ChapterPlayer {
             releaseHeldBack()
         }
         let played = output.playedFrames
+        // 仅保留当前块和后面的块。队列耗尽时留最后一块供缓冲和章末对齐。
+        while blocks.count > 1, blocks[1].firstFrame <= played { blocks.removeFirst() }
         let ahead = blocks.filter { $0.firstFrame + $0.frames > played }.count
-        guard ahead <= Self.prefetch else { return }
+        guard ahead <= (mixEditing ? 1 : Self.prefetch) else { return }
+        let maxMs = blockMs
         fetching = true
         let gen = generation
         inflight = Task {
             let result: Result<AudioBlock, Error>
-            do { result = .success(try await fetcher.next(maxMs: Self.blockMs)) } catch { result = .failure(error) }
+            do { result = .success(try await fetcher.next(maxMs: maxMs)) } catch { result = .failure(error) }
+            // 混音块才可能有素材在途中读不出。
+            var notice: String?
+            if case .success(let block) = result, block.channels == 2 { notice = await fetcher.soundNotice() }
             guard gen == self.generation else { return }
             self.fetching = false
+            if let notice, notice != self.soundNotice {
+                self.soundNotice = notice
+                self.error = notice
+            }
             switch result {
             case .success(let block): self.receive(block)
             case .failure(let error): self.fail(error)
@@ -505,12 +620,19 @@ final class ChapterPlayer {
     }
 
     private func enqueue(_ block: AudioBlock) {
-        guard let buffer = PCM.buffer(f32le: block.pcmF32le, sampleRate: Double(block.sampleRate)) else { return }
-        if blocks.isEmpty, Double(block.sampleRate) != output.sampleRate {
-            do { try output.prepare(sampleRate: Double(block.sampleRate)) } catch { return fail(error) }
+        let sampleRate = Double(block.sampleRate)
+        if sampleRate != output.sampleRate || block.channels != output.channels {
+            // 补齐前缀时采样率可能改变，先播完旧格式，再切图并排入新格式的首块。
+            if !blocks.isEmpty {
+                pendingFormat = block
+                return
+            }
+            do { try output.prepare(sampleRate: sampleRate, channels: block.channels) } catch { return fail(error) }
         }
+        guard let buffer = PCM.buffer(f32le: block.pcmF32le, sampleRate: sampleRate, channels: block.channels)
+        else { return fail(AudioOutputError.format) }
         let frames = Int64(buffer.frameLength)
-        blocks.append(Scheduled(startMs: block.startMs, endMs: block.endMs, firstFrame: scheduledFrames, frames: frames))
+        blocks.append(Scheduled(startFrame: block.startFrame, endMs: block.endMs, firstFrame: scheduledFrames, frames: frames))
         scheduledFrames += frames
         deliveredMs += block.endMs - block.startMs
         output.schedule(buffer)
@@ -577,6 +699,10 @@ final class ChapterPlayer {
 
     private func resetPipeline() {
         generation += 1
+        mixTask?.cancel()
+        mixTask = nil
+        mixDirty = false
+        pendingFormat = nil
         output.reset()
         fetcher = nil
         blocks = []

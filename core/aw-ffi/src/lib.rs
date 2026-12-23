@@ -19,6 +19,10 @@ mod events;
 mod export;
 mod import;
 mod llm;
+mod mix;
+pub use mix::{
+    DialogueClip, MixClip, MixIssue, MixIssueKind, MixPosition, MixSettings, StemExport,
+};
 mod preview;
 mod project;
 mod project_voice;
@@ -28,6 +32,8 @@ mod renderer;
 mod stream;
 mod stream_map;
 mod stream_source;
+mod voice_assignment;
+mod voice_switch;
 
 pub use assemble::{ChapterTimeline, SkippedSegment, StreamOptions, TimelineEntry};
 pub use audio_errors::AudioError;
@@ -70,8 +76,19 @@ pub use project::{
     SegmentInfo, SegmentKind, SegmentStatus, VolumeInfo,
 };
 pub use render::{CancelToken, RenderError, RenderItem, RenderResult, render_batch};
-pub use render_query::{JobState, QueuedChapter, RenderStatus};
+pub use render_query::{JobState, QueuedChapter, RenderManifest, RenderStatus};
 pub use renderer::{CacheGcStats, Renderer, RendererConfig, RendererError};
+pub use spoken::{SegmentVoice, SpokenEdit};
 pub use stream::{AudioBlock, BlockState, ChapterStream};
+pub use voice_assignment::{
+    VoiceAssignmentConflict, VoiceAssignmentPlan, VoiceAssignmentPlans, VoiceAssignmentRole,
+};
+pub use voice_switch::{
+    SettingsStep, VoiceSwitch, VoiceSwitchAssignment, VoiceSwitchOutcome, VoiceSwitchPlan,
+    VoiceSwitchTicket,
+};
 
 uniffi::setup_scaffolding!("awcore");
+
+mod share;
+mod spoken;

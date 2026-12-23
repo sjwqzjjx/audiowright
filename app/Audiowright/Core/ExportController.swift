@@ -26,6 +26,18 @@ enum ExportSplitChoice: String, CaseIterable, Hashable {
     }
 }
 
+enum ExportVersionChoice: String, CaseIterable, Hashable {
+    case mix, voice, both
+
+    var title: String {
+        switch self {
+        case .mix: "混音"
+        case .voice: "纯人声"
+        case .both: "两版都导出"
+        }
+    }
+}
+
 /// 响度预设的界面文案。
 extension LoudnessPreset {
     var title: String {
@@ -38,7 +50,7 @@ extension LoudnessPreset {
 
     var note: String {
         switch self {
-        case .standard: "整章 -18 LUFS，峰值不超过 -3 dBFS。适合自己听或大多数有声书平台。"
+        case .standard: "人声每章 -18 LUFS（有没有配乐都一样），峰值不超过 -3 dBFS。适合自己听或大多数有声书平台。"
         case .acx: "ACX 要求：RMS -23～-18 dB（目标 -20），峰值不超过 -3 dBFS，底噪不超过 -60 dB。底噪只检测、不降噪，超标时在结果里提示。只影响导出，试听仍按标准响度播放。"
         case .podcast: "播客常用：-16 LUFS，真峰值不超过 -1 dBTP。只影响导出，试听仍按标准响度播放。"
         }
@@ -82,7 +94,7 @@ extension ExportCoverChoice {
 }
 
 /// 导出面板的状态：选项（拆分、范围、比特率、SRT、输出目录）→ 导出中（分阶段进度，可取消）→ 完成 / 失败。
-/// 导出走 `exportBookCancellable`：取消任务就停下，已写好的文件保留。
+/// 导出走 `Project.exportVersions`，取消任务就停下，已写好的文件保留。
 @Observable
 @MainActor
 final class ExportController {
@@ -133,13 +145,13 @@ final class ExportController {
         return strict.isEmpty ? list : strict
     }
 
-    /// 声道说明：立体声是左右相同的双单声道；播客按整个立体声文件测响度。单声道时为空。
+    /// 混音保留声像，无轨旧项目保留双单声道的响度口径。
     static func channelNote(channels: ExportChannels, loudness: LoudnessPreset) -> String {
         guard channels == .stereo else { return "" }
         let loudnessNote = loudness == .podcast
-            ? "播客按整个立体声文件测到 -16 LUFS（平台的通行口径），每个声道比单声道低约 3 dB。"
-            : "每个声道与单声道一样响。"
-        return "立体声为左右相同的双单声道，文件更大；" + loudnessNote
+            ? "播客按整份文件测到 -16 LUFS，双单声道的每个声道比单声道低约 3 dB。"
+            : "无轨项目每个声道与单声道一样响。"
+        return "混音保留左右声像，纯人声和无轨项目输出双单声道。" + loudnessNote
     }
 
     /// M4B 章节标记上限。
@@ -186,12 +198,41 @@ final class ExportController {
         var unreadyTotal = 0
         /// 超过 255 章：给“改用每卷 / 每章一个文件”。
         var suggestSplit = false
+        /// 放不进成品的音轨（素材缺失，或对应的句子已不在）：列出来，由用户决定是否照样导出。
+        var mixIssues: [MixIssue] = []
     }
 
     let store: ProjectStore
     var split: ExportSplitChoice
     var selectedVolumes: Set<Int64>
     var srt = false
+    var version: ExportVersionChoice = .mix
+    private(set) var hasMix = false
+
+    /// 只在范围变化时后台检查，导出时以 Rust 冻结的快照为准。
+    func refreshMixAvailability() async {
+        let project = store.project
+        let ids = rangeChapters.map(\.id)
+        let lookup = Task.detached(priority: .utility) {
+            try ids.contains { id in
+                try Task.checkCancellation()
+                return try project.mixClips(chapterId: id).contains { !$0.settings.muted }
+            }
+        }
+        do {
+            let found = try await withTaskCancellationHandler {
+                try await lookup.value
+            } onCancel: {
+                lookup.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            hasMix = found
+        } catch {
+            if !Task.isCancelled { notice = "无法读取音轨：\(CoreErrorText.message(error))" }
+        }
+    }
+
+    private var versionCount: Int { version == .both && hasMix ? 2 : 1 }
     var directory: URL
     /// 按书保存的导出设置（响度预设、元数据、封面来源、码率、采样率、声道）；开始导出和关闭面板时保存。
     var settings: ExportSettings {
@@ -310,11 +351,12 @@ final class ExportController {
     var estimatedMs: UInt64 { rangeChapters.reduce(0) { $0 + $1.estDurationMs } }
 
     var fileCount: Int {
-        switch split {
+        let count = switch split {
         case .wholeBook: chapterCount > 0 ? 1 : 0
         case .perChapter: chapterCount
         case .perVolume: hasVolumes ? Set(rangeChapters.map { $0.volumeId ?? -1 }).count : (chapterCount > 0 ? 1 : 0)
         }
+        return count * versionCount
     }
 
     /// 单个 M4B 超过 255 章（整本，或每卷时某一卷）。
@@ -349,7 +391,8 @@ final class ExportController {
 
     // MARK: - 导出
 
-    func start() {
+    /// `acceptMixIssues`：用户看过放不进成品的音轨清单后仍要导出，这些音轨静音，人声照常。
+    func start(acceptMixIssues: Bool = false) {
         guard canStart else { return }
         notice = nil
         do {
@@ -365,19 +408,25 @@ final class ExportController {
             return
         }
         let options = ExportOptions(split: split.ffi, volumeIds: allVolumesSelected ? nil : Array(selectedVolumes).sorted(),
-                                    outDir: directory.path, bitrateKbps: bitrate, srt: srt)
-        let progress = Progress(fileCount: max(fileCount, 1), chapterTotal: chapterCount, bitrate: bitrate)
+                                    outDir: directory.path, bitrateKbps: bitrate, srt: srt,
+                                    acceptMixIssues: acceptMixIssues)
+        let progress = Progress(fileCount: max(fileCount, 1), chapterTotal: chapterCount * versionCount, bitrate: bitrate)
         lastProgress = progress
         phase = .running(progress)
         let token = CancelToken()
         self.token = token
         let listener = ExportListenerBridge(controller: self)
         let project = store.project
+        let choice = version
         task = Task {
             do {
-                let files = try await exportBookCancellable(project: project, options: options,
-                                                            encoder: AacFrameEncoderAdapter(), listener: listener,
-                                                            cancel: token)
+                let files = try await withTaskCancellationHandler {
+                    try await project.exportVersions(
+                        options: options, includeMix: choice != .voice, includeVoice: choice != .mix,
+                        encoder: AacFrameEncoderAdapter(), listener: listener, cancel: token)
+                } onCancel: {
+                    token.cancel()
+                }
                 // 进度回调经主线程任务转发，可能晚于这里到达：收尾以返回值为准
                 self.lastProgress?.phase = .writing
                 self.lastProgress?.finished = files.map { URL(fileURLWithPath: $0.path).lastPathComponent }
@@ -442,6 +491,8 @@ final class ExportController {
                                     unready: segments, unreadyTotal: Int(total)))
         case let ExportError.TooManyChapters(message):
             phase = .failed(Failure(message: message, suggestSplit: true))
+        case let ExportError.MixIssues(message, issues):
+            phase = .failed(Failure(message: message, mixIssues: issues))
         default:
             phase = .failed(Failure(message: "导出失败：\(CoreErrorText.message(error))"))
         }

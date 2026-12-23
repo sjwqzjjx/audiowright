@@ -50,6 +50,30 @@ struct PlaybackTimeline: Sendable, Equatable {
     var lastEndMs: UInt64 { entries.last?.endMs ?? 0 }
 }
 
+/// 输出帧和章内帧以各自采样率计数，换流时只在最后一步换算，避免逐块截断到毫秒。
+struct PlaybackCursor: Sendable {
+    let frame: UInt64
+    let rate: UInt32
+
+    /// 裁掉后台定位和拉块期间旧队列已播过的部分。整块都已过期时返回 nil。
+    func remaining(_ block: AudioBlock) throws -> AudioBlock? {
+        guard case .audio = block.state else { return block }
+        guard block.sampleRate > 0, block.channels == 1 || block.channels == 2 else {
+            throw AudioOutputError.format
+        }
+        let now = frame * UInt64(block.sampleRate) / UInt64(rate)
+        guard now > block.startFrame else { return block }
+        let stride = Int(block.channels) * MemoryLayout<Float>.size
+        let skip = now - block.startFrame
+        guard skip < UInt64(block.pcmF32le.count / stride) else { return nil }
+        var result = block
+        result.pcmF32le = block.pcmF32le.dropFirst(Int(skip) * stride)
+        result.startFrame = now
+        result.startMs = now * 1_000 / UInt64(block.sampleRate)
+        return result
+    }
+}
+
 /// ChapterStream 的后台包装：打开和拉块都是阻塞调用（读缓存、做计划），放到后台线程。
 /// 播放一律跳过合成失败的句子（导出仍然对它们报错）；流和时间线用同一选项，计划才一致。
 final class BlockFetcher: Sendable {
@@ -66,9 +90,21 @@ final class BlockFetcher: Sendable {
         return BlockFetcher(stream: stream)
     }
 
-    func next(maxMs: UInt32) async throws -> AudioBlock {
+    /// 缺素材而静音的音轨，人声照常播放。没有时为 nil。
+    func soundNotice() async -> String? {
         let stream = stream
-        return try await Task.detached { try stream.nextBlock(maxMs: maxMs) }.value
+        let lost = await Task.detached { ((try? stream.mixIssues()) ?? []).filter { $0.kind == .missingSound } }.value
+        guard let first = lost.first else { return nil }
+        let more = lost.count > 1 ? "（另有 \(lost.count - 1) 条）" : ""
+        return first.message + more + "。已静音，人声照常播放"
+    }
+
+    func next(maxMs: UInt32, from cursor: PlaybackCursor? = nil) async throws -> AudioBlock {
+        let stream = stream
+        return try await Task.detached {
+            if let cursor { try stream.seekFrame(frame: cursor.frame, sourceRate: cursor.rate) }
+            return try stream.nextBlock(maxMs: maxMs)
+        }.value
     }
 
     static func timeline(project: Project, chapter: Int64) async throws -> PlaybackTimeline {

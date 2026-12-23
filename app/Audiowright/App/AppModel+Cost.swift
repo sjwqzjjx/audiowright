@@ -6,7 +6,7 @@ import Foundation
 
 /// 确认云端费用之后要做的事。
 enum CostConfirmAction: Equatable {
-    case generateBook, exportRange, resume
+    case generateBook, exportRange([Int64]?), resume
 }
 
 /// 云端费用闸门（设计 §6）。
@@ -36,6 +36,7 @@ extension AppModel {
                     (try project.estimateCloudCost(voiceIdDefault: voice, priceMicroYuanPer10kChars: price),
                      try project.cloudSpend())
                 }.value
+                guard project === self.project?.project, costConfirm == nil else { return }
                 let allowance = (spend.limitMicroYuan ?? 0).subtractingReportingOverflow(spend.spentMicroYuan)
                 let covered = !allowance.overflow && allowance.partialValue >= estimate.costMicroYuan
                 if estimate.segments > 0, !covered {
@@ -56,6 +57,7 @@ extension AppModel {
     func confirmCost() async {
         guard let estimate = costConfirm, let store = project else { return }
         costConfirm = nil
+        let action = costConfirmAction
         let cap = settings.cloudSpendLimitMicro
         let cost = estimate.costMicroYuan
         let written: Bool? = await store.write { p in
@@ -65,21 +67,23 @@ extension AppModel {
             try p.setCloudSpendLimit(limitMicroYuan: cap.map { min($0, wanted) } ?? wanted)
             return true
         }
-        guard written != nil else { return }
-        await perform(costConfirmAction)
+        guard written != nil, project === store else { return }
+        await perform(action)
     }
 
     /// 费用确认里的“换成本机声音”：换完再做确认前要做的事（换声音已经重启了渲染器，继续不用再做）。
     func replaceCloudVoicesThenContinue() async {
+        let action = costConfirmAction
+        guard let store = project else { return }
         await replaceCloudVoices()
-        if costConfirmAction != .resume { await perform(costConfirmAction) }
+        if action != .resume, project === store { await perform(action) }
     }
 
     /// 做确认前要做的事。渲染器之前撞上了额度（打开书时当前章就会撞上）：额度已够，一并恢复，横幅随之消失。
     private func perform(_ action: CostConfirmAction) async {
         switch action {
         case .generateBook: await renderer?.enqueueBook()
-        case .exportRange: await enqueueExportRange()
+        case .exportRange(let volumes): await enqueueExportRange(volumes)
         case .resume: break
         }
         if let renderer, renderer.spendLimitMessage != nil { renderer.resumeAfterSpendLimit() }

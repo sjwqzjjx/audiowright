@@ -31,6 +31,8 @@ extension Scheduler {
 
     /// 一个加载进程失效时让同模型的其他通道继续；最后一个也失败时才结束队列。
     func handleLoadFailure(_ model: ModelID, reason: String) {
+        // 目录内容可能已变（盘被拔掉、模型被删）：下一次提交前重新扫描。
+        tableTime = nil
         let peers = workers.values.filter { $0.model.id == model && $0.state != .stopping }
         guard peers.isEmpty else {
             for peer in peers where peer.state == .loading {
@@ -38,7 +40,18 @@ extension Scheduler {
             }
             return
         }
-        failQueued(where: { $0.model.id == model },
+        // 有快照不保证权重完整。高档全部加载失败时，仅为自动克隆重选一次低档。
+        if model == .base17B {
+            for id in queue {
+                guard let item = pending[id], item.model.info.id == model, item.request.model == nil else { continue }
+                var fallback = item.request
+                fallback.model = .base06B
+                guard var resolved = try? target(for: fallback) else { continue }
+                resolved.degradedReason = "1.7B 克隆模型加载失败，已改用 0.6B"
+                pending[id]?.model = resolved
+            }
+        }
+        failQueued(where: { $0.model.info.id == model },
                    with: InferenceError(.modelLoadFailed, "模型 \(model.rawValue) \(reason)"))
     }
 
@@ -49,48 +62,61 @@ extension Scheduler {
             item.reply.resume(returning: .failure(Self.cancelledError))
             return
         }
-        item.attempts += 1
-        if configError != nil || current == nil || item.attempts >= Self.maxAttempts {
+        // 让位给前台的暂停不消耗崩溃重试次数，单独计数。只有退出后才重新排队。
+        if item.interruption == .suspended { item.suspensions += 1 } else { item.attempts += 1 }
+        if item.attempts >= Self.maxAttempts {
             pending.removeValue(forKey: id)
             let failure = item.interruption == .timedOut
                 ? InferenceError(.timedOut, waitingForAudio ? "首音频块超时，工作进程已回收" : Self.timeoutMessage)
                 : InferenceError(.workerCrashed, "工作进程异常退出（状态 \(status)）")
-            item.reply.resume(returning: .failure(configError ?? failure))
+            item.reply.resume(returning: .failure(failure))
             return
         }
-        // 非显式请求跟随 configure 的模型（旧模型的进程可能是在切换后崩溃的）。
-        if !item.explicit, let configured, item.model.id != configured.info.id {
-            if let error = Self.checkVoiceAndLanguage(item.request, config: configured.info.config) {
-                pending.removeValue(forKey: id)
-                item.reply.resume(returning: .failure(error))
-                return
-            }
-            item.model = configured.info
+        do throws(InferenceError) {
+            item.model = try target(for: item.request)
+        } catch {
+            pending.removeValue(forKey: id)
+            item.reply.resume(returning: .failure(error))
+            return
         }
         item.workerID = nil
         item.interruption = nil
         pending[id] = item
-        queue.insert(id, at: 0)
+        insertQueued(item.request, retry: true)
     }
 }
 
 // MARK: - 通道收缩、内存压力、空闲回收
 
 extension Scheduler {
-    /// 非 stopping 的进程超过有效通道数时，多出来的退役：先空闲、再加载中、最后忙的（都从新的开始）。
+    /// 配置变小或进入压力期后收缩：先按每个模型的通道数，再按总内存和压力期的单进程上限。
+    /// 多出来的退役，在做的句子做完再结束。
     func enforceLaneLimit() {
-        let active = workers.values.filter { $0.state != .stopping }
-        let excess = active.count - effectiveLanes
-        guard excess > 0 else { return }
-        let order: [WorkerStatus.State] = [.idle, .loading, .busy]
-        let victims = active
-            .sorted { lhs, rhs in
-                let l = order.firstIndex(of: lhs.state) ?? 0, r = order.firstIndex(of: rhs.state) ?? 0
-                return l != r ? l < r : lhs.id > rhs.id
-            }
-            .prefix(excess)
-            .map(\.id)
+        let live = workers.values.filter { $0.state != .stopping }
+        var victims: [Int] = []
+        for model in Set(live.map(\.model.id)) {
+            let same = retirementOrder(live.filter { $0.model.id == model })
+            let cap = min(MemoryBudget.lanes(limitMB: memoryLimitMB, for: model, maxLanes: maxLanes), max(1, laneLimit))
+            victims += same.prefix(max(0, same.count - cap)).map(\.id)
+        }
+        var rest = retirementOrder(live.filter { !victims.contains($0.id) })
+        func total() -> Int { rest.reduce(0) { $0 + MemoryBudget.estimatedPeakMB($1.model.id) } }
+        while !rest.isEmpty, total() > synthesisLimitMB || rest.count > processLimit {
+            victims.append(rest.removeFirst().id)
+        }
         for workerID in victims { retire(workerID) }
+    }
+
+    /// 先空闲、再加载中、最后忙的；忙的里先后台后前台，同类从新的开始。
+    func retirementOrder(_ list: [Worker]) -> [Worker] {
+        func rank(_ worker: Worker) -> Int {
+            switch worker.state {
+            case .idle: 0
+            case .loading: 1
+            case .busy, .stopping: worker.requestID.flatMap { pending[$0] }?.request.foreground == true ? 3 : 2
+            }
+        }
+        return list.sorted { rank($0) != rank($1) ? rank($0) < rank($1) : $0.id > $1.id }
     }
 
     /// 结束所有空闲（没有在途请求）的工作进程，返回个数。内存压力和“卸载空闲进程”共用。
@@ -100,26 +126,90 @@ extension Scheduler {
         return idle.count
     }
 
+    /// 只在 critical 期间、前台要用的模型放不下时调用。同一句被中断过两次后不再中断，等它做完。
+    /// 已在等取消或超时的任务沿用原截止时间，避免推迟回收。
+    func suspendBackgroundForForeground() {
+        for worker in workers.values {
+            guard let id = worker.requestID, let item = pending[id], !item.request.foreground,
+                  item.interruption == nil, item.suspensions < Self.maxSuspensions else { continue }
+            retire(worker.id)
+            pending[id]?.interruption = .suspended
+            workers[worker.id]?.deadline = now() + cancelGrace
+            worker.handle.send(.cancel(id: id))
+        }
+    }
+
+    static let maxSuspensions = 2
+
     func handlePressure(_ level: MemoryPressureLevel) {
-        let stopped = stopIdleWorkers()
+        let previous = pressureLevel
+        pressureLevel = level
         switch level {
+        case .normal:
+            generationBlockedUntil = nil
+            guard previous != .normal, pressureUntil != nil else { break }
+            // 刚结束进程时系统常会立刻报 normal。马上重新加载又会触发 critical，所以留出冷却时间。
+            pressureUntil = backoff.cooldown.map { now() + $0 }
         case .warning:
+            generationBlockedUntil = now() + pressureRecovery
+            stopAuxiliaryGeneration()
+            let stopped = stopIdleWorkers()
             schedulerLog.notice("内存压力 warning：结束 \(stopped) 个空闲进程")
             if pressureUntil != nil { pressureUntil = now() + pressureRecovery }
         case .critical:
             schedulerLog.notice("内存压力 critical：有效通道限为 1")
+            // 同一段压力里来回跳只算一次。
+            if pressureUntil == nil, pending.values.contains(where: { !$0.request.foreground }) { backoff.began() }
+            let loading = workers.values.filter { $0.state == .loading }.map(\.id)
             pressureUntil = now() + pressureRecovery
+            _ = stopIdleWorkers()
+            stopAuxiliaryGeneration()
             enforceLaneLimit()
+            dispatch()
+            // 只有加载到一半被停掉、又没有别的后台句在做，才算白做一次。
+            if loading.contains(where: { workers[$0]?.state != .loading }), !backgroundInProgress { backoff.wasted() }
+            if let refusal = backoff.refusal {
+                schedulerLog.error("连续因内存不足中断，后台合成停下等待")
+                failQueued(where: { !$0.request.foreground }, with: refusal)
+            }
         }
         dispatch()
+    }
+
+    private var backgroundInProgress: Bool {
+        workers.values.contains { worker in
+            guard let item = worker.requestID.flatMap({ pending[$0] }) else { return false }
+            return !item.request.foreground && item.interruption == nil
+        }
+    }
+
+    /// 停下后又收到后台请求，说明用户点了重试：按系统此刻的内存状态重新判断，不等冷却。
+    /// 仍是 critical 才继续拒绝。系统可能一直不报 normal，所以要主动查一次。
+    func reconsiderBackground() throws(InferenceError) {
+        guard let refusal = backoff.refusal else { return }
+        guard (currentPressure() ?? pressureLevel) != .critical else { throw refusal }
+        schedulerLog.notice("内存已缓解，按用户重试恢复后台合成")
+        backoff = PressureBackoff()
+        pressureUntil = nil
+        pressureLevel = .normal
+    }
+
+    /// 界面和诊断用：后台请求为什么没有在做。
+    var pausedReason: String? {
+        if let refusal = backoff.refusal { return refusal.message }
+        guard pressureUntil != nil, queue.contains(where: { pending[$0]?.request.foreground == false }) else { return nil }
+        return "内存压力较高，后台合成稍后自动继续。"
     }
 
     func handleTick() {
         let instant = now()
         expireWorkers(at: instant)
         expireEarlyCancels(at: instant)
+        if let until = generationBlockedUntil, instant >= until { generationBlockedUntil = nil }
         if let until = pressureUntil, instant >= until {
             pressureUntil = nil
+            pressureLevel = .normal
+            backoff.recovered()
             schedulerLog.info("内存压力解除，恢复通道数 \(self.effectiveLanes)")
         }
         reapIdleWorkers(at: instant)
@@ -135,5 +225,44 @@ extension Scheduler {
             .map(\.id)
             .sorted()
         for workerID in expired { stopWorker(workerID) }
+    }
+}
+
+/// critical 压力的退避：反复加载到一半就被打断时逐次延长冷却，三次后停下报错，不再静默循环。
+/// 做完任何一句后台句都清零。
+struct PressureBackoff {
+    static let maxStrikes = 3
+    static let message = "内存不足，后台合成已停下。请关闭其他占内存的应用，或在设置里改用轻量模型，再点重试。"
+
+    /// 连续多少次加载白做。
+    private(set) var strikes = 0
+    /// 连续多少段压力影响到后台，决定冷却长短。
+    private var episodes = 0
+    private var completed = 0
+
+    var refusal: InferenceError? {
+        strikes >= Self.maxStrikes ? InferenceError(.serviceUnavailable, Self.message) : nil
+    }
+
+    /// normal 之后的冷却：15、30、60 秒封顶。没有后台句受影响时不需要。
+    var cooldown: Duration? {
+        episodes == 0 ? nil : .seconds(min(60, 15 << min(episodes - 1, 2)))
+    }
+
+    mutating func began() {
+        episodes = completed >= 3 ? 1 : episodes + 1
+        completed = 0
+    }
+
+    mutating func wasted() { strikes += 1 }
+
+    mutating func finishedBackground() {
+        completed += 1
+        strikes = 0
+    }
+
+    /// 恢复期结束。已经报错停下的，重试时从头计次。
+    mutating func recovered() {
+        if strikes >= Self.maxStrikes { self = Self() }
     }
 }

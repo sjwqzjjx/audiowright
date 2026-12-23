@@ -3,6 +3,7 @@
 // 1–4 通道吞吐与内存基准（只在本地、设置 AW_BENCH=1 时运行）：
 // TEST_RUNNER_AW_BENCH=1 scripts/test-inference.sh -only-testing:AudiowrightTests/InferenceLaneBenchmarkTests/testLaneScalingBenchmark
 
+import AWInference
 import AWInferenceProtocol
 import Darwin
 import XCTest
@@ -57,10 +58,10 @@ final class InferenceLaneBenchmarkTests: XCTestCase {
 
     /// 跑一档：reconfigure、预热、rounds 轮 18 句；返回汇总。
     private func runTier(
-        client: InferenceClient, limit: MemoryLimitBox, limitMB: Int,
+        client: InferenceClient, limit: MemoryLimitBox,
         model: ModelID, lanes: Int, rounds: Int
     ) async throws -> LaneBenchResult {
-        limit.limitMB = limitMB
+        limit.limitMB = MemoryBudget.playbackReserveMB + MemoryBudget.estimatedPeakMB(model) * lanes
         let status = try await client.reconfigure()
         // 0.6B 对照：请求里显式指定模型，status 的模型以服务回报为准，在预热后再断言
         let explicit: ModelID? = model == .qwen3CustomVoice1_7B ? nil : model
@@ -129,21 +130,21 @@ final class InferenceLaneBenchmarkTests: XCTestCase {
         let limit = MemoryLimitBox(LiveService.singleLargeLaneMB)
         let client = LiveService.makeClient(modelsRoot: modelsRoot, limit: limit, maxLanes: MaxLanesBox(4))
 
-        // 1.7B：上限 4600 × lanes 对应 1/2/3/4 通道，每档 3 轮
+        // 1.7B：1/2/3/4 通道，每档 3 轮
         var base17: Double?
         for lanes in 1...4 {
             let result = try await runTier(
-                client: client, limit: limit, limitMB: 4600 * lanes,
+                client: client, limit: limit,
                 model: .qwen3CustomVoice1_7B, lanes: lanes, rounds: 3)
             let median = report("1.7B", result, baseline: base17)
             if base17 == nil { base17 = median }
         }
 
-        // 0.6B 对照：显式指定 model；每通道估算 3600MB，上限 3600 × lanes，1/2/4 通道各 1 轮
+        // 0.6B 对照：显式指定 model，1/2/4 通道各 1 轮
         var base06: Double?
         for lanes in [1, 2, 4] {
             let result = try await runTier(
-                client: client, limit: limit, limitMB: 3600 * lanes,
+                client: client, limit: limit,
                 model: .qwen3CustomVoice0_6B, lanes: lanes, rounds: 1)
             let median = report("0.6B", result, baseline: base06)
             if base06 == nil { base06 = median }

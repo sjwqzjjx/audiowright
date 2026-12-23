@@ -1,0 +1,13 @@
+{
+  "说明": "模型权重不随安装包分发，由用户在 App 内下载。许可以 2026-12-22 查到的模型页或上游仓库为准。",
+  "models": {
+    "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit": {"license": "Apache-2.0", "source": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit"},
+    "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit": {"license": "Apache-2.0", "source": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"},
+    "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit": {"license": "Apache-2.0", "source": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"},
+    "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit": {"license": "Apache-2.0", "source": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit"},
+    "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit": {"license": "Apache-2.0", "source": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit"},
+    "mlx-community/Qwen3-ASR-0.6B-4bit": {"license": "Apache-2.0", "source": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit"},
+    "mlx-community/DeepFilterNet-mlx": {"license": "MIT", "source": "https://huggingface.co/mlx-community/DeepFilterNet-mlx", "text": "deepfilternet-MIT.txt"},
+    "mlx-community/silero-vad": {"license": "模型页未标注；上游 snakers4/silero-vad 为 MIT", "source": "https://github.com/snakers4/silero-vad", "text": "silero-vad-MIT.txt"}
+  }
+}

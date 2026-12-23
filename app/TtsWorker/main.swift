@@ -23,6 +23,20 @@ private func takeProtocolOutput() -> FileHandle? {
     return handle
 }
 
+/// App 直接启动的一次性处理没有分帧协议，标准输入只用来感知 App 是否还在：读到结尾说明它已退出。
+private func exitWhenParentCloses() {
+    var info = stat()
+    guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { return }
+    Thread.detachNewThread {
+        var byte: UInt8 = 0
+        while true {
+            let count = read(STDIN_FILENO, &byte, 1)
+            if count > 0 || (count < 0 && errno == EINTR) { continue }
+            _exit(4)
+        }
+    }
+}
+
 guard let protocolOut = takeProtocolOutput() else {
     log.fault("准备协议输出失败：errno=\(errno)")
     exit(3)
@@ -31,6 +45,13 @@ guard let protocolOut = takeProtocolOutput() else {
 signal(SIGPIPE, SIG_IGN)
 // 第 4 步
 Memory.cacheLimit = cacheLimitBytes
+
+if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--reference" {
+    exitWhenParentCloses()
+    exit(prepareReference(root: URL(fileURLWithPath: CommandLine.arguments[2]),
+                          input: URL(fileURLWithPath: CommandLine.arguments[3]),
+                          destination: URL(fileURLWithPath: CommandLine.arguments[4])))
+}
 
 // 回听进程只加载本地识别模型，和合成进程共用分帧管道。
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--readback" {

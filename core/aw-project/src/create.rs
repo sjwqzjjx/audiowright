@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aw_import::{ImportedBook, NodeKind, PreviewNode};
 use aw_text::{Lang, Lexicon, NORMALIZER_VERSION};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OpenFlags, Transaction, params};
 
-use crate::schema::{DB_FILE, configure, create_schema, new_book_seed, seed_to_sql};
+use crate::schema::{DB_FILE, configure, create_schema, new_book_seed, open_database, seed_to_sql};
 use crate::segments::{self, NewSegment};
 use crate::{ChapterKind, CreateOptions, Progress, ProjectError, ProjectSummary, SegmentStatus};
 
@@ -141,7 +141,8 @@ fn build(
     let language = options.language.unwrap_or(p.language);
     let source_rel = copy_source(&p.source_path, dest)?;
     let cover_rel = write_file(dest, COVER_FILE, p.cover.as_deref())?;
-    let mut conn = Connection::open(dest.join(DB_FILE))?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+    let mut conn = open_database(&dest.join(DB_FILE), flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     configure(&conn)?;
     create_schema(&conn)?;
     let now = now_secs();

@@ -193,7 +193,10 @@ final class ImportNarrationTests: XCTestCase {
         await m.applyCasting()
         XCTAssertFalse(m.awaitingCastingApply)
         try await waitUntil("最终审核后才合成台词") { engine.requests.contains { dialogue.contains($0.text) } }
-        try await waitUntil("排入全书队列") { (m.renderer?.queued ?? 0) > 0 }
+        // 机器忙时可能还没看到队列就已经全部做完
+        try await waitUntil("排入全书队列") {
+            (m.renderer?.queued ?? 0) > 0 || store.segments.allSatisfy { $0.kind == .pause || $0.status == .ready }
+        }
     }
 
     func testMultiImportWithOpenAIAsksConsentFirst() async throws {

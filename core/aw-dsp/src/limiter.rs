@@ -143,3 +143,61 @@ impl Limiter {
         }
     }
 }
+
+/// 左右声道分别过采样，取较大的真峰值控制同一个前瞻包络，保持声像。
+pub struct StereoLimiter {
+    peaks: [TruePeakEstimator; 2],
+    envelope: Limiter,
+    frames: VecDeque<[f32; 2]>,
+}
+
+impl StereoLimiter {
+    pub fn new(rate: u32, ceiling_db: f64) -> Self {
+        let mut envelope = Limiter::with_ceiling(rate, ceiling_db, false);
+        envelope.ceiling *= TRUE_PEAK_SAFETY as f32;
+        Self {
+            peaks: Default::default(),
+            envelope,
+            frames: VecDeque::new(),
+        }
+    }
+
+    pub fn process(&mut self, pcm: &[f32]) -> Result<Vec<f32>, crate::DspError> {
+        if !pcm.len().is_multiple_of(2) {
+            return Err(crate::DspError::Loudness("立体声帧不完整".into()));
+        }
+        let mut gains = Vec::with_capacity(pcm.len() / 2);
+        for frame in pcm.chunks_exact(2) {
+            let clean = |x: f32| if x.is_finite() { x } else { 0. };
+            let [left, right] = &mut self.peaks;
+            if let (Some(l), Some(r)) = (left.push(clean(frame[0])), right.push(clean(frame[1]))) {
+                self.push(l, r, &mut gains);
+            }
+        }
+        Ok(self.apply(gains))
+    }
+
+    fn push(&mut self, left: (f32, f32), right: (f32, f32), gains: &mut Vec<f32>) {
+        self.frames.push_back([left.0, right.0]);
+        // 给单声道内核喂单位样本，延迟线输出的就是该帧的增益。
+        self.envelope.push_sample(1.0, left.1.max(right.1), gains);
+    }
+
+    fn apply(&mut self, gains: Vec<f32>) -> Vec<f32> {
+        self.frames
+            .drain(..gains.len())
+            .zip(gains)
+            .flat_map(|([l, r], g)| [l * g, r * g])
+            .collect()
+    }
+
+    pub fn flush(&mut self) -> Vec<f32> {
+        let mut gains = Vec::new();
+        let [left, right] = &mut self.peaks;
+        for (l, r) in left.flush().into_iter().zip(right.flush()) {
+            self.push(l, r, &mut gains);
+        }
+        gains.extend(self.envelope.flush());
+        self.apply(gains)
+    }
+}

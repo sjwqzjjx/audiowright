@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Audiowright Authors
+# 允许在无模型、无凭据环境跳过的测试。清单外的跳过会让 CI 失败，rust、swift、bridge、app 四路都查。
+# 格式：名字<Tab>原因[<Tab>exclude]。App 测试写“类/方法”，其余写“套件/测试名”，套件名见 m7-ci.sh。
+# 带 exclude 的只用于 App 测试，完全不运行，并在摘要里列出。
+Rust/holder	不是独立测试，由拔盘测试作为子进程运行
+Rust/jianlai_create_project	压力测试，需要用 AW_SAMPLE_EPUB 指定本机样书
+Rust/jianlai_preview	需要用 AW_SAMPLE_EPUB 指定本机样书
+Rust/local_sample_mobi	需要用 AW_SAMPLE_MOBI 指定本机样书
+Rust/mobi::tests::local_sample_both_sections	需要用 AW_SAMPLE_MOBI 指定本机样书
+Rust/book_replay	长书性能采样，手动运行
+Rust/many_local_titles_scale_with_chapter_not_book	长书性能采样，手动运行
+Rust/three_hour_chapter_streams_in_bounded_memory	3 小时音频的内存采样，手动运行
+Rust/regenerate_legacy_fixtures	只用来重新生成金样本
+AWInference/localGeneration	需要本机生成工具与模型，用 AW_GENERATION_TEST_BIN 指定
+AWInference/realBilingualReadback	需要本机模型，用 AW_READBACK_WORKER 指定工作进程
+AWInference/realFirstAudioBeforeResult	需要本机模型，用 AW_TIMING_WORKER 指定工作进程
+AWInference/realLocalModelsIfPresent	需要仓库 models/hub 里的 0.6B 模型
+InferenceServiceIntegrationTests/testEightGigabyteTierUsesSmallModelAndStaysUnder4GB	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testLargeTierDefaultsToTwoLanesAndIsFaster	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testMaxLanesFourRunsFourLanesFaster	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testSameSeedIsReproducible	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testEmotionInstructChangesAudio	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testWorkerKilledMidRequestIsRetried	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testServiceKilledMidRequestIsRetriedAndWorkersExit	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testCancelReturnsQuickly	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testCancelThenImmediateSynthesizeSucceeds	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testUnsupportedVoiceAndLanguage	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+InferenceServiceIntegrationTests/testTenSecondsOfAudioCrossesXpcQuickly	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+ExportFlowTests/testExportTwoChaptersEndToEnd	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+RenderBatchEndToEndTests/testRenderBatchThroughRealService	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+RendererFlowTests/testCancelAllStopsServiceWork	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+RendererFlowTests/testRenderFirstTwentySegmentsThroughRealService	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+VoiceInferenceIntegrationTests/testBase06BChangesWithReferenceOnly	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+VoiceInferenceIntegrationTests/testVoiceDesignChangesWithDescriptionAndSeed	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+VoiceInferenceIntegrationTests/testDesignedAudioFeedsBase17B	需要本机 TTS 模型，由 scripts/test-inference.sh 运行
+VoiceStudioTests/testLocalDesignCleanupRecognitionAndClone	需要完整的本机声音克隆、识别与降噪模型
+VoiceStudioTests/testLocalThreeLeadsAcrossTwoChapters	需要完整的本机声音克隆、识别与降噪模型
+GeneratedMixTests/testAcceptedGenerationSurvivesReopen	需要本机配乐和音效模型及工具
+DialogueTests/testRealM0MastersWhenPresent	需要本地原创对照音频，不入库
+DialogueTests/testRealReadbackWhenPresent	需要本机语音识别模型
+InferenceLaneBenchmarkTests/testLaneScalingBenchmark	性能基准，只在 AW_BENCH=1 时运行
+M1AcceptanceTests/testImportRenderExportWholeBook	整书验收，由 scripts/m1-acceptance.sh 运行
+M2AcceptanceTests/testChineseBookMultiVoice	整书验收，由 scripts/m2-acceptance.sh 运行
+M2AcceptanceTests/testEnglishBookMultiVoice	整书验收，由 scripts/m2-acceptance.sh 运行
+M2AcceptanceTests/testEightGigabyteTierEnglishChapterOne	整书验收，由 scripts/m2-acceptance.sh 运行
+M2ImportAcceptanceTests/testImportFormatsSkipFrontAndBackMatter	整书验收，由 scripts/m2-acceptance.sh 运行

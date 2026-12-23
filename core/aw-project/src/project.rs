@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use aw_text::{Lang, Lexicon, NORMALIZER_VERSION};
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::schema::{DB_FILE, SCHEMA_VERSION, configure, migrate, seed_from_sql};
+use crate::schema::{DB_FILE, SCHEMA_VERSION, configure, migrate, open_database, seed_from_sql};
 use crate::segments::spoken_for;
 use crate::{ProjectError, SegmentKind, SegmentStatus};
 
@@ -41,7 +41,7 @@ impl Project {
             Err(e) => return Err(e.into()),
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&db, flags)?;
+        let conn = open_database(&db, flags)?;
         configure(&conn)?;
         check_version(&conn)?;
         migrate(&conn)?;
@@ -114,6 +114,16 @@ impl Project {
             ],
         )?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// 数据库文件已经不在了还报“损坏”，其实是磁盘断开：按存放位置不可用处理，接回后可以继续。
+    pub fn explain(&self, e: &ProjectError) -> ProjectError {
+        match e {
+            ProjectError::Corrupt(_) if !self.path.join(DB_FILE).exists() => {
+                ProjectError::StorageUnavailable
+            }
+            e => e.clone(),
+        }
     }
 
     pub fn path(&self) -> &Path {

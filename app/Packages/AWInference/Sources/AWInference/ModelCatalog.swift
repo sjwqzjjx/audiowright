@@ -39,24 +39,25 @@ public struct ModelCatalog: Sendable {
     /// 取最新的、含 config.json 的快照；blobs 里还有 *.incomplete 视为没下完。
     public func find(_ id: ModelID) -> ModelInfo? {
         guard let dir = snapshotDirectory(id) else { return nil }
-        guard let config = try? ModelConfig.read(directory: dir) else { return nil }
+        guard let config = try? ModelConfig.read(directory: dir, modelID: id) else { return nil }
         return ModelInfo(id: id, directory: dir, config: config)
     }
 
     public func resolve(limitMB: Int, requested: ModelID?, maxLanes: Int = MemoryBudget.defaultMaxLanes) throws(InferenceError) -> ResolvedModel {
-        let plan = MemoryBudget.plan(limitMB: limitMB, requested: requested, maxLanes: maxLanes)
-        if snapshotDirectory(plan.modelID) != nil {
-            return ResolvedModel(info: try load(plan.modelID), lanes: plan.lanes)
+        try table().resolve(limitMB: limitMB, requested: requested, maxLanes: maxLanes)
+    }
+
+    /// 一次读完所有模型的快照。之后的选档、派发只查内存，不再碰磁盘。
+    public func table() -> ModelTable {
+        var entries: [ModelID: Result<ModelInfo, InferenceError>] = [:]
+        for id in ModelID.allCases where snapshotDirectory(id) != nil {
+            do throws(InferenceError) {
+                entries[id] = .success(try load(id))
+            } catch {
+                entries[id] = .failure(error)
+            }
         }
-        let fallback = ModelID.qwen3CustomVoice0_6B
-        guard requested == nil, plan.modelID == .qwen3CustomVoice1_7B,
-              snapshotDirectory(fallback) != nil
-        else {
-            throw InferenceError(.modelNotFound, "找不到模型 \(plan.modelID.rawValue)（目录：\(root.path)）")
-        }
-        return ResolvedModel(info: try load(fallback),
-                             lanes: MemoryBudget.lanes(limitMB: limitMB, for: fallback, maxLanes: maxLanes),
-                             degradedReason: "缺少 1.7B 模型，已改用 0.6B")
+        return ModelTable(root: root, entries: entries)
     }
 
     private func load(_ id: ModelID) throws(InferenceError) -> ModelInfo {
@@ -64,7 +65,7 @@ public struct ModelCatalog: Sendable {
             throw InferenceError(.modelNotFound, "找不到模型 \(id.rawValue)（目录：\(root.path)）")
         }
         do {
-            return ModelInfo(id: id, directory: dir, config: try ModelConfig.read(directory: dir))
+            return ModelInfo(id: id, directory: dir, config: try ModelConfig.read(directory: dir, modelID: id))
         } catch let error as InferenceError {
             throw error
         } catch {
@@ -94,5 +95,32 @@ public struct ModelCatalog: Sendable {
             }
             return urls.sorted { modified($0) > modified($1) }
         }
+    }
+}
+
+/// 某一时刻模型目录的内容。目录里有快照但读不出配置的记为失败，没有快照的不在表里。
+public struct ModelTable: Sendable {
+    public let root: URL
+    let entries: [ModelID: Result<ModelInfo, InferenceError>]
+
+    public init(root: URL, entries: [ModelID: Result<ModelInfo, InferenceError>]) {
+        self.root = root
+        self.entries = entries
+    }
+
+    public func find(_ id: ModelID) -> ModelInfo? { try? entries[id]?.get() }
+
+    public func resolve(limitMB: Int, requested: ModelID?, maxLanes: Int = MemoryBudget.defaultMaxLanes) throws(InferenceError) -> ResolvedModel {
+        let plan = MemoryBudget.plan(limitMB: limitMB, requested: requested, maxLanes: maxLanes)
+        if let entry = entries[plan.modelID] {
+            return ResolvedModel(info: try entry.get(), lanes: plan.lanes)
+        }
+        let fallback = ModelID.qwen3CustomVoice0_6B
+        guard requested == nil, plan.modelID == .qwen3CustomVoice1_7B, let entry = entries[fallback] else {
+            throw InferenceError(.modelNotFound, "找不到模型 \(plan.modelID.rawValue)（目录：\(root.path)）")
+        }
+        return ResolvedModel(info: try entry.get(),
+                             lanes: MemoryBudget.lanes(limitMB: limitMB, for: fallback, maxLanes: maxLanes),
+                             degradedReason: "缺少 1.7B 模型，已改用 0.6B")
     }
 }

@@ -23,9 +23,14 @@ extension SchedulerLifecycleTests {
         let root: URL
 
         /// 在独立任务里提交，等它进入调度者（或已经有结果）。
-        func submit(_ id: String, model: ModelID? = nil) async {
+        func submit(_ id: String, model: ModelID? = nil, foreground: Bool = false) async {
             let request = SynthesisRequest(id: id, text: "你好 \(id)", voice: "vivian", language: "chinese",
-                                           seed: 7, model: model)
+                                           seed: 7, model: model, foreground: foreground)
+            await submit(request)
+        }
+
+        func submit(_ request: SynthesisRequest) async {
+            let id = request.id
             recorder.track(id)
             Task { [scheduler, recorder] in recorder.record(id, await scheduler.submit(request)) }
             let entered = await eventually { [scheduler, recorder] in
@@ -63,12 +68,13 @@ extension SchedulerLifecycleTests {
 
     func makeHarness(models: [ModelID], limitMB: Int, loadTimeout: Duration = .seconds(120),
                      synthesisTimeout: Duration = .seconds(300), firstAudioTimeout: Duration = .seconds(60),
-                     pressureRecovery: Duration = .seconds(300)) async throws -> Harness {
+                     pressureRecovery: Duration = .seconds(300),
+                     currentPressure: @escaping @Sendable () -> MemoryPressureLevel? = { nil }) async throws -> Harness {
         let root = try TestModels.makeRoot()
         for id in models { try TestModels.install(id, in: root) }
         let launcher = FakeLauncher()
         let clock = FakeClock()
-        let scheduler = Scheduler(launcher: launcher, now: { clock.now },
+        let scheduler = Scheduler(launcher: launcher, now: { clock.now }, currentPressure: currentPressure,
                                   pressureRecovery: pressureRecovery, loadTimeout: loadTimeout,
                                   synthesisTimeout: synthesisTimeout, firstAudioTimeout: firstAudioTimeout)
         let harness = Harness(scheduler: scheduler, launcher: launcher, clock: clock, recorder: OnceRecorder(), root: root)
@@ -77,8 +83,8 @@ extension SchedulerLifecycleTests {
     }
 
     /// 提交 ids，等对应数量的进程启动、就绪并各自拿到一个请求；返回按启动顺序的进程。
-    func busyWorkers(_ h: Harness, _ ids: [String]) async throws -> [FakeWorker] {
-        for id in ids { await h.submit(id) }
+    func busyWorkers(_ h: Harness, _ ids: [String], foreground: Bool = false) async throws -> [FakeWorker] {
+        for id in ids { await h.submit(id, foreground: foreground) }
         let workers = await h.launcher.waitForLaunches(ids.count)
         try #require(workers.count == ids.count)
         for worker in workers {

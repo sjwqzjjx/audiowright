@@ -14,6 +14,8 @@ struct RootView: View {
     }
 
     var body: some View {
+        @Bindable var state = model
+        let _ = model.voiceLibraryVersion
         ZStack {
             HStack(spacing: 0) {
                 AppSidebar().zIndex(1)
@@ -26,6 +28,19 @@ struct RootView: View {
             .blur(radius: modalOpen ? 8 : 0)
             .disabled(modalOpen)
             modals
+        }
+        .sheet(isPresented: $state.showVoiceStudio) { VoiceStudioView(model: model) }
+        .sheet(isPresented: $state.showMixStudio) {
+            // 会话在窗口打开时按当时的章节建一次，之后选中的章变了也不重建，未应用的参数不丢。
+            if let store = model.project, let chapter = store.selectedChapterID {
+                MixStudio(model: model, store: store, chapter: chapter).id(ObjectIdentifier(store))
+            }
+        }
+        .voiceSwitchAlert(model, host: true)
+        .task {
+            let voices = await Task.detached { (try? VoiceVault.shared.list()) ?? [] }.value
+            VoiceCatalog.update(voices)
+            model.voiceLibraryVersion += 1
         }
         .background(BackdropGlow())
         .ignoresSafeArea(edges: .top)

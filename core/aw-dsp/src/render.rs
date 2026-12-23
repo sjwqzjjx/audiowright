@@ -4,6 +4,8 @@
 //! 照章计划流式出“母带前”的样本：停顿 → 句子（裁剪、句增益、淡入淡出）→ … → 章尾停顿。
 //! 内存里只有当前一句和一个输出块。
 
+use std::sync::Arc;
+
 use crate::DspError;
 use crate::held::Held;
 use crate::loudness::{db_to_linear, loudness_err, meter};
@@ -44,6 +46,13 @@ pub struct PreMasterStream<'a, S> {
     audio_pending: bool,
     piece: Piece,
     emitted: u64,
+}
+
+impl<S: SegmentSource + 'static> PreMasterStream<'static, S> {
+    /// 播放和导出共用不可变计划，跳转时只重新建立游标。
+    pub fn owned(plan: Arc<ChapterPlan>, segments: Arc<[Segment<S>]>) -> Self {
+        Self::from_held(Held::Shared(plan), Held::Shared(segments))
+    }
 }
 
 impl<'a, S: SegmentSource> PreMasterStream<'a, S> {

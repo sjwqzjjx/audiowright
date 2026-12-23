@@ -39,7 +39,7 @@ git -C "$DEST" clean -fdq
 for p in "$PATCHES"/*.patch; do
   git -C "$DEST" apply --check "$p" || { echo "FAIL: 补丁打不上：$p" >&2; exit 1; }
   git -C "$DEST" apply "$p"
-  git -C "$DEST" -c user.name="Audiowright" -c user.email="sjwqzjjx@gmail.com" \
+  git -C "$DEST" -c user.name="Audiowright" -c user.email="build@audiowright.invalid" \
     commit --quiet -am "aw: $(basename "$p" .patch)"
 done
 echo "$want" > "$STAMP"

@@ -162,3 +162,94 @@ fn regen_while_local_busy_is_not_dropped() {
         "换一版的句子被丢下：{st:?}"
     );
 }
+
+/// 预设和克隆交替的一章：同类归在一起，换模型的次数大减，但最前面的句子最多等 8 句。
+#[test]
+fn mixed_voices_are_grouped_by_model_without_starving_the_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 40);
+    let ch = common::chapter_ids(&path)[0];
+    let clone = format!(
+        "clone:018df2bd-87ac-48fc-bc33-b57bf2cd5291:1:{}",
+        "a".repeat(64)
+    );
+    let p = aw_project::Project::open(&path).unwrap();
+    let lines = common::segments(&path, ch);
+    for s in lines.iter().skip(1).step_by(2) {
+        p.set_segment_voice_override(s.id, Some(&clone)).unwrap();
+    }
+    let engine = Arc::new(FakeEngine::new(0));
+    let rec = Arc::new(Recorder::default());
+    let r = common::start(&path, &engine, &rec, 1);
+    r.enqueue_chapter(ch).unwrap();
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    let requests = engine.requests.lock().unwrap();
+    assert_eq!(requests.len(), lines.len());
+    let kinds: Vec<_> = requests
+        .iter()
+        .map(|r| r.voice_id.starts_with("clone:"))
+        .collect();
+    let switches = kinds.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(switches <= lines.len() / 4, "换了 {switches} 次模型");
+    for (at, req) in requests.iter().enumerate() {
+        let from = lines
+            .iter()
+            .position(|s| s.text_spoken == req.text)
+            .unwrap();
+        assert!(at <= from + 2 * 8, "第 {from} 句拖到第 {at} 个才合成");
+    }
+}
+
+/// 预设、克隆、云端混用：本机通道忙时会不断取到云端句，这不能让排在前面的克隆句一直等下去。
+#[test]
+fn cloud_lines_do_not_reset_the_wait_limit_of_the_front_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 1, 120);
+    let ch = common::chapter_ids(&path)[0];
+    let clone = format!(
+        "clone:018df2bd-87ac-48fc-bc33-b57bf2cd5291:1:{}",
+        "a".repeat(64)
+    );
+    let p = aw_project::Project::open(&path).unwrap();
+    let lines = common::segments(&path, ch);
+    let mut local_lines = Vec::new();
+    for (i, s) in lines.iter().enumerate() {
+        // 只有第二句是克隆，其余预设和云端各半
+        let voice = match i {
+            1 => Some(clone.as_str()),
+            _ if i % 2 == 1 => Some("volc:x"),
+            _ => None,
+        };
+        if let Some(voice) = voice {
+            p.set_segment_voice_override(s.id, Some(voice)).unwrap();
+        }
+        if voice != Some("volc:x") {
+            local_lines.push(s.text_spoken.clone());
+        }
+    }
+    let engine = Arc::new(FakeEngine::new(3));
+    let cloud = aw_render::CloudOptions {
+        engine: Some(Arc::new(FakeEngine::new(3)) as Arc<dyn aw_render::Synth>),
+        concurrency: 4,
+        ..Default::default()
+    };
+    let rec = Arc::new(Recorder::default());
+    let r = aw_render::Renderer::start_with_cloud(
+        &path,
+        engine.clone(),
+        cloud,
+        rec.clone(),
+        common::config(1),
+    )
+    .unwrap();
+    r.enqueue_chapter(ch).unwrap();
+    rec.wait_chapter(ch);
+    common::shutdown(r);
+    let done = engine.texts();
+    assert_eq!(done.len(), local_lines.len());
+    for (at, text) in done.iter().enumerate() {
+        let from = local_lines.iter().position(|t| t == text).unwrap();
+        assert!(at <= from + 2 * 8, "本机第 {from} 句拖到第 {at} 个才合成");
+    }
+}

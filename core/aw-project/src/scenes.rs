@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 场景边界与范围标记都跟随永久句子身份。删除后保留悬空标记，不按行号猜位置。
+//! 场景边界与范围标记都跟随永久句子身份。删除场景首句时，边界移到该场景剩下的第一句；
+//! 其余情形保留悬空标记，不按行号猜位置。
 use crate::casting_store::{ChapterChange, note_chapter_change};
 use crate::{Project, ProjectError, SegmentKind, SegmentStatus};
 use rusqlite::{Transaction, params};
@@ -30,6 +31,13 @@ pub(crate) fn remap(
     first: &str,
     last: &str,
 ) -> Result<(), ProjectError> {
+    tx.execute(
+        "UPDATE mix_event SET
+        start_uid=CASE WHEN start_uid=?1 THEN ?2 ELSE start_uid END,
+        end_uid=CASE WHEN end_uid=?1 THEN ?3 ELSE end_uid END
+        WHERE start_uid=?1 OR end_uid=?1",
+        params![old, first, last],
+    )?;
     tx.execute("UPDATE anchor SET
         degraded=degraded OR (start_uid=?1 AND start_offset IS NOT NULL) OR (end_uid=?1 AND end_offset IS NOT NULL),
         start_offset=CASE WHEN start_uid=?1 THEN NULL ELSE start_offset END,
@@ -328,6 +336,8 @@ impl Project {
                 params![raw,spoken,manual,s.speaker_locked,b.emotion_locked,prev])?;
             remap(&tx, &a.uid, &a.uid, &a.uid)?;
             remap(&tx, &uid, &a.uid, &a.uid)?;
+        } else {
+            crate::mix::reanchor_removed(&tx, s.chapter_id, s.idx, &uid)?;
         }
         tx.execute("DELETE FROM segment WHERE id=?1", [id])?;
         tx.execute(

@@ -29,8 +29,8 @@ final class ExportSettingsTests: XCTestCase {
         try await ProjectStore.open(url: try await tmp.createProject(TestBooks.big(chapters: 2, sentences: 3)))
     }
 
-    private func render(_ store: ProjectStore) async throws {
-        let c = RenderController(store: store, engine: FakeEngine(),
+    private func render(_ store: ProjectStore, engine: TtsEngine = FakeEngine()) async throws {
+        let c = RenderController(store: store, engine: engine,
                                  profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 2))
         controller = c
         _ = await c.start()
@@ -271,6 +271,7 @@ final class ExportSettingsTests: XCTestCase {
     /// 复审 I1：声道说明写明播客立体声按整个文件测 -16 LUFS，标准、ACX 每声道与单声道一样响。
     func testStereoNoteExplainsPodcastLoudness() {
         let podcast = ExportController.channelNote(channels: .stereo, loudness: .podcast)
+        XCTAssertTrue(podcast.contains("混音") && podcast.contains("双单声道"))
         XCTAssertTrue(podcast.contains("-16 LUFS") && podcast.contains("3 dB"), podcast)
         let standard = ExportController.channelNote(channels: .stereo, loudness: .standard)
         XCTAssertTrue(standard.contains("与单声道一样响"), standard)
@@ -306,5 +307,82 @@ final class ExportSettingsTests: XCTestCase {
         for (g, c) in zip(groups, file.chapters) {
             XCTAssertEqual(g.timeRange.start.seconds * 1000, Double(c.startMs), accuracy: 2)
         }
+    }
+
+    func testMixedAndVoiceExportsDecodeWithAlignedChaptersAndSeparateChannels() async throws {
+        let store = try await open()
+        try await render(store, engine: ExportToneEngine())
+        let url = tmp.url.appendingPathComponent("左右.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 96_000))
+        buffer.frameLength = buffer.frameCapacity
+        for channel in 0...1 {
+            let hz = channel == 0 ? 440.0 : 880.0
+            for i in 0..<Int(buffer.frameLength) {
+                buffer.floatChannelData![channel][i] = 0.2 * Float(sin(2 * .pi * hz * Double(i) / 48_000))
+            }
+        }
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        let asset = try await SoundLibrary.shared.importFile(
+            projectURL: store.url, fileURL: url, name: "分离测试", kind: "sfx", tags: [], license: "自制", shareable: true)
+        var clip = MixSession.initial(asset)
+        clip.offsetMs = 4000
+        clip.gainDb = 0
+        let chapter = try XCTUnwrap(store.chapters.first(where: { $0.narrate }))
+        let anchor = try XCTUnwrap(store.project.segments(chapterId: chapter.id, offset: 0, limit: 1000).last)
+        _ = try store.project.saveMixClip(revision: store.project.editStatus().revision, id: nil,
+                                          first: anchor.id, last: anchor.id, settings: clip)
+        let e = ExportController(store: store, directory: outDir)
+        e.split = .wholeBook
+        e.version = .both
+        await e.refreshMixAvailability()
+        XCTAssertEqual(e.fileCount, 2)
+        e.settings.sampleRate = .hz48000
+        e.settings.channels = .stereo
+        e.settings.loudness = .podcast
+        e.bitrate = 192
+        e.start()
+        try await waitDone(e)
+        guard case .finished(let files) = e.phase, files.count == 2 else { return XCTFail("导出失败：\(e.phase)") }
+        XCTAssertEqual(files[0].chapters, files[1].chapters)
+        XCTAssertEqual(files[0].outputFrames, files[1].outputFrames)
+        for (index, file) in files.enumerated() {
+            let output = URL(fileURLWithPath: file.path)
+            let book = AVURLAsset(url: output)
+            let locales = try await book.load(.availableChapterLocales)
+            let groups = try await book.loadChapterMetadataGroups(
+                withTitleLocale: locales.first ?? Locale(identifier: "und"), containingItemsWithCommonKeys: [.commonKeyTitle])
+            XCTAssertEqual(groups.count, file.chapters.count)
+            for (group, mark) in zip(groups, file.chapters) {
+                XCTAssertEqual(group.timeRange.start.seconds, Double(mark.startFrame) / 48_000, accuracy: 0.002)
+            }
+            let decoded = try await PeakMeter.decode(output)
+            XCTAssertEqual(decoded.channels, 2)
+            XCTAssertEqual(decoded.rate, 48_000)
+            XCTAssertEqual(Double(decoded.pcm.count / 2), Double(file.outputFrames), accuracy: 24)
+            let end = Int(try XCTUnwrap(file.chapters.dropFirst().first).startFrame)
+            guard end > 72_000, decoded.pcm.count >= end * 2 else { return XCTFail("章节时长不符") }
+            let first = Array(decoded.pcm.prefix(end * 2))
+            XCTAssertEqual(Loudness.integrated(first, channels: 2, rate: decoded.rate), -16, accuracy: 0.8)
+            for channel in 0...1 {
+                let samples = PeakMeter.channel(first, channel, of: 2)
+                XCTAssertLessThanOrEqual(PeakMeter.truePeak(samples), -1)
+                let tail = samples[(end - 72_000)..<(end - 24_000)]
+                if index == 1 {
+                    XCTAssertLessThan(PeakMeter.samplePeak(Array(tail)), -60)
+                } else {
+                    let crossings = zip(tail, tail.dropFirst()).filter { $0.0 <= 0 && $0.1 > 0 }.count
+                    XCTAssertEqual(Double(crossings), channel == 0 ? 440 : 880, accuracy: 3)
+                }
+            }
+        }
+    }
+}
+
+private final class ExportToneEngine: TtsEngine {
+    func synthesize(req: TtsRequest) async throws -> TtsAudio {
+        let samples = (0..<24_000).map { Float(0.18 * sin(2 * .pi * 330 * Double($0) / 24_000)) }
+        return TtsAudio(sampleRate: 24_000, modelId: "qwen3-tts-0.6b-customvoice-8bit",
+                        pcmF32le: samples.withUnsafeBufferPointer { Data(buffer: $0) })
     }
 }

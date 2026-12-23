@@ -93,10 +93,34 @@ public actor ReadbackSession {
 
     /// 上游会根据词表补写 tokenizer.json。临时目录只链接现有快照，避免改写用户模型或复制权重。
     static func prepareModel(root: URL) throws -> URL {
+        guard let (snapshot, files) = ModelCatalog(root: root).recognizer() else {
+            throw InferenceError(.modelNotFound, "请在模型目录中放入完整的 Qwen3-ASR-0.6B-4bit 本地快照。")
+        }
         let fm = FileManager.default
-        let candidates = ModelCatalog(root: root).snapshots(for: "mlx-community/Qwen3-ASR-0.6B-4bit")
+        let directory = fm.temporaryDirectory.appendingPathComponent("aw-asr-\(UUID().uuidString)")
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        do {
+            for file in files {
+                try fm.createSymbolicLink(at: directory.appendingPathComponent(file),
+                                          withDestinationURL: snapshot.appendingPathComponent(file))
+            }
+            return directory
+        } catch {
+            try? fm.removeItem(at: directory)
+            throw error
+        }
+    }
+}
+
+extension ModelCatalog {
+    /// 回听识别用的快照。设置页的“已安装”也看它。
+    public var speechRecognizer: URL? { recognizer()?.snapshot }
+
+    /// 第一个文件齐全的快照和要用到的文件。
+    func recognizer() -> (snapshot: URL, files: [String])? {
+        let fm = FileManager.default
         let required = ["config.json", "tokenizer_config.json", "model.safetensors"]
-        for snapshot in candidates {
+        for snapshot in snapshots(for: "mlx-community/Qwen3-ASR-0.6B-4bit") {
             func present(_ name: String) -> Bool {
                 let path = snapshot.appendingPathComponent(name).resolvingSymlinksInPath().path
                 guard fm.isReadableFile(atPath: path), let attributes = try? fm.attributesOfItem(atPath: path),
@@ -105,20 +129,8 @@ public actor ReadbackSession {
                 return size.intValue > 0
             }
             let files = required + (present("tokenizer.json") ? ["tokenizer.json"] : ["vocab.json", "merges.txt"])
-            guard files.allSatisfy(present) else { continue }
-            let directory = fm.temporaryDirectory.appendingPathComponent("aw-asr-\(UUID().uuidString)")
-            try fm.createDirectory(at: directory, withIntermediateDirectories: false)
-            do {
-                for file in files {
-                    try fm.createSymbolicLink(at: directory.appendingPathComponent(file),
-                                              withDestinationURL: snapshot.appendingPathComponent(file))
-                }
-                return directory
-            } catch {
-                try? fm.removeItem(at: directory)
-                throw error
-            }
+            if files.allSatisfy(present) { return (snapshot, files) }
         }
-        throw InferenceError(.modelNotFound, "请在模型目录中放入完整的 Qwen3-ASR-0.6B-4bit 本地快照。")
+        return nil
     }
 }

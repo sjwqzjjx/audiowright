@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::DspError;
 use crate::loudness::{MIN_MEASURE_MS, measure_lufs, median_gain_db, segment_gain_db};
@@ -54,6 +55,30 @@ pub struct AudioPlan {
     pub source_len: usize,
     /// 计划时读到的样本指纹，见 [`SegmentAudio::fingerprint`]。
     pub source_fingerprint: u64,
+    /// 裁剪后每 10 ms 的功率（未乘句增益），编码见 [`power_db`]。配乐闪避据此判断有无人声，
+    /// 不必再解码一遍；与处理采样率无关，前缀增长时旧句子的值不变。
+    pub power: Arc<[u8]>,
+}
+
+/// 功率编码的下限与步长（dB）。闪避只看 -54～-36 dB，加上 ±12 dB 句增益仍在范围内。
+const POWER_FLOOR_DB: f32 = -70.0;
+const POWER_STEP_DB: f32 = 0.25;
+
+/// 还原 [`AudioPlan::power`] 的一格，单位 dBFS。
+pub fn power_db(level: u8) -> f32 {
+    POWER_FLOOR_DB + POWER_STEP_DB * f32::from(level)
+}
+
+fn power_levels(samples: &[f32], rate: u32) -> Arc<[u8]> {
+    samples
+        .chunks((rate as usize / 100).max(1))
+        .map(|hop| {
+            let power = hop.iter().map(|x| x * x).sum::<f32>() / hop.len() as f32;
+            let db = 10.0 * power.max(1e-10).log10();
+            // `as` 对浮点数是饱和转换
+            ((db - POWER_FLOOR_DB) / POWER_STEP_DB).round() as u8
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +180,16 @@ pub struct SegmentAnalysis {
     pub repaired: usize,
 }
 
+impl SegmentAnalysis {
+    /// 原生 24 kHz 的分析换到 48 kHz 工程时钟：裁剪点恰好翻倍，句增益沿用原值，
+    /// 所以加配乐前后每句人声的裁剪和增益完全一样，也不必重采样后再分析一遍。
+    #[must_use]
+    pub fn doubled(mut self) -> Self {
+        self.plan.trim = self.plan.trim.start * 2..self.plan.trim.end * 2;
+        self
+    }
+}
+
 /// 读一句、裁剪、测句响度。错误带上句子 id。
 pub fn analyze_segment<S: SegmentSource>(
     segment_id: i64,
@@ -172,6 +207,7 @@ pub fn analyze_segment<S: SegmentSource>(
             source_rate,
             source_len,
             source_fingerprint,
+            power: Arc::default(),
         };
         return Ok(SegmentAnalysis {
             plan,
@@ -187,6 +223,7 @@ pub fn analyze_segment<S: SegmentSource>(
     };
     Ok(SegmentAnalysis {
         plan: AudioPlan {
+            power: power_levels(&samples[trim.clone()], rate),
             trim,
             gain_db,
             empty: false,

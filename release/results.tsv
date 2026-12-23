@@ -1,0 +1,14 @@
+# commit	086b2e9f0526+未提交改动（工作树）
+# tested	2026-12-23 04:21（本机），落地提交后须重跑
+# tools	rustc 1.95.0; Swift version 6.4.4; Python 3.13.14
+scenario	status	passed	skipped	failed	seconds
+migration	PASS	26	0	0	16
+replay	PASS	50	0	0	17
+billing	PASS	4	0	0	13
+editing	PASS	21	0	0	25
+storage	PASS	2	0	0	0
+cancellation	PASS	8	0	0	19
+export	PASS	17	0	0	41
+stereo	PASS	2	0	0	3
+downloads	PASS	15	0	0	8
+faults	PASS	21	0	0	13

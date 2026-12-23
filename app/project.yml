@@ -7,6 +7,8 @@ options:
   bundleIdPrefix: org.audiowright
   deploymentTarget:
     macOS: "14.0"
+  # Swift 依赖锁定在 app/Package.resolved。生成工程会清掉工作区里的那份，所以每次放回去。
+  postGenCommand: /bin/bash ../scripts/m7-pin-packages.sh
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -47,6 +49,10 @@ targets:
       - package: MLXAudio
         product: MLXAudioSTT
       - package: MLXAudio
+        product: MLXAudioVAD
+      - package: MLXAudio
+        product: MLXAudioSTS
+      - package: MLXAudio
         product: MLXAudioCore
       - package: MLXSwift
         product: MLX
@@ -62,6 +68,14 @@ targets:
     # 工作进程是 tool，Xcode 不会替它拷 SwiftPM 资源包。MLX 按“可执行文件/../Resources/mlx-swift_Cmlx.bundle”
     # 找 default.metallib，工作进程的 Bundle.main 也是外层 .xpc，所以放进 XPC 的 Contents/Resources。
     postCompileScripts:
+      - name: 嵌入可用的本机配乐与音效工具
+        basedOnDependencyAnalysis: false
+        script: |
+          /bin/bash "$SRCROOT/../spikes/music/embed-generation.sh"
+      - name: 嵌入工作进程要用的 Swift 兼容库
+        basedOnDependencyAnalysis: false
+        script: |
+          /bin/bash "$SRCROOT/../scripts/m7-embed-swift.sh"
       - name: 拷贝 MLX metallib 给 aw-tts-worker
         script: |
           set -euo pipefail
@@ -90,12 +104,21 @@ targets:
   Audiowright:
     type: application
     platform: macOS
-    sources: [Audiowright]
+    sources:
+      - Audiowright
+      # 本项目的许可与声明；第三方声明在 Audiowright/Legal
+      - path: ../LICENSE
+        buildPhase: resources
+      - path: ../NOTICE
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: org.audiowright.Audiowright
         INFOPLIST_KEY_CFBundleDisplayName: 声剧坊
+        # 普通构建不开硬化运行时；发行签名时 scripts/m7-package.sh 用同一份文件重签
+        CODE_SIGN_ENTITLEMENTS: Audiowright.entitlements
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 用于录制您选择的参考声音和本人的声音使用同意声明。
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_TESTABILITY: YES  # 测试跑 Release（MLX 在 Debug 下太慢），@testable import 需要它
     dependencies:
