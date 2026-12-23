@@ -25,7 +25,7 @@ scripts/m7-matrix.sh "$work/results"
 
 矩阵要求 Rust 依赖已缓存，回放仅绑定本机端口。独立下载测试用 `scripts/m7-swift-test.sh`。矩阵把结果分为 PASS、PARTIAL（有跳过）、SKIP（一项都没运行）和 FAIL，并列出各自的数量。
 
-CI 配置为在 GitHub 的 `xcode-27` 镜像上分三路运行，**至今没有在托管环境完整通过过**。它不使用服务凭据，检出时不保留 Git 凭据，只有依赖准备和包解析需要公开网络，不下载模型、不调用云端推理，也没有签名和发布步骤。App 一路默认运行全部测试。需要模型或显式开关的测试登记在 [m7-expected-skips.txt](../scripts/m7-expected-skips.txt)，Rust、Swift、桥接和 App 各路出现未登记的跳过都会失败。初次准备可在专用构建机联网执行下面命令，避免对正在使用的第三方副本重新打补丁。
+CI 配置为在 GitHub 的 `xcode-27` 镜像上分三路运行，2026-12-23 三路都在托管环境通过过，**但还没有在同一次运行里全部通过**。它不使用服务凭据，检出时不保留 Git 凭据，只有依赖准备和包解析需要公开网络，不下载模型、不调用云端推理，也没有签名和发布步骤。App 一路默认运行全部测试。需要模型或显式开关的测试登记在 [m7-expected-skips.txt](../scripts/m7-expected-skips.txt)，Rust、Swift、桥接和 App 各路出现未登记的跳过都会失败。初次准备可在专用构建机联网执行下面命令，避免对正在使用的第三方副本重新打补丁。
 
 ```sh
 rustup target add aarch64-apple-darwin

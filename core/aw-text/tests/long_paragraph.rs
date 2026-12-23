@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use aw_text::{Lang, MAX_EN_WORDS, MAX_ZH_CHARS, segment_paragraph, split_sentences};
 
 /// 发布构建的绝对上限（调试构建慢一个数量级，只检查增长倍数）。
-const RELEASE_BUDGET: Duration = Duration::from_millis(200);
+/// 开发机约 0.1 秒，GitHub 托管机器忙时超过 0.2 秒，留足余量；复杂度退化由增长倍数拦。
+const RELEASE_BUDGET: Duration = Duration::from_secs(1);
 
 fn time(f: impl FnOnce()) -> Duration {
     let start = Instant::now();
