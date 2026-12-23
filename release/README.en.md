@@ -23,11 +23,11 @@ shasum -a 256 -c release/fixtures.sha256
 scripts/m7-matrix.sh "$work/results"
 ```
 
-The matrix needs cached Rust dependencies and local loopback sockets. For a new build machine with Xcode and XcodeGen, prepare public dependencies first. The following commands regenerate the bridge and project inside the isolated copy. CI is configured as three jobs on the GitHub `xcode-27` image, without provider credentials or model downloads. **It has not run on a hosted runner yet.** Skipped tests are counted separately, and every job fails on a skip not listed in [m7-expected-skips.txt](../scripts/m7-expected-skips.txt).
+The matrix needs cached Rust dependencies and local loopback sockets. For a new build machine with Xcode and XcodeGen, prepare public dependencies first. The following commands regenerate the bridge and project inside the isolated copy. CI is configured as three jobs on the GitHub `xcode-27` image, without provider credentials or model downloads. **It has not fully passed on a hosted runner yet.** Skipped tests are counted separately, and every job fails on a skip not listed in [m7-expected-skips.txt](../scripts/m7-expected-skips.txt).
 
 ```sh
 rustup target add aarch64-apple-darwin
-(cd core && cargo fetch --locked --target aarch64-apple-darwin)
+(cd core && cargo fetch --locked)
 scripts/setup-mlx-audio-swift.sh
 scripts/m7-ci.sh rust
 scripts/m7-ci.sh swift

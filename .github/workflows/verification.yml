@@ -56,7 +56,8 @@ jobs:
           cmp spikes/music/embed-generation.sh "$RUNNER_TEMP/m7-source/spikes/music/embed-generation.sh"
       - name: 预取锁定的 Rust 依赖
         if: matrix.suite != 'swift'
-        run: cd core && cargo fetch --locked --target aarch64-apple-darwin
+        # 生成绑定时 cargo metadata 会离线读取所有平台的依赖，不能只取本平台的。
+        run: cd core && cargo fetch --locked
       - name: 双次生成并验证桥接
         if: matrix.suite == 'app'
         run: scripts/m7-ci.sh bridge
