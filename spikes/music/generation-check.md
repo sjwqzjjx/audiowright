@@ -7,7 +7,7 @@
 
 ## 工具与模型
 
-在 InferenceService 的构建脚本中运行 `/bin/bash "$SRCROOT/../spikes/music/embed-generation.sh"`。默认读取 `~/aw-thirdparty/acestep.cpp/build` 和 `spikes/InferenceSpikes/.build-xc/Build/Products/Release/sfx-spike`。可用 `AW_ACE_BUILD` 指向构建目录、`AW_SFX_WORKER` 指向可执行文件。MOSS 复用 TTS 的 `Contents/Resources/mlx-swift_Cmlx.bundle`。脚本只复制和签名本机工具，缺少某一类工具时跳过该类。
+在 InferenceService 的构建脚本中运行 `/bin/bash "$SRCROOT/../spikes/music/embed-generation.sh"`。默认读取 `~/aw-thirdparty/acestep.cpp/build` 和 `spikes/InferenceSpikes/.build-xc/Build/Products/Release/sfx-spike`。可用 `AW_ACE_BUILD` 指向构建目录、`AW_SFX_WORKER` 指向可执行文件。MOSS 复用 TTS 的 `Contents/Resources/mlx-swift_Cmlx.bundle`。脚本只复制和签名本机工具，缺少某一类工具时跳过该类。音效工具用 `scripts/build-sfx-tool.sh` 编译，清理过 spikes 构建目录后要重跑。
 
 工具的 SHA-256 与最低系统登记在 [optional-tools.json](../../release/optional-tools.json)，对不上的不嵌入。重新编译并审核后用 `scripts/m7-optional-tools.py record ace|sfx <目录>` 更新登记。`AW_OPTIONAL_TOOLS` 控制行为：`auto`（开发默认）嵌入已登记的工具，最低系统高于 App 时只打警告；`off`（`m7-build.sh` 默认）不嵌入；`require` 任一不符即构建失败。现有 ACE-Step 二进制最低系统为 27.2，不能放进声明支持 macOS 14 的发行包。
 

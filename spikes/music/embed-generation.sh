@@ -88,5 +88,5 @@ if [[ -x "$sfx" ]]; then
         sign_tool "$bin/aw-sfx-worker"
     fi
 else
-    missing ' MOSS 音效工具'
+    missing ' MOSS 音效工具（运行 scripts/build-sfx-tool.sh 编译）'
 fi
