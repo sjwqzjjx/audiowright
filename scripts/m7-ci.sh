@@ -72,7 +72,9 @@ case "${1:-}" in
         cmp "$pkg/Sources/AWCore/awcore.swift" "$work/awcore.swift"
         cmp "$headers/awcoreFFI.h" "$work/awcoreFFI.h"
         cmp "$headers/module.modulemap" "$work/awcoreFFI.modulemap"
-        if grep -aqF "$HOME/" "$lib"; then echo '静态库里还有主目录路径' >&2; exit 1; fi
+        # Rust 官方的预编译标准库自带 /Users/runner/work/rust/rust/，在托管机器上恰好位于主目录下，不算泄露。
+        leaks=$(LC_ALL=C grep -aoE "$HOME/[A-Za-z0-9._/+-]*" "$lib" | grep -vE '^/Users/runner/work/rust/rust/' | sort -u || true)
+        if [[ -n "$leaks" ]]; then printf '静态库里还有主目录路径：\n%s\n' "$leaks" >&2; exit 1; fi
         counted AWCore swift test --package-path "$pkg"
         ;;
     app)
