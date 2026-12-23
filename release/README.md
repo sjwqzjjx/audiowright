@@ -5,7 +5,7 @@
 
 [English](README.en.md) · [故障矩阵与发布门槛](verification.md) · [匿名回放结果](results.tsv) · [夹具 SHA-256](fixtures.sha256)
 
-面向 Apple 芯片，部署目标为 macOS 14。只在 macOS 27.2 上实际运行过，**更低版本均未在真机验证**。推理工作进程要用的 Swift 兼容库从 macOS 26 起才随系统提供，所以包里自带一份，打包时逐个核对依赖在 macOS 14 上找得到。对外发布前仍需在 macOS 14 或 15 真机上合成一次。这里记录开发候选版的本地复验。尚未做 Developer ID 签名和公证，未对外发布，也未验证真实付费服务。
+面向 Apple 芯片，部署目标为 macOS 14。只在 macOS 27.2 上完整运行过（27.0.1 上只跑过不带模型的自动测试），**更低版本均未在真机验证**。推理工作进程要用的 Swift 兼容库从 macOS 26 起才随系统提供，所以包里自带一份，打包时逐个核对依赖在 macOS 14 上找得到。对外发布前仍需在 macOS 14 或 15 真机上合成一次。这里记录开发候选版的本地复验。尚未做 Developer ID 签名和公证，未对外发布，也未验证真实付费服务。
 
 构建需要 Xcode 27.3（Swift 6.4.4）。mlx-swift 和 mlx-audio-swift 要求 Swift 6.3，锁定的 swift-collections 1.7.6 要求 6.4，所以 Xcode 26 及更早版本不能按锁定的依赖编译。工具版本固定在 [m7-tools.env](../scripts/m7-tools.env)，`scripts/m7-ci.sh tools` 核对。
 
@@ -25,7 +25,7 @@ scripts/m7-matrix.sh "$work/results"
 
 矩阵要求 Rust 依赖已缓存，回放仅绑定本机端口。独立下载测试用 `scripts/m7-swift-test.sh`。矩阵把结果分为 PASS、PARTIAL（有跳过）、SKIP（一项都没运行）和 FAIL，并列出各自的数量。
 
-CI 配置为在 GitHub 的 `xcode-27` 镜像上分三路运行，2026-12-23 三路都在托管环境通过过，**但还没有在同一次运行里全部通过**。它不使用服务凭据，检出时不保留 Git 凭据，只有依赖准备和包解析需要公开网络，不下载模型、不调用云端推理，也没有签名和发布步骤。App 一路默认运行全部测试。需要模型或显式开关的测试登记在 [m7-expected-skips.txt](../scripts/m7-expected-skips.txt)，Rust、Swift、桥接和 App 各路出现未登记的跳过都会失败。初次准备可在专用构建机联网执行下面命令，避免对正在使用的第三方副本重新打补丁。
+日常测试只在本机跑。GitHub 上的 CI 不随推送或 PR 触发，只能手动运行，在 `xcode-27` 镜像上分三路。2026-12-23 三路在同一次运行里全部通过（macOS 27.0.1），需要真模型的测试在那里跳过。它不使用服务凭据，检出时不保留 Git 凭据，只有依赖准备和包解析需要公开网络，不下载模型、不调用云端推理，也没有签名和发布步骤。App 一路默认运行全部测试。需要模型或显式开关的测试登记在 [m7-expected-skips.txt](../scripts/m7-expected-skips.txt)，Rust、Swift、桥接和 App 各路出现未登记的跳过都会失败。初次准备可在专用构建机联网执行下面命令，避免对正在使用的第三方副本重新打补丁。
 
 ```sh
 rustup target add aarch64-apple-darwin

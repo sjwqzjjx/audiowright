@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Audiowright Authors
 name: 无凭据复验
-# 分支上的提交由 PR 触发，合并后由 main 的 push 触发，同一提交不会重复跑。
+# 日常测试只在本机跑，推送和 PR 都不触发；需要时可在 Actions 页面手动运行。
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read

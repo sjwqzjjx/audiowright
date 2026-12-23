@@ -5,7 +5,7 @@
 
 [中文](README.md) · [Verification matrix](verification.md) · [Anonymous results](results.tsv) · [Fixture hashes](fixtures.sha256)
 
-Audiowright is a macOS audiobook editor for Apple silicon. The deployment target is macOS 14, but it has only been run on macOS 27.2. **Older systems are unverified on real machines.** The Swift compatibility library the inference worker needs ships with macOS 26 and later only, so the app bundles its own copy, and packaging checks that every library resolves inside the bundle or exists on macOS 14. Developer ID signing, notarization, production updates, physical memory tiers and paid services are also unverified.
+Audiowright is a macOS audiobook editor for Apple silicon. The deployment target is macOS 14, but it has only been fully run on macOS 27.2 (27.0.1 has only had automated tests without models). **Older systems are unverified on real machines.** The Swift compatibility library the inference worker needs ships with macOS 26 and later only, so the app bundles its own copy, and packaging checks that every library resolves inside the bundle or exists on macOS 14. Developer ID signing, notarization, production updates, physical memory tiers and paid services are also unverified.
 
 Building requires Xcode 27.3 (Swift 6.4.4). Tool versions are pinned in [m7-tools.env](../scripts/m7-tools.env) and checked by `scripts/m7-ci.sh tools`.
 
@@ -23,7 +23,7 @@ shasum -a 256 -c release/fixtures.sha256
 scripts/m7-matrix.sh "$work/results"
 ```
 
-The matrix needs cached Rust dependencies and local loopback sockets. For a new build machine with Xcode and XcodeGen, prepare public dependencies first. The following commands regenerate the bridge and project inside the isolated copy. CI is configured as three jobs on the GitHub `xcode-27` image, without provider credentials or model downloads. On 2026-12-23 each job passed on a hosted runner, **but not yet all in the same run.** Skipped tests are counted separately, and every job fails on a skip not listed in [m7-expected-skips.txt](../scripts/m7-expected-skips.txt).
+The matrix needs cached Rust dependencies and local loopback sockets. For a new build machine with Xcode and XcodeGen, prepare public dependencies first. The following commands regenerate the bridge and project inside the isolated copy. Routine testing is local only. The GitHub workflow does not run on pushes or pull requests and can only be started manually; it has three jobs on the `xcode-27` image, without provider credentials or model downloads. On 2026-12-23 all three passed in one run (macOS 27.0.1); tests that need real models are skipped there. Skipped tests are counted separately, and every job fails on a skip not listed in [m7-expected-skips.txt](../scripts/m7-expected-skips.txt).
 
 ```sh
 rustup target add aarch64-apple-darwin
