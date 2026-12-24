@@ -55,7 +55,7 @@ final class CastingReviewTests: XCTestCase {
         try await waitUntil("检查建议") { casting.phase == .review }
         let merges = try XCTUnwrap(casting.review?.mergeSuggestions.filter { $0.from == "张三" })
         XCTAssertEqual(merges.count, 2)
-        let local = casting.auditionVoices(for: ["张三", "张三丰"], fixed: ["clone:a", "clone:b"])
+        let local = casting.auditionVoices(for: ["张三", "张三丰"], fixed: ["clone:a", "clone:b"].map(plainVoice))
         XCTAssertEqual(Set(local.values).count, 2)
         XCTAssertTrue(local.values.allSatisfy { $0.hasPrefix("clone:") })
         casting.toggleProhibition(merges[0])

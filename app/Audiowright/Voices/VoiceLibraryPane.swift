@@ -21,21 +21,21 @@ struct VoiceLibraryPane: View {
 
     var body: some View {
         HStack {
-            Text("固定克隆声音 · \(studio.records.count) 个版本").font(.headline)
+            Text("我的声音 · \(studio.mine.count) 个版本").font(.headline)
             Spacer()
             Button("导入声音包…") { inspect() }
             Button("录音克隆") { studio.page = .clone }
             Button("设计声音") { studio.page = .design }.buttonStyle(.borderedProminent)
         }
         notices
-        if studio.records.isEmpty {
+        if studio.mine.isEmpty {
             ContentUnavailableView("还没有保存的声音", systemImage: "waveform",
-                                   description: Text("录制一段独白、导入已获授权的声音包，或用描述设计新声音。"))
+                                   description: Text("录制一段独白、导入已获授权的声音包，或用描述设计新声音。也可以在“内置”里下载现成的声音。"))
                 // 滚动列表整体左对齐，空状态要自己撑满宽度才能居中。
                 .frame(maxWidth: .infinity)
                 .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
         } else {
-            ForEach(studio.records) { item in
+            ForEach(studio.mine) { item in
                 Button { studio.selected = item.id } label: {
                     HStack {
                         Image(systemName: item.id == studio.selected ? "checkmark.circle.fill" : "circle")
@@ -60,10 +60,7 @@ struct VoiceLibraryPane: View {
             if item.isUsable {
                 HStack {
                     Button("播放参考音") {
-                        studio.run("读取参考音…") {
-                            let ref = try await Task.detached { try VoiceVault.shared.reference(for: item.id) }.value
-                            studio.preview.listen(ref.pcm, key: item.id + "-reference")
-                        }
+                        studio.playReference(item.id)
                     }
                     Button("克隆试读") { studio.preview.toggle(voiceID: item.id, language: item.language) }
                     Button("导出声音包…") { export(item) }
@@ -98,7 +95,7 @@ struct VoiceLibraryPane: View {
         }
         Text("声音包是明文 ZIP，包含原始文件、参考音、文字稿和授权材料。仅向许可范围内的接收人分享。")
             .font(.callout).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: studio.records.isEmpty ? .center : .leading)
+            .frame(maxWidth: .infinity, alignment: studio.mine.isEmpty ? .center : .leading)
             .alert("撤销相关声音的使用许可？", isPresented: presence($revoking), presenting: revoking) { item in
                 Button("撤销并删除本机材料", role: .destructive) { revoke(item, erasing: true) }
                 Button("仅撤销，保留材料", role: .destructive) { revoke(item, erasing: false) }
@@ -142,7 +139,7 @@ struct VoiceLibraryPane: View {
                     maintain("正在重建撤销记录…") { try VoiceVault.shared.rebuildRevocations() }
                 }
                 Button("取消", role: .cancel) {}
-            } message: { Text("声音库中现有的 \(studio.records.count) 个版本将永久停用，相同录音也不能再次保存。此操作无法撤销。") }
+            } message: { Text("声音库中现有的 \(studio.mine.count) 个版本将永久停用，相同录音也不能再次保存。此操作无法撤销。") }
         }
         if !studio.health.unconfirmed.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
@@ -258,8 +255,14 @@ struct VoiceLibraryPane: View {
                 Button("查找声音包…") { inspect(id) }
             }
         }
-        Text("副本包含书稿。默认不携带声音素材，接收人可以另行重连。").foregroundStyle(.secondary)
-        ForEach(studio.records.filter { $0.isUsable && studio.referenced.contains($0.id) }) { item in
+        if !studio.missingBuiltin.isEmpty {
+            HStack {
+                Text("本书有 \(studio.missingBuiltin.count) 个内置声音还没下载")
+                Button("去下载") { studio.section = .builtin }
+            }
+        }
+        Text("副本包含书稿。内置声音不用携带，对方在声音库里就能下载。其余声音的素材默认不携带，接收人可以另行重连。").foregroundStyle(.secondary)
+        ForEach(studio.mine.filter { $0.isUsable && studio.referenced.contains($0.id) }) { item in
             Toggle("携带 \(item.name) 第 \(item.revision) 版、原件及授权材料", isOn: Binding(
                 get: { carried.contains(item.id) },
                 set: { if $0 { carried.insert(item.id) } else { carried.remove(item.id) } }

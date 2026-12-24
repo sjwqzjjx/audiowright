@@ -196,10 +196,12 @@ struct VoiceVaultStorage: Sendable {
 
     /// 删除素材文件，以及没写完的临时文件和损坏索引的副本（都可能含有录音或文字稿）。
     /// 有一个删不掉就报错，由调用方保留条目以便重试。
-    func remove(_ digests: Set<String>) throws {
+    /// `keepsDamagedIndex`：删的不是用户的声音时，留着损坏索引的副本以便人工找回。
+    func remove(_ digests: Set<String>, keepsDamagedIndex: Bool = false) throws {
         let fm = FileManager.default
         let names = try fm.contentsOfDirectory(atPath: root.path)
-        let extra = names.filter { $0.hasPrefix(".") && $0.hasSuffix(".tmp") } + [damagedURL.lastPathComponent]
+        let extra = names.filter { $0.hasPrefix(".") && $0.hasSuffix(".tmp") }
+            + (keepsDamagedIndex ? [] : [damagedURL.lastPathComponent])
         for name in digests.union(extra) where names.contains(name) {
             guard unlink(root.appendingPathComponent(name).path) == 0 || errno == ENOENT
             else { throw VoiceVaultError.erase }

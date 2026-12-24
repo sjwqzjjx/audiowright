@@ -21,11 +21,7 @@ final class XpcTtsEngine: TtsEngine {
     func synthesize(req: TtsRequest) async throws -> TtsAudio {
         var request = try Self.request(from: req, id: UUID().uuidString, vault: vault)
         request.foreground = foreground
-        switch request.language {
-        case "zh": request.language = "chinese"
-        case "en": request.language = "english"
-        default: break
-        }
+        request.language = Self.modelLanguage(request.language)
         do {
             let output = try await client.synthesize(request)
             if request.referencePCM != nil {
@@ -36,6 +32,11 @@ final class XpcTtsEngine: TtsEngine {
         } catch {
             throw Self.engineError(from: error)
         }
+    }
+
+    /// 模型用英文全名表示语言。
+    static func modelLanguage(_ code: String) -> String {
+        ["zh": "chinese", "en": "english", "ja": "japanese"][code] ?? code
     }
 
     /// 采样率为负或超出 UInt32 时抛 Failed（直接 UInt32(_:) 会 trap，把 App 带崩）。

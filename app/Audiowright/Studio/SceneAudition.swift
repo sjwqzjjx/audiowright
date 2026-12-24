@@ -151,6 +151,7 @@ struct SceneAudition: View {
         let changes = swapped ? swaps : [:]
         // A/B 共用按原出场顺序选出的代读音色，互换时只换角色，不重新挑声音。
         let voices = casting.auditionVoices(for: [a, b] + selected.prefix(24).map(speaker))
+        casting.hear(voices)
         let requests = selected.prefix(24).map { row in
             let name = changes[row.id] ?? speaker(row)
             let preferred = row.voiceOverride ?? store.characters.first { $0.name == name }?.voiceId
@@ -204,28 +205,59 @@ struct SceneAudition: View {
 }
 
 extension CastingStore {
-    func auditionVoices(for names: [String], fixed: [String]? = nil) -> [String: String] {
+    /// 先给全书角色排好，再取本次试听的子集，切换场景不改变声音。不要的、并走的角色不占声音。
+    func auditionVoices(for names: [String], fixed: [LibraryVoice]? = nil) -> [String: String] {
         let pool = fixed ?? VoiceCatalog.assignable(language: store.summary.language)
-        let available = pool.count > 1 ? pool.filter { $0 != store.voiceID } : pool
-        var usage = Dictionary(grouping: store.characters.compactMap(\.voiceId), by: { $0 }).mapValues(\.count)
-        var result: [String: String] = [:]
-        // 先给全书角色排好，再取本次试听的子集，切换场景不改变声音。不要的、并走的角色不占声音。
-        let known = Set((review?.characters ?? []).map(\.name))
+        let known = review?.characters ?? []
         let gone = rejected.union(acceptedMerges.map(\.from))
-        let roster = (review?.characters ?? []).filter { !gone.contains($0.name) }
-            .sorted { $0.lineCount > $1.lineCount }.map(\.name)
-        for name in roster + names where !name.isEmpty && result[name] == nil {
+        let roster = known.filter { !gone.contains($0.name) }
+        let listed = Set(roster.map(\.name))
+        let usable = Set(pool.map(\.id))
+        let bound = store.characters.filter { !listed.contains($0.name) }.map(voiceRole).filter { $0.voiceId != nil }
+        let main = roster.map { voiceRole($0, usable) }
+        var result = assignLibraryVoices(roles: bound + main, voices: pool, narrator: store.voiceID)
+        for role in main { if let voice = role.voiceId { result[role.name] = voice } }
+        var extra: [VoiceRole] = []
+        for name in Set(names).sorted() where !name.isEmpty && result[name] == nil {
             let existing = store.characters.first { $0.name == name }
-            if let voice = existing?.voiceId, !voice.hasPrefix("volc:") {
+            if let voice = existingVoice(name) {
                 result[name] = voice
-            } else if existing?.isNarrator == true || (existing == nil && !known.contains(name)) {
+            } else if existing?.isNarrator == true {
                 result[name] = store.voiceID
-            } else if let voice = available.min(by: { usage[$0, default: 0] < usage[$1, default: 0] }) {
-                result[name] = voice
-                usage[voice, default: 0] += 1
+            } else if let role = known.first(where: { $0.name == name }) {
+                extra.append(voiceRole(role, usable))
+            } else if let existing {
+                extra.append(voiceRole(existing))
+            } else {
+                result[name] = store.voiceID
             }
         }
+        for role in extra { if let voice = role.voiceId { result[role.name] = voice } }
+        if !extra.isEmpty {
+            let taken = main.map { role in
+                var role = role
+                role.voiceId = result[role.name]
+                return role
+            }
+            result.merge(assignLibraryVoices(roles: bound + taken + extra, voices: pool, narrator: store.voiceID)) { old, _ in old }
+        }
         return result.filter { names.contains($0.key) }
+    }
+
+    /// 已配的声音。云端声音不能在本机试听，另挑一个代读。
+    private func existingVoice(_ name: String) -> String? {
+        store.characters.first { $0.name == name }?.voiceId.flatMap { $0.hasPrefix("volc:") ? nil : $0 }
+    }
+
+    private func voiceRole(_ role: ReviewCharacter, _ usable: Set<String>) -> VoiceRole {
+        let kept = heard[role.name].flatMap { usable.contains($0) ? $0 : nil }
+        return VoiceRole(name: role.name, gender: role.gender, age: role.age, lineCount: role.lineCount,
+                         voiceId: existingVoice(role.name) ?? kept)
+    }
+
+    private func voiceRole(_ role: CharacterInfo) -> VoiceRole {
+        VoiceRole(name: role.name, gender: role.gender, age: role.age, lineCount: role.lineCount,
+                  voiceId: existingVoice(role.name))
     }
 
     func localVoice(for name: String) -> String {

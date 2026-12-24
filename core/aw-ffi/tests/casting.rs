@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use aw_ffi::{
-    CastingDecision, CastingError, CastingEvent, CastingJobState, CastingListener, CastingRunner,
-    CastingScope, Emotion, LlmEngine, LlmError, LlmJsonRequest, OpenAiCompatConfig, Project,
-    SecretStore, SegmentKind, VoiceAssignOptions, openai_compatible_engine, voice_catalog,
+    AgeGroup, CastingDecision, CastingError, CastingEvent, CastingJobState, CastingListener,
+    CastingRunner, CastingScope, Emotion, Gender, LibraryVoice, LlmEngine, LlmError,
+    LlmJsonRequest, OpenAiCompatConfig, Project, SecretStore, SegmentKind, VoiceAssignOptions,
+    VoiceRole, assign_library_voices, openai_compatible_engine, voice_catalog,
 };
 
 const NAMES: [&str; 2] = ["林舟", "苏晴"];
@@ -337,6 +338,17 @@ async fn openai_engine_constructs_and_maps_errors() {
     assert!(matches!(err, LlmError::Auth { .. }), "{err:?}");
 }
 
+fn library_voice(id: &str) -> LibraryVoice {
+    LibraryVoice {
+        id: id.into(),
+        gender: Gender::Unknown,
+        age: AgeGroup::Unknown,
+        native: true,
+        off_role: false,
+        similar: vec![],
+    }
+}
+
 /// 应用后各角色的声音。
 fn clone_voices(voices: &[&str], preferred: &[(&str, &str)]) -> HashMap<String, Option<String>> {
     let dir = tempfile::tempdir().unwrap();
@@ -350,7 +362,7 @@ fn clone_voices(voices: &[&str], preferred: &[(&str, &str)]) -> HashMap<String, 
             },
             HashMap::new(),
             project.review_version().unwrap(),
-            voices.iter().map(|v| v.to_string()).collect(),
+            voices.iter().map(|v| library_voice(v)).collect(),
             preferred
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -384,4 +396,30 @@ fn clone_review_uses_auditioned_voices_and_spreads_the_rest() {
     assert_eq!(used, pool.into_iter().collect());
 
     assert!(clone_voices(&[], &[]).values().all(Option::is_none));
+}
+
+#[test]
+fn audition_assignment_matches_gender_and_ignores_non_clones() {
+    let role = |name: &str, gender| VoiceRole {
+        name: name.into(),
+        gender,
+        age: AgeGroup::Adult,
+        line_count: 5,
+        voice_id: None,
+    };
+    let voice = |id: &str, gender| LibraryVoice {
+        gender,
+        ..library_voice(id)
+    };
+    let got = assign_library_voices(
+        vec![role("她", Gender::Female), role("他", Gender::Male)],
+        vec![
+            voice("qwen3:serena", Gender::Female),
+            voice("clone:m", Gender::Male),
+            voice("clone:f", Gender::Female),
+        ],
+        None,
+    );
+    assert_eq!(got["她"], "clone:f");
+    assert_eq!(got["他"], "clone:m");
 }

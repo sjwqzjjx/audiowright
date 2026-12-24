@@ -149,6 +149,8 @@ final class CastingStore {
 
     private(set) var risks: [CastingRisk] = []
     private(set) var corrections: [Int64: String] = [:]
+    /// 审核时实际试听过的声音。之后声音库变了也照样配它。
+    private(set) var heard: [String: String] = [:]
     private(set) var metrics: CastingMetrics?
     private(set) var batches: [CastingBatchMetrics] = []
     private(set) var reviewVersion: Int64?
@@ -427,6 +429,7 @@ final class CastingStore {
         draftSpeakers = [:]
         risks = []
         corrections = [:]
+        heard = [:]
         metrics = nil
         error = nil
         taskScope = nil
@@ -601,6 +604,11 @@ final class CastingStore {
         })
     }
 
+    func hear(_ voices: [String: String]) {
+        guard phase == .review else { return }
+        heard.merge(voices) { $1 }
+    }
+
     func acceptAll() {
         previousSwap = nil
         rejected = []
@@ -621,9 +629,9 @@ final class CastingStore {
         let project = store.project
         do {
             lastApplied = try await Task.detached {
-                let voices = VoiceCatalog.fixed(try vault.list(), language: language)
+                let voices = VoiceCatalog.assignable(try vault.list(), language: language)
                 return try project.applyCloneReview(decision: decision, corrections: changes,
-                                                    version: version, voices: voices.map(\.id), preferred: heard)
+                                                    version: version, voices: voices, preferred: heard)
             }.value
             let finished = metrics
             reviewDuration = reviewBegan?.duration(to: .now)

@@ -20,8 +20,8 @@ struct CastingPanel: View {
                     ReviewPanel(store: store, casting: casting, review: review)
                 }
             }
-            if VoiceCatalog.fixedChoices(language: store.summary.language).isEmpty {
-                Button("声音库暂无可用克隆，去添加", systemImage: "waveform.badge.plus") { model.go(.voices) }
+            if VoiceCatalog.assignable(language: store.summary.language).isEmpty {
+                Button("声音库里没有能自动分配的声音，去添加", systemImage: "waveform.badge.plus") { model.go(.voices) }
                     .buttonStyle(.link)
             }
             CollapsibleSection(title: "本书角色库", trailing: "\(store.characters.count)") { CharacterList(store: store) }
@@ -249,9 +249,10 @@ private struct ReviewPanel: View {
             }
             Spacer(minLength: 4)
             if let sample = c.sampleSegmentId {
-                let voice = casting.localVoice(for: c.name)
                 AuditionButton(isPlaying: model.voicePreview.playingID == "review-\(c.name)", size: 26,
                                help: "用 \(c.displayName) 的一句台词试听") {
+                    let voice = casting.localVoice(for: c.name)
+                    casting.hear([c.name: voice])
                     Task { await CharacterVoices.audition(model: model, store: store, segmentID: sample, voiceID: voice,
                                                           key: "review-\(c.name)") }
                 }
@@ -323,6 +324,7 @@ private struct RiskPanel: View {
         Button("听\(casting.reviewNames(name))") {
             let pair = [risk.speaker, risk.suggestion, name].compactMap { $0 }
             let voice = casting.auditionVoices(for: pair)[name] ?? casting.localVoice(for: name)
+            casting.hear([name: voice])
             model.voicePreview.toggle(voiceID: voice, language: casting.store.summary.language,
                                       text: VoicePreview.auditionText(risk.text), key: "risk-\(name)-\(risk.segmentIds.first ?? 0)")
         }.lineLimit(1)
@@ -417,7 +419,7 @@ private struct CharacterList: View {
                 DropdownField(title: c.isNarrator || c.voiceId != nil ? voice.name : "跟随旁白（\(voice.name)）",
                               ball: p.role(voice.colorIndex),
                               items: VoiceCatalog.fixedChoices(language: store.summary.language),
-                              label: { "\($0.name) · \($0.detail)" }) { v in
+                              group: \.group, label: { "\($0.name) · \($0.detail)" }) { v in
                     Task {
                         await model.previewSwitch(c.isNarrator ? .narrator(voiceId: v.id)
                                                   : .character(characterId: c.id, voiceId: v.id))

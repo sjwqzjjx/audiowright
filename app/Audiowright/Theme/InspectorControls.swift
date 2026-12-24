@@ -73,12 +73,30 @@ struct DropdownField<Item: Hashable>: View {
     var detail: String?
     var ball: Color?
     let items: [Item]
+    /// 归到子菜单；返回 nil 的直接列在最前面。
+    var group: (Item) -> String? = { _ in nil }
     let label: (Item) -> String
     let onSelect: (Item) -> Void
 
+    private var groups: [(name: String, items: [Item])] {
+        var order: [String] = []
+        var found: [String: [Item]] = [:]
+        for item in items {
+            guard let name = group(item) else { continue }
+            if found[name] == nil { order.append(name) }
+            found[name, default: []].append(item)
+        }
+        return order.map { ($0, found[$0] ?? []) }
+    }
+
     var body: some View {
         Menu {
-            ForEach(items, id: \.self) { item in Button(label(item)) { onSelect(item) } }
+            ForEach(items.filter { group($0) == nil }, id: \.self) { item in Button(label(item)) { onSelect(item) } }
+            ForEach(groups, id: \.name) { entry in
+                Menu(entry.name) {
+                    ForEach(entry.items, id: \.self) { item in Button(label(item)) { onSelect(item) } }
+                }
+            }
         } label: {
             HStack(spacing: 9) {
                 if let ball { VoiceBall(color: ball, size: 18) }

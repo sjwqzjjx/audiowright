@@ -31,7 +31,7 @@ struct ImportVoiceStep: View {
             }
             LabeledField(label: "旁白声音（全书都用它，之后可在检查器里换）") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
-                    ForEach(VoiceCatalog.ordered(for: store.language)) { v in
+                    ForEach(VoiceCatalog.narrators(for: store.language)) { v in
                         VoicePickCard(voice: v, selected: store.voiceID == v.id, language: store.language) {
                             store.voiceID = v.id
                         }
