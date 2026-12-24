@@ -36,7 +36,7 @@ struct NarrationChoice: View {
     private var engineNote: String {
         let endpoint = model.settings.castingEndpoint
         guard endpoint.configured else {
-            return AppModel.castingNeedsEndpointHint + "；也可以先建书，按单人朗读照常合成，之后手动指定说话人或配好再选角。"
+            return AppModel.castingNeedsEndpointHint + "；也可以先建书，之后手动指定说话人或配好再选角。"
         }
         return "选角用 \(endpoint.label)：开始前会先请你确认把正文发往 \(endpoint.host ?? "该地址")。选角期间暂停合成。"
     }

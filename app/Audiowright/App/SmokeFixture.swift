@@ -74,11 +74,12 @@ enum SmokeFixture {
             store.chooseNarration(.multi)
             store.step = 2
         case .importCasting:
-            // 多人演播导入建好后：自动选角进行中，合成暂停
+            // 多人演播导入建好后：选角进行中，合成暂停
             castingHoldAfter = 2
             await store.prepareNarrationChoice()
             store.chooseNarration(.multi)
             if let summary = await store.create() { await model.finishImport(summary, narration: .multi) }
+            await model.beginCasting()
             for _ in 0..<100 where model.casting?.done == 0 { try? await Task.sleep(for: .milliseconds(100)) }
         case .importProgress:
             store.progress = (5, 12)

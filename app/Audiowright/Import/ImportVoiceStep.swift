@@ -32,9 +32,7 @@ struct ImportVoiceStep: View {
             LabeledField(label: "旁白声音（全书都用它，之后可在检查器里换）") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
                     ForEach(VoiceCatalog.narrators(for: store.language)) { v in
-                        VoicePickCard(voice: v, selected: store.voiceID == v.id, language: store.language) {
-                            store.voiceID = v.id
-                        }
+                        VoicePickCard(voice: v, store: store)
                     }
                 }
             }
@@ -54,7 +52,7 @@ struct ImportVoiceStep: View {
     private var summary: some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text("\(store.narratedChapterCount) 章 · \(Format.wan(store.narratedChars))").font(.system(size: 13, weight: .semibold))
-            Text(store.narrationMode == .multi ? "点“开始制作”后先自动选角，审核应用后整书合成"
+            Text(store.narrationMode == .multi ? "点“开始制作”后进入制作页，在“选角”页开始选角，不会自动合成"
                  : "点“开始制作”后进入制作页，当前章自动开始合成").font(.system(size: 11.5)).foregroundStyle(p.text3)
         }
     }
@@ -84,21 +82,26 @@ struct ImportVoiceStep: View {
     }
 }
 
-/// 可点选的声音小卡片：头像、名字、说明、试听按钮。
+/// 可点选的声音小卡片：头像、名字、说明、试听按钮。试听的同时也选中，免得听完满意却仍用着默认声音。
 struct VoicePickCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let voice: VoiceOption
-    let selected: Bool
-    let language: String
-    let action: () -> Void
+    let store: ImportStore
+
+    private var selected: Bool { store.voiceID == voice.id }
 
     var body: some View {
         let preview = model.voicePreview
         HStack(spacing: 10) {
             VoiceAvatar(voice: voice, size: 34)
             VStack(alignment: .leading, spacing: 2) {
-                Text(voice.name).font(.system(size: 13.5, weight: .semibold))
+                HStack(spacing: 5) {
+                    Text(voice.name).font(.system(size: 13.5, weight: .semibold))
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(p.selText)
+                    }
+                }
                 Text(voice.detail).font(.system(size: 11.5)).foregroundStyle(p.text2).lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -106,7 +109,8 @@ struct VoicePickCard: View {
                 ProgressView().controlSize(.small).frame(width: 28, height: 28)
             } else {
                 AuditionButton(isPlaying: preview.playingID == voice.id, size: 28, help: "试听 \(voice.name)") {
-                    preview.toggle(voiceID: voice.id, language: language)
+                    store.voiceID = voice.id
+                    preview.toggle(voiceID: voice.id, language: store.language)
                 }
             }
         }
@@ -115,7 +119,8 @@ struct VoicePickCard: View {
         .overlay(RoundedRectangle(cornerRadius: 11)
             .strokeBorder(selected ? p.selText.opacity(0.5) : p.line, lineWidth: selected ? 1.5 : 1))
         .contentShape(Rectangle())
-        .onTapGesture(perform: action)
+        .onTapGesture { store.voiceID = voice.id }
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
 

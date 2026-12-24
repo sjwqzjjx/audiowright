@@ -67,6 +67,24 @@ final class ReplugTests: XCTestCase {
         XCTAssertTrue(edited, store.banner ?? "")
     }
 
+    /// 导入后还没开始合成的书，重开后仍然停着。
+    func testReplugKeepsPausedAfterImport() async throws {
+        await model.open(url: try await createProject())
+        try await waitUntil("开始合成") { self.engine.callCount > 3 }
+        try disk.unplug()
+        try await waitUntil("提示存放位置不可用") {
+            if case .storageUnavailable = self.model.renderer?.state { true } else { false }
+        }
+        let failed = try XCTUnwrap(model.renderer?.state)
+        model.renderer?.pauseAfterImport()
+        model.renderer?.state = failed
+        try disk.replug()
+        await model.retryRendering()
+        XCTAssertNotNil(model.project)
+        XCTAssertEqual(model.renderer?.pausedAfterImport, true)
+        XCTAssertEqual(model.renderer?.state, .paused)
+    }
+
     /// 等审核的选角重开后仍然等审核，不会提前整书合成。
     func testReplugKeepsWaitingForCastingReview() async throws {
         await model.open(url: try await createProject())

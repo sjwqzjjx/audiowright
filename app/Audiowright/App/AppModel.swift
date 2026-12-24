@@ -81,7 +81,7 @@ final class AppModel {
     var costConfirm: CloudCostEstimate?
     /// 确认费用之后做什么。
     @ObservationIgnored var costConfirmAction: CostConfirmAction = .generateBook
-    /// 多人演播导入：远程选角时可预热本机旁白，应用后整书合成；放弃选角时照常继续。
+    /// 多人演播导入：远程选角时可预热本机旁白，应用后整书合成；放弃选角时回到暂停。
     var awaitingCastingApply = false
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?

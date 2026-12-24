@@ -15,7 +15,7 @@ extension AppModel {
     }
 
     /// 打开项目：先停掉旧项目的渲染器，再打开、记入书架、启动渲染器（排当前章）。
-    /// holdRendering：渲染器启动即暂停（多人演播导入后先选角）。
+    /// holdRendering：渲染器启动即暂停（多人演播导入后等用户操作）。
     func open(url: URL, holdRendering: Bool = false) async {
         guard !isOpening else { return }
         isOpening = true
@@ -58,15 +58,17 @@ extension AppModel {
 
     private func reopen(url: URL, chapter: Int64?) async {
         let awaiting = awaitingCastingApply
+        let pausedAfterImport = renderer?.pausedAfterImport == true
         let queue = showQueue
         for attempt in 1...Self.reopenAttempts {
-            await open(url: url, holdRendering: awaiting)
+            await open(url: url, holdRendering: awaiting || pausedAfterImport)
             if project != nil { break }
             // 旧连接还有后台查询没收尾时会打不开，稍等再试
             if attempt < Self.reopenAttempts { try? await Task.sleep(for: .milliseconds(300)) }
         }
         guard let store = project else { return }
         awaitingCastingApply = awaiting
+        if pausedAfterImport { renderer?.pauseAfterImport() }
         showQueue = queue
         if let chapter, chapter != store.selectedChapterID, store.chapters.contains(where: { $0.id == chapter }) {
             await selectChapter(chapter)
@@ -212,16 +214,16 @@ extension AppModel {
     }
 
     /// 建项目完成：关掉向导、打开新项目。
-    /// 多人演播：渲染器先暂停，自动开始选角（OpenAI 兼容先走发送确认）；审核应用后再整书合成（费用确认照常）。
+    /// 多人演播：直接进制作页，不弹发送确认，也不合成；用户在“选角”页开始选角，
+    /// 审核应用后再整书合成（费用确认照常），或点“继续渲染”先用书的声音合成。
     func finishImport(_ summary: ProjectSummary, narration: NarrationMode = .single) async {
         sheet = nil
         importStore = nil
         let multi = narration == .multi
         await open(url: URL(fileURLWithPath: summary.path, isDirectory: true), holdRendering: multi)
         guard multi, project != nil else { return }
-        awaitingCastingApply = true
+        renderer?.pauseAfterImport()
         inspectorTab = .casting
-        await beginCasting()
     }
 
     func closeImport() {

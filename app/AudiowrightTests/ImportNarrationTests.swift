@@ -140,6 +140,7 @@ final class ImportNarrationTests: XCTestCase {
         let m = makeModel(engine: engine)
         let summary = try await created(Self.novel, mode: .multi)
         await m.finishImport(summary, narration: .multi)
+        await m.beginCasting()
         let casting = try XCTUnwrap(m.casting)
         try await waitUntil("自动选角跑完", timeout: 20) { casting.phase == .review }
         try await Task.sleep(for: .milliseconds(400))
@@ -156,6 +157,7 @@ final class ImportNarrationTests: XCTestCase {
         let m = makeModel(engine: engine, llm: llm)
         let summary = try await created(Self.novel, mode: .multi)
         await m.finishImport(summary, narration: .multi)
+        await m.beginCasting()
         let casting = try XCTUnwrap(m.casting)
         try await waitUntil("首次审核") { casting.phase == .review }
         let store = casting.store
@@ -199,27 +201,84 @@ final class ImportNarrationTests: XCTestCase {
         }
     }
 
-    func testMultiImportWithOpenAIAsksConsentFirst() async throws {
-        let m = makeModel(engine: FakeEngine(delay: .milliseconds(5))) { s in
-            s.openAIBaseURL = "https://llm.example.com/v1"
-            s.openAIModel = "m"
-        }
+    /// 多人导入后直接进制作页：不弹发送确认、不发送、不合成。
+    func testMultiImportOpensStudioWithoutPromptOrRendering() async throws {
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let llm = ScriptedCastingLlm()
+        let m = makeModel(engine: engine, llm: llm, configure: Self.withEndpoint)
         let summary = try await created(Self.novel, mode: .multi)
         await m.finishImport(summary, narration: .multi)
-        XCTAssertEqual(m.castingConsentHost, "llm.example.com", "先问能不能发送")
+        XCTAssertNil(m.castingConsent, "导入后不弹窗")
+        XCTAssertNil(m.castingConsentHost)
+        XCTAssertNil(m.sheet)
         XCTAssertEqual(m.casting?.phase, .idle)
-        await m.confirmCastingConsent()
-        try await waitUntil("确认后开始选角", timeout: 20) { m.casting?.phase == .review }
+        let store = try XCTUnwrap(m.project)
+        // 切章、改字、内部重启都会唤醒渲染器，也不能让它开工
+        await m.selectChapter(try XCTUnwrap(store.selectedChapterID))
+        m.afterEdit()
+        await m.renderer?.restart()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(engine.callCount, 0, "导入后不能合成")
+        XCTAssertEqual(llm.callCount, 0, "导入后不能发送")
+        XCTAssertEqual(m.renderer?.state, .paused)
+        XCTAssertNil(m.renderer?.resumeBlockedReason, "“继续渲染”必须可点")
+        m.renderer?.resume()
+        try await waitUntil("用户点继续后才合成", timeout: 20) { engine.callCount > 0 }
     }
 
-    func testCancellingAutoCastingResumesRendering() async throws {
+    /// 手动开始选角才弹确认；点“取消”不发送也不合成，之后还能重新开始并走完整流程。
+    func testDecliningConsentKeepsPausedAndCanRestart() async throws {
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let llm = ScriptedCastingLlm()
+        let m = makeModel(engine: engine, llm: llm, configure: Self.withEndpoint)
+        let summary = try await created(Self.novel, mode: .multi)
+        await m.finishImport(summary, narration: .multi)
+        await m.beginCasting()
+        XCTAssertEqual(m.castingConsentHost, "llm.example.com", "先问能不能发送")
+        m.declineCastingConsent()
+        XCTAssertNil(m.castingConsent)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(engine.callCount, 0, "取消后不能合成")
+        XCTAssertEqual(llm.callCount, 0, "取消后不能发送")
+        XCTAssertEqual(m.renderer?.state, .paused)
+        await m.beginCasting()
+        await m.confirmCastingConsent()
+        try await waitUntil("确认后开始选角", timeout: 20) { m.casting?.phase == .review }
+        await m.applyCasting()
+        try await waitUntil("应用后整书合成", timeout: 20) { engine.callCount > 0 }
+    }
+
+    /// 导入后直接点“生成有声书”：用户明确要合成，不能还停着。
+    func testGenerateBookStartsRenderingAfterImport() async throws {
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let m = makeModel(engine: engine)
+        let summary = try await created(Self.novel, mode: .multi)
+        await m.finishImport(summary, narration: .multi)
+        await m.generateBook()
+        try await waitUntil("开始合成", timeout: 20) { engine.callCount > 0 }
+    }
+
+    /// 选角中途放弃：回到暂停，不擅自合成。
+    func testCancellingCastingAfterImportStaysPaused() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let m = makeModel(engine: engine, llm: ScriptedCastingLlm(holdAfter: 0))
         let summary = try await created(Self.novel, mode: .multi)
         await m.finishImport(summary, narration: .multi)
+        await m.beginCasting()
         XCTAssertEqual(m.casting?.phase, .running)
         await m.casting?.cancel()
-        try await waitUntil("放弃选角后照常合成", timeout: 20) { engine.callCount > 0 }
+        try await waitUntil("不再等审核", timeout: 20) { !m.awaitingCastingApply }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(engine.callCount, 0)
+        XCTAssertEqual(m.renderer?.state, .paused)
+        XCTAssertEqual(m.banner, AppModel.castingDiscardedHint)
+        m.renderer?.resume()
+        try await waitUntil("继续后合成", timeout: 20) { engine.callCount > 0 }
+    }
+
+    private static func withEndpoint(_ s: AppSettings) {
+        s.openAIBaseURL = "https://llm.example.com/v1"
+        s.openAIModel = "m"
     }
 
     func testSingleImportBehavesAsBefore() async throws {

@@ -81,6 +81,8 @@ extension AppModel {
 
     /// 做确认前要做的事。渲染器之前撞上了额度（打开书时当前章就会撞上）：额度已够，一并恢复，横幅随之消失。
     private func perform(_ action: CostConfirmAction) async {
+        // 刚导入停着没合成：用户明确要求合成，就从这里开始
+        if renderer?.pausedAfterImport == true { renderer?.resume() }
         switch action {
         case .generateBook: await renderer?.enqueueBook()
         case .exportRange(let volumes): await enqueueExportRange(volumes)
