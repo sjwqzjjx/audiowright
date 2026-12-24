@@ -44,7 +44,7 @@ final class BuiltinVoiceStore {
 
     init(library: BuiltinVoices = .shared, vault: VoiceVault = .shared, defaults: UserDefaults = .standard,
          fetch: @escaping Fetch = BuiltinVoiceStore.download,
-         available: @escaping @Sendable () -> Int64? = { ReleaseStorage.volume(at: .applicationSupportDirectory).available }) {
+         available: @escaping @Sendable () -> Int64? = { ReleaseStorage.volume(at: AppSettings.savedProjectsDirectory()).available }) {
         self.library = library
         self.vault = vault
         self.defaults = defaults

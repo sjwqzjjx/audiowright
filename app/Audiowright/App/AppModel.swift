@@ -43,6 +43,10 @@ final class AppModel {
     var mixExit: MixExit?
     var editingMix: Bool { mixSession != nil }
     var voiceLibraryVersion = 0
+    /// 更改项目目录时正在搬移声音库。
+    var movingVoices = false
+    /// 上次更改项目目录的问题或提醒。
+    var projectsNotice: String?
     var pendingVoiceSwitch: PendingVoiceSwitch? { didSet { holdSwitchedCloudLines() } }
     /// 用户已点应用、切换还没做完：确认框关了也继续扣住受影响的云端句。
     @ObservationIgnored var committingSwitch = false

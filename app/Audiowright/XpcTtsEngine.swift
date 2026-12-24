@@ -56,6 +56,9 @@ final class XpcTtsEngine: TtsEngine {
                 let reference = try vault.reference(for: req.voiceId)
                 return SynthesisRequest(id: id, text: req.text, voice: "", language: req.language, seed: req.seed,
                                         referencePCM: reference.pcm, referenceText: reference.transcript)
+            } catch VoiceVaultError.offline {
+                // 接上磁盘就能继续，暂停渲染，不把每一句都记成失败
+                throw .Unavailable(message: VoiceVaultError.offline.localizedDescription)
             } catch {
                 throw .Failed(message: error.localizedDescription)
             }

@@ -42,7 +42,10 @@ struct VoiceVaultStorage: Sendable {
     /// 撤销单独持久化，恢复旧目录清单不能恢复许可。有内容的库缺少撤销记录时按“全部不可用”处理。
     func load() throws -> Contents {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: root.path) else { return try applyRecheck(to: Contents()) }
+        guard fm.fileExists(atPath: root.path) else {
+            guard !isOffline else { throw VoiceVaultError.offline }
+            return try applyRecheck(to: Contents())
+        }
         guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
         else { throw VoiceVaultError.storage }
         let names = Set(try fm.contentsOfDirectory(atPath: root.path))

@@ -160,6 +160,25 @@ extension AppModel {
         await renderer.changeVoice(id)
     }
 
+    /// 声音库跟着项目目录走。没搬成就不改设置，两者始终一致。
+    func changeProjectsDirectory(to url: URL, vault: VoiceVault = .shared) async {
+        guard !movingVoices else { return }
+        movingVoices = true
+        projectsNotice = nil
+        defer { movingVoices = false }
+        do {
+            let result = try await Task.detached { try vault.relocate(to: VoiceVault.location(in: url)) }.value
+            settings.projectsDirectory = url
+            projectsNotice = result.notice
+        } catch {
+            projectsNotice = "项目目录没有更改，声音库搬不过去：\(error.localizedDescription)"
+            return
+        }
+        do { try await voiceStudio.refresh() } catch {
+            projectsNotice = "声音库读取失败：\(error.localizedDescription)"
+        }
+    }
+
     /// 推理设置（内存上限、通道数、模型目录）改了：推给服务、按新档位重启渲染器。
     func applyRenderSettings() async {
         configBox.value = settings.serviceConfig

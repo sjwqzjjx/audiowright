@@ -13,7 +13,7 @@ import Observation
 final class AppSettings {
     static let themeKey = "aw.themeID"
     static let darkKey = "aw.isDark"
-    static let projectsKey = "aw.projectsDirectory"
+    nonisolated static let projectsKey = "aw.projectsDirectory"
     static let lastNavKey = "aw.lastNav"
     static let autoScrollKey = "aw.autoScroll"
     static let launchShelfKey = "aw.launchToShelf"
@@ -67,8 +67,7 @@ final class AppSettings {
         self.persist = persist
         themeID = ThemePreset.find(defaults.string(forKey: Self.themeKey))?.id ?? ThemePreset.graphite.id
         isDark = defaults.object(forKey: Self.darkKey) as? Bool ?? true
-        projectsDirectory = defaults.string(forKey: Self.projectsKey).map { URL(fileURLWithPath: $0) }
-            ?? Self.defaultProjectsDirectory
+        projectsDirectory = Self.savedProjectsDirectory(defaults)
         keepReadyAudio = defaults.bool(forKey: "aw.voice.keepReady")
         preferSmall = defaults.bool(forKey: "aw.voice.preferSmall")
         modelsDirectory = defaults.string(forKey: InferenceSettings.modelsDirectoryKey)
@@ -89,7 +88,12 @@ final class AppSettings {
         cloudSpendLimitMicro = (defaults.object(forKey: Self.spendLimitKey) as? Int).map { UInt64(max($0, 0)) }
     }
 
-    static var defaultProjectsDirectory: URL {
+    /// 声音库也按它定位，可在任意线程读。
+    nonisolated static func savedProjectsDirectory(_ defaults: UserDefaults = .standard) -> URL {
+        defaults.string(forKey: projectsKey).map { URL(fileURLWithPath: $0) } ?? defaultProjectsDirectory
+    }
+
+    nonisolated static var defaultProjectsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents")
         return docs.appendingPathComponent("Audiowright", isDirectory: true)

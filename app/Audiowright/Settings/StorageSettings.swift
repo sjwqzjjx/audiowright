@@ -3,15 +3,28 @@
 
 import SwiftUI
 
-/// 设置 · 存放位置：新项目默认目录、模型目录。
+/// 设置 · 存放位置：项目与声音库目录、模型目录。
 struct StorageSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
 
     var body: some View {
         let settings = model.settings
-        SettingsSection(title: "项目", note: "导入新书时默认存到这里（每本书一个 .awproj 文件夹）。已有项目不会被移动。") {
-            PathRow(path: settings.projectsDirectory.path) { settings.projectsDirectory = $0 }
+        SettingsSection(title: "项目", note: "导入新书时默认存到这里（每本书一个 .awproj 文件夹）。"
+                        + "声音库也在这里的 VoiceVault 文件夹。更改后声音库会一起搬过去，已有项目不会被移动。") {
+            PathRow(path: settings.projectsDirectory.path) { url in
+                Task { await model.changeProjectsDirectory(to: url) }
+            }
+            .disabled(model.movingVoices)
+            if model.movingVoices {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在搬移声音库…").font(.system(size: 12.5)).foregroundStyle(p.text2)
+                }
+            } else if let notice = model.projectsNotice {
+                Text(notice).font(.system(size: 12.5)).foregroundStyle(p.amber)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
         }
         SettingsSection(title: "模型", note: "Qwen3-TTS 模型文件夹所在的目录，可以放在外置盘。") {
             PathRow(path: settings.serviceConfig.modelsRoot) { url in
