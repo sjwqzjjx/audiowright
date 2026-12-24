@@ -11,6 +11,9 @@ options:
   postGenCommand: /bin/bash ../scripts/m7-pin-packages.sh
 settings:
   base:
+    # 对外版本号与构建号。版本号要和 core/Cargo.toml 一致，发版时一起改；构建号每次发版加 1
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
@@ -91,6 +94,8 @@ targets:
       path: InferenceService/Info.plist
       properties:
         CFBundleDisplayName: InferenceService
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         XPCService:
           ServiceType: Application
     dependencies:
