@@ -49,3 +49,6 @@ app/.build-xc
 
 # 其他代理的本地说明，不进仓库
 /AGENTS.md
+
+# Python 缓存
+__pycache__/
