@@ -34,8 +34,9 @@ spikes/XpcSpike/XpcSpike.xcodeproj/
 # 开发用的模型本地副本（scripts/localize-models.sh）
 /models/
 
-# 文档只放本地，不进仓库
-/docs/
+# 文档只放本地，不进仓库；只有 README 用的截图例外
+/docs/*
+!/docs/images/
 
 # Audiowright 工程（xcodegen 生成）与 xcodebuild 产物
 app/*.xcodeproj
