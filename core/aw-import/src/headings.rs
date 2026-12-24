@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classify::exact_keyword;
+use crate::numbering::chapter_number;
 
 /// 标题行（去掉首尾空白后）最多这么多个字。
 pub const MAX_HEADING_CHARS: usize = 40;
@@ -26,6 +27,13 @@ static VOLUME: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static CHAPTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compile(&format!(
         r"^(第{NUM}[章回节]|(?i:chapter\s+([0-9]+|[ivxlc]+)\b)|序章|楔子|尾声|番外)"
+    ))
+});
+
+/// 编号后面有分隔符，后面跟着的是标题（“第22章、枪！”）。
+static TITLED: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile(&format!(
+        r"^(第{NUM}[卷部册集章回节]|卷{NUM}|序章|楔子|尾声|番外)[\s、：:.．·—\-（(【《]"
     ))
 });
 
@@ -65,7 +73,10 @@ pub fn heading(line: &str) -> Option<(Level, String)> {
 
 fn raw_heading(line: &str) -> Option<(Level, String)> {
     let t = line.trim().trim_start_matches('\u{3000}').trim();
-    if t.is_empty() || t.chars().count() > MAX_HEADING_CHARS || ends_like_sentence(t) {
+    if t.is_empty() || t.chars().count() > MAX_HEADING_CHARS {
+        return None;
+    }
+    if ends_like_sentence(t) && !(is_titled(t) && ends_with_tone(t)) {
         return None;
     }
     if let Some(rest) = t.strip_prefix("## ") {
@@ -92,7 +103,30 @@ fn raw_heading(line: &str) -> Option<(Level, String)> {
     }
 }
 
-/// 以句末标点结尾的行是正文，不是标题（“第一章写完了。”）。
+/// “第22章枪！”没有分隔符，“第22章 熄。”以句号结尾，单看这一行与正文（“第一章写完了！”）分不开。
+/// 只有编号正好接着上一章时才当作标题。
+pub fn next_heading(line: &str, last: Option<u64>) -> Option<(Level, String)> {
+    let t = line.trim();
+    let follows = last.is_some_and(|n| chapter_number(t) == n.checked_add(1));
+    let title_like = ends_with_tone(t) || (is_titled(t) && t.ends_with('。'));
+    (follows && title_like && t.chars().count() <= MAX_HEADING_CHARS).then(|| {
+        (
+            Level::Chapter,
+            t.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    })
+}
+
+fn is_titled(t: &str) -> bool {
+    TITLED.as_ref().is_some_and(|r| r.is_match(t))
+}
+
+/// 标题里也常用的结尾标点。句号、逗号、分号不算。
+fn ends_with_tone(t: &str) -> bool {
+    t.ends_with(['！', '？', '…', '”', '」'])
+}
+
+/// 以句末标点结尾的行多半是正文，不是标题（“第一章写完了。”）。
 fn ends_like_sentence(t: &str) -> bool {
     t.ends_with(['。', '！', '？', '…', '”', '」', '；', '，'])
 }
@@ -117,6 +151,23 @@ mod tests {
         assert_eq!(heading("他说第一章写得好"), None);
         assert_eq!(heading("Chapterhouse"), None);
         assert_eq!(heading("第一章写完了。"), None);
+        for title in [
+            "第22章、枪！",
+            "第九章 你是谁？",
+            "第3章：他说“好”",
+            "第二卷 开战！",
+            "番外：雪……",
+        ] {
+            assert_eq!(heading(title).map(|h| h.1), Some(title.into()));
+        }
+        for line in [
+            "第一章写完了！",
+            "第三章，他终于来了！",
+            "第一章 写完，",
+            "番外写完了！",
+        ] {
+            assert_eq!(heading(line), None, "{line}");
+        }
         assert_eq!(
             heading("第一回     靈根\u{3000}心性").map(|h| h.1),
             Some("第一回 靈根 心性".into())

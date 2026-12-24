@@ -302,3 +302,70 @@ fn one_line_per_paragraph_without_markers() {
     let ch = book.preview.chapters().next().expect("章");
     assert_eq!(book.chapter_paragraphs(ch).len(), 3);
 }
+
+/// 每章一段正文，标题照给定的写。
+fn book_with(headings: &[&str]) -> ImportedBook {
+    let text: String = headings
+        .iter()
+        .enumerate()
+        .map(|(i, h)| format!("{h}\n\n{}\n", para(i)))
+        .collect();
+    open_txt("书.txt", text.as_bytes())
+}
+
+fn gap_warning(book: &ImportedBook) -> Option<&str> {
+    let mut found = book.preview.warnings.iter().map(|w| w.message.as_str());
+    found.find(|m| m.contains("编号不连续"))
+}
+
+#[test]
+fn headings_may_end_with_exclamation_or_question_marks() {
+    let all = [
+        "第21章、家庭地位",
+        "第22章、枪！",
+        "第23章、罗老板",
+        "第24章 是谁？",
+        "第25章动手！",
+        "第26章 熄。",
+        "第27章、结束",
+    ];
+    let book = book_with(&all);
+    assert_eq!(titles(&book, NodeKind::Chapter), all);
+    assert_eq!(gap_warning(&book), None);
+}
+
+#[test]
+fn sentences_that_mention_a_chapter_stay_in_the_text() {
+    let text = format!(
+        "第一章 开始\n\n{}　　第五章写完了！\n　　第一章写完了！\n\n第二章 继续\n\n{}",
+        para(1),
+        para(2)
+    );
+    let book = open_txt("书.txt", text.as_bytes());
+    assert_eq!(
+        titles(&book, NodeKind::Chapter),
+        ["第一章 开始", "第二章 继续"]
+    );
+}
+
+#[test]
+fn gaps_in_chapter_numbers_are_reported() {
+    let book = book_with(&["第九章 甲", "第十章 乙", "第十二章 丙", "第十五章 丁"]);
+    let message = gap_warning(&book).expect("应提示断档");
+    assert!(message.contains("2 处"), "{message}");
+    assert!(
+        message.contains("第十章 乙") && message.contains("第十二章 丙"),
+        "{message}"
+    );
+    // 每卷重新编号、章下分节都不算断档。
+    let book = book_with(&[
+        "第一卷 上",
+        "第1章 甲",
+        "第2章 乙",
+        "第二卷 下",
+        "第1章 丙",
+        "第一节 丁",
+        "第2章 戊",
+    ]);
+    assert_eq!(gap_warning(&book), None);
+}

@@ -15,6 +15,7 @@ mod markdown;
 mod matter;
 mod mobi;
 mod model;
+mod numbering;
 mod pdf;
 mod stats;
 mod txt;
