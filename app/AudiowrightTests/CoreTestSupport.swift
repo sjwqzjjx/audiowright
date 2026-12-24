@@ -104,3 +104,8 @@ func waitUntil(_ what: String, timeout: TimeInterval = 20, _ done: @MainActor ()
         try await Task.sleep(for: .milliseconds(30))
     }
 }
+
+/// 没有性别和年龄的声音，和用户自己的克隆一样。
+func plainVoice(_ id: String) -> LibraryVoice {
+    LibraryVoice(id: id, gender: .unknown, age: .unknown, native: true, offRole: false, similar: [])
+}

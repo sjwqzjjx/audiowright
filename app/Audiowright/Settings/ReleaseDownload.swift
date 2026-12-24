@@ -89,7 +89,7 @@ struct ReleaseDownload: Codable, Sendable {
         return URLSession(configuration: config)
     }()
 
-    private static func request(_ request: URLRequest) async throws -> Chunk {
+    static func request(_ request: URLRequest) async throws -> Chunk {
         let (url, response) = try await session.download(for: request)
         defer { try? FileManager.default.removeItem(at: url) }
         guard let http = response as? HTTPURLResponse, http.url?.scheme == "https",
@@ -99,7 +99,7 @@ struct ReleaseDownload: Codable, Sendable {
                      data: try Data(contentsOf: url, options: .alwaysMapped))
     }
 
-    private static func transient(_ error: any Error) -> Bool {
+    static func transient(_ error: any Error) -> Bool {
         if let rejected = error as? Rejected { return [408, 429].contains(rejected.status) || rejected.status >= 500 }
         return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
                 .dnsLookupFailed, .badServerResponse, .secureConnectionFailed].contains((error as? URLError)?.code)
@@ -216,7 +216,7 @@ struct ReleaseDownload: Codable, Sendable {
         }
     }
 
-    private static func site(_ mirror: String) throws -> URL {
+    static func site(_ mirror: String) throws -> URL {
         guard let site = URL(string: mirror), site.scheme == "https", site.host?.isEmpty == false,
               site.user == nil, site.password == nil, site.query == nil, site.fragment == nil
         else { throw Failure("请使用不带凭据的 HTTPS 下载地址。") }

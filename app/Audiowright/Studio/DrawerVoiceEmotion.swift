@@ -57,7 +57,7 @@ struct DrawerVoiceEmotion: View {
         let items = [VoiceOption?.none] + VoiceCatalog.choices(language: store.summary.language,
                                                               localOnly: model.voicesLocalOnly).map(Optional.some)
         return DropdownField(title: title, ball: p.role(current.colorIndex), items: items,
-                             label: { $0.map { "\($0.name) · \($0.detail)" } ?? follow }) { v in
+                             group: { $0?.group }, label: { $0.map { "\($0.name) · \($0.detail)" } ?? follow }) { v in
             Task {
                 await model.previewSwitch(.segment(segmentId: segment.id, voiceId: v?.id))
             }

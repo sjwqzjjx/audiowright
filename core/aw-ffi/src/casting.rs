@@ -641,14 +641,15 @@ impl Project {
         decision: CastingDecision,
         corrections: std::collections::HashMap<i64, String>,
         version: i64,
-        voices: Vec<String>,
+        voices: Vec<LibraryVoice>,
         preferred: std::collections::HashMap<String, String>,
     ) -> Result<ApplyCastingResult, CastingError> {
         let p = self.lock()?;
         let narrator = p.default_voice_id()?;
+        let voices: Vec<_> = clones(voices);
         let preferred = preferred
             .into_iter()
-            .filter(|(_, id)| id.starts_with("clone:") && voices.contains(id))
+            .filter(|(_, id)| voices.iter().any(|v| v.id == *id))
             .collect();
         let s = aw_casting::apply_with_assignment(
             &p,
@@ -656,7 +657,7 @@ impl Project {
             &corrections,
             version,
             &preferred,
-            &|roles, _| assign_clones(roles, &voices, narrator.as_deref()),
+            &|roles, _| aw_casting::assign_library_voices(roles, &voices, narrator.as_deref()),
         )?;
         Ok(ApplyCastingResult {
             created_characters: s.created,
@@ -684,36 +685,69 @@ impl From<CastingDecision> for aw_casting::ReviewDecision {
     }
 }
 
-/// 优先使用未被本书占用的声音，同一批按台词数和角色编号稳定排序。
-fn assign_clones(
-    roles: &[aw_project::VoiceCandidate],
-    voices: &[String],
-    narrator: Option<&str>,
-) -> Vec<(i64, String)> {
-    let mut pool: Vec<_> = voices
-        .iter()
-        .filter(|id| id.starts_with("clone:"))
+/// 声音库里一个可以分配的声音。用户自己的克隆没有性别和年龄，填未知。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LibraryVoice {
+    pub id: String,
+    pub gender: Gender,
+    pub age: AgeGroup,
+    /// 声音的语言与书一致。
+    pub native: bool,
+    /// 更适合旁白、说书或逗趣，不优先配给角色。
+    pub off_role: bool,
+    /// 听起来相近的声音 id。
+    pub similar: Vec<String>,
+}
+
+/// 等待配声音的角色。名字在一次调用里不能重复。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VoiceRole {
+    pub name: String,
+    pub gender: Gender,
+    pub age: AgeGroup,
+    pub line_count: u32,
+    /// 已有的声音：保留，并让其他角色避开。
+    pub voice_id: Option<String>,
+}
+
+/// 审核时的试听用它预先配好声音，规则与 `apply_clone_review` 相同。返回角色名 → 声音 id，不含已有声音的角色。
+#[uniffi::export]
+pub fn assign_library_voices(
+    roles: Vec<VoiceRole>,
+    voices: Vec<LibraryVoice>,
+    narrator: Option<String>,
+) -> std::collections::HashMap<String, String> {
+    let candidates: Vec<_> = (0i64..)
+        .zip(&roles)
+        .map(|(id, r)| aw_project::VoiceCandidate {
+            id,
+            name: r.name.clone(),
+            gender: r.gender.into(),
+            age: r.age.into(),
+            line_count: r.line_count,
+            voice_id: r.voice_id.clone(),
+        })
         .collect();
-    if pool.is_empty() {
-        return Vec::new();
-    }
-    if pool.len() > 1 {
-        pool.retain(|id| Some(id.as_str()) != narrator);
-    }
-    let mut usage = std::collections::HashMap::<&str, usize>::new();
-    for id in roles.iter().filter_map(|r| r.voice_id.as_deref()) {
-        *usage.entry(id).or_default() += 1;
-    }
-    let mut result = Vec::new();
-    for role in roles.iter().filter(|r| r.voice_id.is_none()) {
-        if let Some(id) = pool
-            .iter()
-            .copied()
-            .min_by_key(|id| usage.get(id.as_str()).copied().unwrap_or_default())
-        {
-            *usage.entry(id).or_default() += 1;
-            result.push((role.id, id.clone()));
-        }
-    }
-    result
+    aw_casting::assign_library_voices(&candidates, &clones(voices), narrator.as_deref())
+        .into_iter()
+        .filter_map(|(id, voice)| {
+            Some((candidates.iter().find(|c| c.id == id)?.name.clone(), voice))
+        })
+        .collect()
+}
+
+/// 选角只用克隆声音。
+fn clones(voices: Vec<LibraryVoice>) -> Vec<aw_casting::LibraryVoice> {
+    voices
+        .into_iter()
+        .filter(|v| v.id.starts_with("clone:"))
+        .map(|v| aw_casting::LibraryVoice {
+            id: v.id,
+            gender: v.gender.into(),
+            age: v.age.into(),
+            native: v.native,
+            off_role: v.off_role,
+            similar: v.similar,
+        })
+        .collect()
 }

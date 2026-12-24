@@ -22,6 +22,10 @@ pub use prompt::{lines_prompt, render_batch, roster_prompt, unknown_speaker};
 pub use roster::{Roster, RosterEntry, display_name, normalize_name};
 pub use schema::{Verdict, lines_schema, parse_lines, parse_roster, roster_schema};
 
+mod library_voices;
+
+pub use library_voices::{LibraryVoice, assign_library_voices};
+
 mod retelling;
 mod scene;
 mod step;

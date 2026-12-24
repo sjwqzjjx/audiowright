@@ -32,7 +32,9 @@ final class VoiceVault: Sendable {
         }
 
         func active(_ id: String) throws -> VoiceManifest {
-            guard let m = voices.first(where: { $0.id == id }) else { throw VoiceVaultError.missing }
+            guard let m = voices.first(where: { $0.id == id }) else {
+                throw BuiltinVoices.shared.contains(id) ? VoiceVaultError.notDownloaded : .missing
+            }
             guard revokedAt(m) == nil else { throw VoiceVaultError.revoked }
             try requireLedger()
             guard !health.unconfirmed.contains(id) else { throw VoiceVaultError.unconfirmed }
@@ -62,7 +64,13 @@ final class VoiceVault: Sendable {
         }
     }
 
-    private func library() throws -> Library { Library(contents: try storage.load()) }
+    private func library() throws -> Library {
+        var contents = try storage.load()
+        if !contents.health.unconfirmed.isEmpty {
+            contents.health.unconfirmed.removeAll(where: BuiltinVoices.shared.contains)
+        }
+        return Library(contents: contents)
+    }
 
     func health() throws -> VoiceVaultHealth { try Self.lock.withLock { try library().health } }
 
@@ -218,6 +226,46 @@ final class VoiceVault: Sendable {
         try storage.publish(rest, revoked: library.revoked, over: VoiceVaultHealth())
     }
 
+    /// 写入内容确定的内置声音，整批只发布一次索引。已有的条目原样保留，只补回缺失的文件。
+    /// 音频与用户撤销过的声音相同的不装，返回它们的编号。
+    func add(_ items: [(manifest: VoiceManifest, assets: VoiceAssets)]) throws -> Set<String> {
+        guard !items.isEmpty else { return [] }
+        return try Self.lock.withLock {
+            let library = try library()
+            try library.requireLedger()
+            try storage.createDirectory()
+            if library.voices.isEmpty || !library.contents.ledgerComplete { try storage.publish(revoked: library.revoked) }
+            var fresh: [VoiceManifest] = [], refused = Set<String>()
+            for (manifest, assets) in items {
+                guard library.revokedAt(manifest) == nil else {
+                    refused.insert(manifest.id)
+                    continue
+                }
+                try assets.validate()
+                try VoiceVaultStorage.writePrivate(assets.original, to: storage.root.appendingPathComponent(manifest.originalHash))
+                try VoiceVaultStorage.writePrivate(assets.pcm, to: storage.root.appendingPathComponent(manifest.pcmHash))
+                if !(library.voices + fresh).contains(where: { $0.id == manifest.id }) { fresh.append(manifest) }
+            }
+            if !fresh.isEmpty {
+                try storage.publish(library.voices + fresh, revoked: library.revoked, over: library.health)
+            }
+            return refused
+        }
+    }
+
+    /// 删除内置声音的文件和条目，不留撤销记录，以后可以再下载。
+    func uninstall(_ ids: Set<String>) throws {
+        try Self.lock.withLock {
+            let library = try library()
+            let targets = library.voices.filter { ids.contains($0.id) }
+            guard !targets.isEmpty else { return }
+            let rest = library.voices.filter { !ids.contains($0.id) }
+            try storage.remove(Set(targets.flatMap(\.digests)).subtracting(rest.flatMap(\.digests)),
+                               keepsDamagedIndex: true)
+            try storage.publish(rest, revoked: library.revoked, over: library.health)
+        }
+    }
+
     /// 索引丢失后留下的录音和材料不再属于任何声音，由用户确认后清掉。
     func eraseUnlisted() throws {
         try Self.lock.withLock {
@@ -238,6 +286,7 @@ final class VoiceVault: Sendable {
             // 残留记录里认得出的编号已经并在 library.revoked 里。
             let keys = try storage.assetNames()
                 .union(library.voices.flatMap { [$0.uuid.uuidString, $0.pcmHash, $0.originalHash] })
+                .subtracting(BuiltinVoices.shared.keys)
             try record(library.revoking(keys, at: Date()))
         }
     }

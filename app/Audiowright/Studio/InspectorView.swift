@@ -79,7 +79,7 @@ struct InspectorView: View {
                     HStack(spacing: 8) {
                         DropdownField(title: voice.name, ball: p.role(voice.colorIndex),
                                       items: VoiceCatalog.ordered(for: store.summary.language),
-                                      label: { "\($0.name) · \($0.detail)" }) { v in
+                                      group: \.group, label: { "\($0.name) · \($0.detail)" }) { v in
                             Task { await model.previewSwitch(.narrator(voiceId: v.id)) }
                         }
                         let held = model.renderer?.isHeldForCasting == true

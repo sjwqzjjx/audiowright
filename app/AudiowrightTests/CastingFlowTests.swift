@@ -117,10 +117,37 @@ final class CastingFlowTests: XCTestCase {
         try await waitUntil("选角跑完") { casting.phase == .review }
         let first = try XCTUnwrap(casting.review?.characters.first { $0.existingId == nil }?.name)
         let other = first == "林舟" ? "苏晚" : "林舟"
-        let pool = ["clone:a", "clone:b"]
+        let pool = ["clone:a", "clone:b"].map(plainVoice)
         XCTAssertEqual(casting.auditionVoices(for: [other], fixed: pool), [other: "clone:b"])
         casting.toggleReject(first)
         XCTAssertEqual(casting.auditionVoices(for: [other], fixed: pool), [other: "clone:a"])
+    }
+
+    /// 听过之后声音库又多了声音，应用时仍配听过的那个。
+    func testHeardVoiceSurvivesLibraryGrowth() async throws {
+        let (m, _) = try await open()
+        await m.beginCasting()
+        let casting = try XCTUnwrap(m.casting)
+        try await waitUntil("选角跑完") { casting.phase == .review }
+        let small = [plainVoice("clone:m")]
+        let heard = casting.auditionVoices(for: ["林舟"], fixed: small)
+        XCTAssertEqual(heard, ["林舟": "clone:m"])
+        casting.hear(heard)
+        let grown = ["clone:a", "clone:b", "clone:m"].map(plainVoice)
+        let voices = casting.auditionVoices(for: ["林舟", "苏晚"], fixed: grown)
+        XCTAssertEqual(voices["林舟"], "clone:m")
+        XCTAssertNotEqual(voices["苏晚"], "clone:m")
+    }
+
+    /// 云端声音不能在本机试听：另挑一个代读，而不是变成旁白的声音。
+    func testCloudRoleIsAuditionedWithAStandInAfterApply() async throws {
+        let (m, store) = try await open()
+        try await castAndApply(m)
+        let casting = try XCTUnwrap(m.casting)
+        let role = try XCTUnwrap(store.characters.first { !$0.isNarrator })
+        await store.setCharacterVoice(role.id, Self.volcPlain)
+        let voices = casting.auditionVoices(for: [role.name], fixed: [plainVoice("clone:a")])
+        XCTAssertEqual(voices, [role.name: "clone:a"])
     }
 
     // MARK: - 离开页面

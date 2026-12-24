@@ -21,8 +21,13 @@ final class VoiceStudio {
             }
         }
     }
+    /// 声音库分成用户自己的和随 App 提供的。
+    enum Section: String, CaseIterable { case mine = "我的", builtin = "内置" }
+
     let model: AppModel
+    let builtin: BuiltinVoiceStore
     var page = Page.library
+    var section = Section.mine
     var draft = VoiceDraft()
     let recorder = VoiceRecorder()
     var records: [VoiceRecord] = []
@@ -39,7 +44,15 @@ final class VoiceStudio {
     @ObservationIgnored private var token = UUID()
     @ObservationIgnored private var endHold: (() -> Void)?
 
-    init(_ model: AppModel) { self.model = model }
+    /// 等下载完再播放的内置声音。
+    @ObservationIgnored private var awaited: String?
+
+    init(_ model: AppModel, builtin: BuiltinVoiceStore? = nil) {
+        self.model = model
+        self.builtin = builtin ?? BuiltinVoiceStore()
+        self.builtin.onFinished = { [weak self] in try? await self?.refresh() }
+        self.builtin.onSettled = { [weak self] voice, ready in self?.playIfAwaited(voice, ready) }
+    }
     var client: InferenceClient {
         get throws {
             guard let client = model.client else { throw StudioFailure("请连接本机推理服务。") }
@@ -49,10 +62,16 @@ final class VoiceStudio {
     var root: URL { URL(fileURLWithPath: model.settings.serviceConfig.modelsRoot, isDirectory: true) }
     var preview: VoicePreview { model.voicePreview }
     var busy: Bool { progress != nil }
-    var active: VoiceRecord? { records.first { $0.id == selected } }
+    /// 用户自己的声音。
+    var mine: [VoiceRecord] { records.filter { !builtin.library.contains($0.id) } }
+    var active: VoiceRecord? { mine.first { $0.id == selected } }
     var missing: [String] {
-        referenced.filter { id in id.hasPrefix("clone:") && !records.contains { $0.id == id && $0.isUsable } }
+        referenced.filter { id in
+            id.hasPrefix("clone:") && !builtin.library.contains(id) && !records.contains { $0.id == id && $0.isUsable }
+        }
     }
+    /// 当前项目用到、本机还没下载的内置声音。
+    var missingBuiltin: [BuiltinVoice] { builtin.pending(referenced.compactMap { builtin.library[$0] }) }
 
     func refresh() async throws {
         let project = model.project?.project
@@ -63,7 +82,8 @@ final class VoiceStudio {
         records = result.0.sorted { $0.createdAt > $1.createdAt }
         referenced = result.1
         health = result.2
-        if active == nil { selected = records.first?.id }
+        builtin.sync(records)
+        if active == nil { selected = mine.first?.id }
         VoiceCatalog.update(records)
         model.voiceLibraryVersion += 1
     }
@@ -138,6 +158,7 @@ final class VoiceStudio {
 
     /// 离开声音库页面。草稿留着，回来接着做。
     func leave() {
+        awaited = nil
         if busy, keepsRunning { preview.stop() } else { stop() }
     }
 
@@ -150,6 +171,38 @@ final class VoiceStudio {
         } else {
             model.player?.stop()
             run("准备录音…") { [self] in try await recorder.begin(purpose) }
+        }
+    }
+
+    static func referenceKey(_ id: String) -> String { id + "-reference" }
+
+    /// 播放参考音；内置声音没下载时先下载这一个。
+    func listen(_ voice: BuiltinVoice) {
+        awaited = nil
+        if builtin.isInstalled(voice) { return playReference(voice.voiceID) }
+        preview.stop()
+        if builtin.downloadFirst(voice) { awaited = voice.voiceID }
+    }
+
+    private func playIfAwaited(_ voice: BuiltinVoice, _ ready: Bool) {
+        guard awaited == voice.voiceID else { return }
+        awaited = nil
+        // 已经去做别的事就不出声，尤其不能录进话筒。
+        guard ready, page == .library, section == .builtin, recorder.purpose == nil else { return }
+        playReference(voice.voiceID)
+    }
+
+    func stopListening() {
+        awaited = nil
+        preview.stop()
+    }
+
+    func playReference(_ id: String) {
+        Task {
+            do {
+                let ref = try await Task.detached { try VoiceVault.shared.reference(for: id) }.value
+                preview.listen(ref.pcm, key: Self.referenceKey(id))
+            } catch { message = error.localizedDescription }
         }
     }
 
@@ -166,6 +219,7 @@ final class VoiceStudio {
             selected = saved.id
             try await refresh()
             page = .library
+            section = .mine
             draft = VoiceDraft()
             message = "已保存第 \(saved.revision) 版。现有项目保留原声音，可在全书试配中预览替换。"
         }
@@ -204,7 +258,7 @@ struct VoiceStudioView: View {
                             Text(info).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         switch studio.page {
-                        case .library: VoiceLibraryPane(studio: studio)
+                        case .library: library
                         case .clone, .design: VoiceCreationPane(studio: studio)
                         case .cast: VoiceCastingPane(studio: studio)
                         case .versions: VoiceVersionsPane(studio: studio)
@@ -214,14 +268,24 @@ struct VoiceStudioView: View {
             }.disabled(studio.busy || studio.model.switchingVoice || studio.recorder.purpose != nil)
         }
         .task { studio.run("读取声音库…") { try await studio.refresh() } }
+        .onChange(of: studio.section) { _, _ in studio.stopListening() }
         .onDisappear { studio.leave() }
         .onChange(of: studio.model.switchingVoice) { _, switching in
             if !switching { studio.run("刷新项目引用…") { try await studio.refresh() } }
         }
         .onChange(of: studio.page) { _, _ in
-            studio.preview.stop()
+            studio.stopListening()
             studio.preview.errorText = nil
             if studio.page != .library { studio.message = nil }
+        }
+    }
+
+    @ViewBuilder private var library: some View {
+        @Bindable var state = studio
+        SegmentPicker(options: VoiceStudio.Section.allCases, selection: $state.section, label: \.rawValue)
+        switch studio.section {
+        case .mine: VoiceLibraryPane(studio: studio)
+        case .builtin: BuiltinVoicePane(studio: studio)
         }
     }
 }

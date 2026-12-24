@@ -11,7 +11,7 @@ struct VoiceTrial {
     let lines: [Int64: SegmentInfo]
     let candidates: [String: VoiceInfo]
 
-    static func make(_ project: Project, voices: [VoiceInfo], swapped: Bool, reconsider: [Int64] = [],
+    static func make(_ project: Project, voices: [VoiceInfo], playable: [VoiceInfo] = [], swapped: Bool, reconsider: [Int64] = [],
                      defaultVoice: String? = nil) throws -> Self {
         let revision = try project.editStatus().revision
         let options = try project.recastVoicePlans(availableVoices: voices, localOnly: true, reconsider: reconsider,
@@ -25,7 +25,7 @@ struct VoiceTrial {
         }
         guard try project.editStatus().revision == revision else { throw StudioFailure("角色已改变，请重新试配。") }
         return Self(revision: revision, plans: plans, labels: swapped ? ["局部交换", "贪心"] : ["贪心", "局部交换"],
-                    lines: lines, candidates: Dictionary(uniqueKeysWithValues: voices.map { ($0.id, $0) }))
+                    lines: lines, candidates: Dictionary((voices + playable).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
     }
 
     @MainActor func requests(_ index: Int) -> [TtsRequest] {
@@ -106,8 +106,10 @@ struct VoiceCastingPane: View {
         let roles = store.characters.filter { !$0.isNarrator }
         let existing = Set(studio.referenced + [store.voiceID]).sorted()
         return VStack(alignment: .leading, spacing: 10) {
-            Picker("新声音", selection: $voice) {
-                ForEach(choices) { item in Text("\(item.name) · \(item.detail)").tag(item.id) }
+            HStack {
+                Text("新声音")
+                DropdownField(title: VoiceCatalog.option(voice).name, detail: VoiceCatalog.option(voice).detail,
+                              items: choices, group: \.group, label: { "\($0.name) · \($0.detail)" }) { voice = $0.id }
             }
             HStack {
                 Picker("指定角色", selection: $role) {
@@ -137,7 +139,13 @@ struct VoiceCastingPane: View {
 
     private func compare(_ store: ProjectStore) {
         let project = store.project
-        let voices = VoiceCatalog.fixed(studio.records, language: store.summary.language).map {
+        let voices = VoiceCatalog.assignable(studio.records, language: store.summary.language).map {
+            let option = VoiceCatalog.option($0.id)
+            return VoiceInfo(id: $0.id, engine: .local, displayName: option.name, gender: $0.gender, age: $0.age,
+                             languages: [option.language], style: option.name, supportsEmotion: false)
+        }
+        // 不自动分配的方言声音，已经手动指定给角色的照样能试听。
+        let playable = choices.map {
             VoiceInfo(id: $0.id, engine: .local, displayName: $0.name, gender: .unknown, age: .unknown,
                       languages: [$0.language], style: $0.name, supportsEmotion: false)
         }
@@ -145,7 +153,7 @@ struct VoiceCastingPane: View {
         let ids = Array(reconsider)
         studio.run("正在比较全书声音分配…") {
             trial = try await Task.detached {
-                try VoiceTrial.make(project, voices: available, swapped: Bool.random(), reconsider: ids,
+                try VoiceTrial.make(project, voices: available, playable: playable, swapped: Bool.random(), reconsider: ids,
                                     defaultVoice: narrator)
             }.value
             revealed = false

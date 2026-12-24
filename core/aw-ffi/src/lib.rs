@@ -42,7 +42,8 @@ pub use cache::CacheUsage;
 pub use casting::{
     ApplyCastingResult, CastingBatchMetrics, CastingDecision, CastingError, CastingEvent,
     CastingJobInfo, CastingJobState, CastingListener, CastingMetrics, CastingReview, CastingRisk,
-    CastingRunner, CastingScope, MergeSuggestion, RecentLine, ReviewCharacter, VoiceAssignOptions,
+    CastingRunner, CastingScope, LibraryVoice, MergeSuggestion, RecentLine, ReviewCharacter,
+    VoiceAssignOptions, VoiceRole, assign_library_voices,
 };
 pub use casting_types::{
     AgeGroup, CharacterInfo, Emotion, Gender, VoiceEngineKind, VoiceInfo, emotion_label_zh,
