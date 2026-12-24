@@ -9,7 +9,8 @@ use aw_text::{Lang, detect_lang};
 
 use crate::build::{BookBuilder, BookMeta};
 use crate::encoding::decode;
-use crate::headings::{Level, heading};
+use crate::headings::{Level, heading, next_heading};
+use crate::numbering::{chapter_number, gap_warning};
 use crate::{ImportError, ImportedBook, SourceFormat};
 
 /// 没有标题时每章约多少字。
@@ -34,6 +35,9 @@ pub fn read(path: &Path, format: SourceFormat) -> Result<ImportedBook, ImportErr
     if let Some(w) = decoded.warning {
         builder.warn(w);
     }
+    if let Some(w) = gap_warning(chapter_titles(&items)) {
+        builder.warn(w);
+    }
     if items.iter().any(|i| matches!(i, Item::Heading(..))) {
         build_tree(&mut builder, items);
     } else {
@@ -53,6 +57,14 @@ pub fn read(path: &Path, format: SourceFormat) -> Result<ImportedBook, ImportErr
     }))
 }
 
+/// 后面跟着正文的章标题。没有正文的是目录行，不会成为章。
+fn chapter_titles(items: &[Item]) -> impl Iterator<Item = &str> {
+    items.windows(2).filter_map(|w| match w {
+        [Item::Heading(Level::Chapter, title), Item::Para(_)] => Some(title.as_str()),
+        _ => None,
+    })
+}
+
 /// 文件里至少这么大比例的非空行是“段首”（前面是空行或本行有缩进）时，认为它用空行 / 缩进分段，
 /// 其余的行是硬换行的续行；否则每行就是一段。
 const PARAGRAPH_MARKER_RATIO: usize = 5; // 1/5 = 20%
@@ -65,6 +77,7 @@ fn scan(text: &str, lang: Lang, format: SourceFormat) -> Vec<Item> {
     let mut items = Vec::new();
     let mut current: Option<String> = None;
     let mut after_blank = true;
+    let mut last_number = None;
     let flush = |items: &mut Vec<Item>, cur: &mut Option<String>| {
         if let Some(p) = cur.take() {
             items.push(Item::Para(p));
@@ -79,8 +92,9 @@ fn scan(text: &str, lang: Lang, format: SourceFormat) -> Vec<Item> {
         }
         let starts_para = after_blank || line.starts_with(|c: char| c.is_whitespace());
         after_blank = false;
-        if let Some((level, title)) = heading(line) {
+        if let Some((level, title)) = heading(line).or_else(|| next_heading(line, last_number)) {
             flush(&mut items, &mut current);
+            last_number = chapter_number(&title).or(last_number);
             items.push(Item::Heading(level, title));
             continue;
         }
