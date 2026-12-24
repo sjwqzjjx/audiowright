@@ -72,6 +72,7 @@ final class FinalReviewFixTests: XCTestCase {
         store.chooseNarration(mode)
         let made = await store.create()
         await m.finishImport(try XCTUnwrap(made), narration: mode)
+        if mode == .multi { await m.beginCasting() }
     }
 
     // MARK: - I-1
@@ -92,23 +93,28 @@ final class FinalReviewFixTests: XCTestCase {
 
     // MARK: - I-2
 
-    private func assertRenderingContinues(_ m: AppModel, _ engine: FakeEngine, _ path: String) async throws {
+    /// 选角没做成：停着不合成，用户点“继续渲染”才开始。
+    private func assertStaysPaused(_ m: AppModel, _ engine: FakeEngine, _ path: String) async throws {
         try await waitUntil("\(path)：不再等审核", timeout: 10) { !m.awaitingCastingApply }
-        XCTAssertNotNil(m.banner, "\(path)：要给一行提示")
-        try await waitUntil("\(path)：照常合成", timeout: 20) { engine.callCount > 0 }
-        XCTAssertNotEqual(m.renderer?.state, .paused, path)
+        XCTAssertTrue(m.banner != nil || m.casting?.error != nil, "\(path)：要给一行提示")
+        let before = engine.callCount
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(engine.callCount, before, "\(path)：不能擅自合成")
+        XCTAssertEqual(m.renderer?.state, .paused, path)
+        m.renderer?.resume()
+        try await waitUntil("\(path)：继续后合成", timeout: 20) { engine.callCount > before }
     }
 
-    func testDiscardInReviewContinuesRendering() async throws {
+    func testDiscardInReviewStaysPaused() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let m = makeModel(engine: engine) { _ in ScriptedCastingLlm() }
         try await importMulti(m)
         try await waitUntil("待审核", timeout: 20) { m.casting?.phase == .review }
         await m.casting?.cancel()
-        try await assertRenderingContinues(m, engine, "待审核时放弃")
+        try await assertStaysPaused(m, engine, "待审核时放弃")
     }
 
-    func testDiscardWhilePausedContinuesRendering() async throws {
+    func testDiscardWhilePausedStaysPaused() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let m = makeModel(engine: engine) { _ in FailingLlm() }
         try await importMulti(m)
@@ -118,20 +124,20 @@ final class FinalReviewFixTests: XCTestCase {
         }
         XCTAssertTrue(m.awaitingCastingApply, "暂停时还可以续跑，先不放弃")
         await m.casting?.cancel()
-        try await assertRenderingContinues(m, engine, "暂停时放弃")
+        try await assertStaysPaused(m, engine, "暂停时放弃")
     }
 
-    func testEngineThatCannotBeBuiltContinuesRendering() async throws {
+    func testEngineThatCannotBeBuiltStaysPaused() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let m = makeModel(engine: engine) { _ in throw NoEngine() }
         try await importMulti(m)
         XCTAssertNotNil(m.casting?.error)
-        try await assertRenderingContinues(m, engine, "引擎建不起来")
+        try await assertStaysPaused(m, engine, "引擎建不起来")
     }
 
     // MARK: - OpenAI 兼容接口没配好
 
-    func testMultiImportWithoutEndpointShowsHintAndRendersAsUsual() async throws {
+    func testCastingWithoutEndpointShowsHintAndStaysPaused() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let m = makeModel(engine: engine, casting: nil)
         XCTAssertFalse(m.settings.castingEndpoint.configured, "默认没配 OpenAI 兼容接口")
@@ -139,9 +145,7 @@ final class FinalReviewFixTests: XCTestCase {
         XCTAssertNil(m.castingConsentHost, "没有地址，不弹发送确认")
         XCTAssertEqual(m.casting?.phase, .idle, "选角没开始")
         XCTAssertEqual(m.casting?.error, AppModel.castingNeedsEndpointHint)
-        try await assertRenderingContinues(m, engine, "接口没配好")
-        let banner = try XCTUnwrap(m.banner)
-        XCTAssertTrue(banner.hasPrefix("多人演播的自动选角需要先在设置里配置 OpenAI 兼容接口"), banner)
+        try await assertStaysPaused(m, engine, "接口没配好")
     }
 
     func testManualSpeakerStillWorksWithoutEndpoint() async throws {

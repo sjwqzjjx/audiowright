@@ -105,6 +105,8 @@ final class RenderController {
     @ObservationIgnored var playbackLookupPending: Set<Int64> = []
     /// 手动暂停独立于选角、启动窗口和云端提示，只有用户继续才清除。
     @ObservationIgnored private(set) var manuallyPaused = false
+    /// 多人演播刚导入（或放弃了导入后的选角）：还没开始合成，等用户选角或点“继续渲染”。
+    private(set) var pausedAfterImport = false
     /// 渲染器的代次：旧渲染器关掉后迟到的事件不再处理。
     @ObservationIgnored private var generation = 0
     /// 测试钩子：渲染器已建好、还没改状态时调用（用来复现启动时的事件竞态）。
@@ -415,6 +417,23 @@ final class RenderController {
         waitingForReview = true
     }
 
+    /// 多人演播导入后停着不合成，和用户手动暂停一样，点“继续渲染”就能开始。
+    func pauseAfterImport() {
+        manuallyPaused = true
+        pausedAfterImport = true
+        pauseRenderer()
+        finishCastingReview()
+    }
+
+    /// 导入后第一次整书选角：从“等用户操作”转为“等选角审核”。用户已经自己继续过渲染时返回 false。
+    func beginImportCasting() -> Bool {
+        guard pausedAfterImport else { return false }
+        pausedAfterImport = false
+        manuallyPaused = false
+        waitForCastingReview()
+        return true
+    }
+
     func beginRemoteCasting() {
         remoteCasting = true
         updateCastingPolicy()
@@ -620,6 +639,7 @@ final class RenderController {
         guard !castingBlocksRendering, !isHeldForReadback else { return }
         cloudPausedMessage = nil
         manuallyPaused = false
+        pausedAfterImport = false
         pausedForAlert = false
         resumeInternally()
     }

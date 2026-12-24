@@ -88,6 +88,9 @@ enum RenderText {
         if awaitingCasting, renderer.state == .paused || renderer.isHeldForCasting {
             return "多人演播：选角审核应用后开始整书合成"
         }
+        if renderer.pausedAfterImport, renderer.state == .paused {
+            return "还没开始合成：可在“选角”页开始选角，或点“继续渲染”先用书的声音合成"
+        }
         if renderer.isHeldForCasting { return "选角中，合成已暂停：选角结束后自动继续" }
         if renderer.state == .paused, renderer.cloudBlock != nil || renderer.spendLimitMessage != nil {
             return "已暂停：先处理上方的提示"

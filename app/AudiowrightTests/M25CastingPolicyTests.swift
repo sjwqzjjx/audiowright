@@ -39,6 +39,7 @@ final class M25CastingPolicyTests: XCTestCase {
             let project = try Project.open(path: url.path)
             _ = try project.setNarrationMode(mode: .multi)
             await model.finishImport(try project.summary(), narration: .multi)
+            await model.beginCasting()
         } else {
             await model.open(url: url)
         }

@@ -48,36 +48,32 @@ extension AppModel {
         } else {
             activeCastingEndpoint = nil
             renderer.releaseCastingHold(keepLocalUntilReview: casting?.phase == .review)
-            // 多人导入的自动选角被放弃（或没启动起来）：不再等审核，照常合成
+            // 多人导入后的选角被放弃（或没启动起来）：不再等审核，回到暂停，不擅自合成
             if awaitingCastingApply, casting?.phase == .idle { abandonAwaitingCasting(Self.castingDiscardedHint) }
         }
     }
 
-    /// 不再等选角：放开导入时暂停的渲染器。
+    /// 不再等选角：回到刚导入时的暂停状态，由用户决定重新选角还是继续渲染。
     func stopAwaitingCasting() {
         guard awaitingCastingApply else { return }
         awaitingCastingApply = false
-        renderer?.finishCastingReview()
+        renderer?.pauseAfterImport()
     }
 
-    static let castingDiscardedHint = "已放弃选角：先用书的声音照常合成，之后可以在“选角”页重新选角"
-    static let castingFailedHint = "选角没能开始：先用书的声音照常合成，修好设置后可以在“选角”页重新选角"
+    static let castingDiscardedHint = "已放弃选角，合成已暂停：可以在“选角”页重新选角，或点“继续渲染”先用书的声音合成"
     /// 没配 OpenAI 兼容接口时开始选角（选角只走云端接口）。
     static let castingNeedsEndpointHint = "多人演播的自动选角需要先在设置里配置 OpenAI 兼容接口"
-    static let castingNeedsEndpointBanner = castingNeedsEndpointHint + "；现在先用书的声音照常合成，配好后可以在“选角”页开始选角"
 
-    /// 多人导入后不等选角了（放弃、或没启动起来）：和单人导入一样照常合成，并说一声。
+    /// 多人导入后不等选角了（放弃、或没启动起来）：停下来并说一声。
     func abandonAwaitingCasting(_ hint: String) {
         guard awaitingCastingApply else { return }
         stopAwaitingCasting()
         banner = hint
     }
 
-    /// 取消首次发送会放开导入限制，取消续跑仍保留原任务。
+    /// 取消发送：什么都不启动，渲染和选角任务保持弹窗之前的状态。
     func declineCastingConsent() {
         castingConsentHost = nil
-        // 补选 / 续跑取消发送时仍保留原任务和审核前的渲染限制。
-        if casting?.phase == .idle { stopAwaitingCasting() }
     }
 
     /// 点击时固定范围；没有选中有效章节时绝不回退到全书。
@@ -149,7 +145,7 @@ extension AppModel {
     private func validateCastingSettings(_ request: CastingConsent) -> Bool {
         let current = settings.castingEndpoint
         guard current != request.endpoint else { return true }
-        if awaitingCastingApply, let host = current.host, current.configured {
+        if awaitingCastingApply || renderer?.pausedAfterImport == true, let host = current.host, current.configured {
             castingConsent = CastingConsent(casting: request.casting, endpoint: current,
                                             scope: request.scope, rangeLabel: request.rangeLabel, rerunChapter: request.rerunChapter)
             castingConsentHost = host
@@ -172,6 +168,10 @@ extension AppModel {
             }
             let engine = try makeCastingEngine(endpoint)
             activeCastingEndpoint = endpoint
+            if scope == .book, renderer?.beginImportCasting() == true {
+                awaitingCastingApply = true
+                banner = nil
+            }
             if let rerun {
                 await casting.rerun(rerun, engine: engine, label: endpoint.planLabel)
             } else if let scope {
@@ -182,10 +182,6 @@ extension AppModel {
             }
         } catch {
             casting.error = Self.castingStartMessage(error)
-            let notConfigured = (error as? CastingEngineFactory.Failure) == .notConfigured
-            if casting.phase == .idle {
-                abandonAwaitingCasting(notConfigured ? Self.castingNeedsEndpointBanner : Self.castingFailedHint)
-            }
         }
     }
 

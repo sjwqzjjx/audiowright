@@ -75,7 +75,7 @@ struct ImportWizard: View {
             case 1:
                 Text("朗读 \(store.narratedChapterCount) / \(store.chapters.count) 章 · \(Format.wan(store.narratedChars)) · 有声书\(Format.duration(ms: store.narratedDurationMs))")
             case 2:
-                Text("有声书\(Format.duration(ms: store.narratedDurationMs)) · 本机 \(model.settings.renderProfile.summary)合成")
+                Text("旁白：\(VoiceCatalog.option(store.voiceID).name) · 有声书\(Format.duration(ms: store.narratedDurationMs)) · 本机 \(model.settings.renderProfile.summary)合成")
             default: Text("正在建项目，章节越多越久")
             }
         }
