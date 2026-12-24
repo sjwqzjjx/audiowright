@@ -278,6 +278,7 @@ fn local_titles_show_plain_names_suggest_merges_and_apply_without_suffix() {
     let decision = ReviewDecision {
         rejected_characters: vec![],
         accepted_merges: review.merge_suggestions.clone(),
+        ..Default::default()
     };
     apply_review(&p, &decision, &ctx()).unwrap();
     let people: Vec<_> = p
@@ -349,6 +350,7 @@ fn repeated_local_title_with_existing_character_gets_one_target_each() {
     let decision = ReviewDecision {
         rejected_characters: vec![],
         accepted_merges: safe,
+        ..Default::default()
     };
     apply_review(&p, &decision, &ctx()).unwrap();
     let people: Vec<_> = p

@@ -28,6 +28,7 @@ final class ChapterPlayerTests: XCTestCase {
                                  profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 2))
         controller = c
         _ = await c.start()
+        await c.renderCurrentChapter()
         let chapter = try XCTUnwrap(store.selectedChapterID)
         try await waitUntil("本章合成完", timeout: 30) { store.chapterStatus[chapter].map { $0.ready == $0.total } ?? false }
         return store

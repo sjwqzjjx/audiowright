@@ -26,7 +26,7 @@ struct ChapterStatusView: View {
                     Text("\(Int(Double(s.ready) / Double(s.total) * 100))%")
                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(p.amber)
-                    if s.rendering > 0 { SpinningIcon(size: 14).foregroundStyle(p.amber) }
+                    if s.rendering > 0 { SpinningIcon(size: 14, tint: p.amber) }
                 }
             } else {
                 AWIcon("status-pending", size: 14).foregroundStyle(p.text3).help("未开始")
@@ -45,7 +45,7 @@ struct SegmentStatusIcon: View {
     var body: some View {
         switch status {
         case .ready: AWIcon("status-done", size: 16).foregroundStyle(p.green).help("已合成")
-        case .rendering: SpinningIcon(size: 16).foregroundStyle(p.amber).help("合成中")
+        case .rendering: SpinningIcon(size: 16, tint: p.amber).help("合成中")
         case .pending: AWIcon("status-pending", size: 15).foregroundStyle(p.text3).help("未开始")
         case .failed: AWIcon("status-failed", size: 16).foregroundStyle(p.red).help("合成失败")
         case .stale: AWIcon("status-needs-review", size: 16).foregroundStyle(p.amber).help("内容改过，等待重新合成")

@@ -160,6 +160,7 @@ final class EditingSessionTests: XCTestCase {
         let model = AppModel(settings: settings, recents: recents, client: nil,
                              configBox: ServiceConfigBox(settings.serviceConfig), makeEngine: { engine })
         await model.open(url: try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 4)))
+        await model.renderer?.renderCurrentChapter()
         return (model, try XCTUnwrap(model.project, model.banner ?? "项目没有打开"))
     }
 

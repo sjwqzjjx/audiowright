@@ -24,6 +24,7 @@ final class CacheCleanupTests: XCTestCase {
         let c = RenderController(store: store, engine: FakeEngine(), profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
         controller = c
         _ = await c.start()
+        await c.renderCurrentChapter()
         try await waitUntil("合成完") { store.segments.allSatisfy { $0.status == .ready } }
         // 一个孤儿文件（旧版本），1000 字节
         let orphan = store.url.appendingPathComponent("cache/audio/ef/\(String(repeating: "ef", count: 32)).wav")
@@ -55,6 +56,7 @@ final class CacheCleanupTests: XCTestCase {
         let c = RenderController(store: store, engine: FakeEngine(), profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
         controller = c
         _ = await c.start()
+        await c.renderCurrentChapter()
         let cleanup = CacheCleanup()
         await cleanup.clean(store: store, renderer: c)
         guard case .cleaned(_, let files, _) = cleanup.phase else { return XCTFail("\(cleanup.phase)") }
@@ -69,6 +71,7 @@ final class CacheCleanupTests: XCTestCase {
         let c = RenderController(store: store, engine: FakeEngine(), profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
         controller = c
         _ = await c.start()
+        await c.renderCurrentChapter()
         let lockDir = url.appendingPathComponent("cache/exports")
         try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
         let fd = open(lockDir.appendingPathComponent("gc.lock").path, O_CREAT | O_RDWR, 0o644)

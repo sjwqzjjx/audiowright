@@ -26,6 +26,7 @@ final class RenderControllerTests: XCTestCase {
         let c = RenderController(store: store, engine: engine, profile: profile)
         controller = c
         let started = await c.start()
+        await c.renderCurrentChapter()
         XCTAssertTrue(started, c.lastError ?? "")
         return (store, c)
     }
@@ -125,6 +126,7 @@ final class RenderControllerTests: XCTestCase {
         try await waitUntil("第一轮合成完") { store.segments.allSatisfy { $0.status == .ready } }
         let ok = await c.changeVoice("qwen3:ryan")
         XCTAssertTrue(ok)
+        await c.renderCurrentChapter()
         try await waitUntil("换声音后重新合成") { engine.requests.contains { $0.voiceId == "qwen3:ryan" } }
         try await waitUntil("再次全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
     }
@@ -349,6 +351,7 @@ final class RenderControllerTests: XCTestCase {
         let c2 = RenderController(store: reopened, engine: engine, profile: bigger)
         controller = c2
         let started = await c2.start()
+        await c2.renderCurrentChapter()
         XCTAssertTrue(started, c2.lastError ?? "")
         try await waitUntil("按新档位重做") { engine.callCount >= firstPass * 2 }
         try await waitUntil("再次全部就绪") { reopened.segments.allSatisfy { $0.status == .ready } }
@@ -367,6 +370,7 @@ final class RenderControllerTests: XCTestCase {
         let c2 = RenderController(store: reopened, engine: engine, profile: profile)
         controller = c2
         let started = await c2.start()
+        await c2.renderCurrentChapter()
         XCTAssertTrue(started, c2.lastError ?? "")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(engine.callCount, firstPass, "档位没变却重做了")
@@ -385,6 +389,7 @@ final class RenderControllerTests: XCTestCase {
         let c = RenderController(store: store, engine: engine, profile: profile)
         controller = c
         let started = await c.start()
+        await c.renderCurrentChapter()
         XCTAssertTrue(started, c.lastError ?? "")
         try await waitUntil("存放位置不可用") { if case .storageUnavailable = c.state { true } else { false } }
         guard case .storageUnavailable(let message) = c.state else { return XCTFail("\(c.state)") }

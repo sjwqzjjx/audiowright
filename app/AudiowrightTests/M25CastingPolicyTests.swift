@@ -39,9 +39,9 @@ final class M25CastingPolicyTests: XCTestCase {
             let project = try Project.open(path: url.path)
             _ = try project.setNarrationMode(mode: .multi)
             await model.finishImport(try project.summary(), narration: .multi)
-            await model.beginCasting()
         } else {
             await model.open(url: url)
+            await model.renderer?.renderCurrentChapter()
         }
         return engine
     }
@@ -96,102 +96,36 @@ final class M25CastingPolicyTests: XCTestCase {
         }
     }
 
-    func testConfirmationCannotMoveToAnotherModelOrWindow() async throws {
+    /// 配好远程接口就直接开始，不再另外确认。
+    func testConfiguredRemoteEndpointStartsImmediately() async throws {
         _ = try await open()
-        let store = try XCTUnwrap(model.project)
         await model.beginCasting()
-        model.settings.openAIModel = "second"
-        await model.confirmCastingConsent()
-        XCTAssertNil(store.castingConsentHost)
-        XCTAssertEqual(llm.callCount, 0)
-        await model.beginCasting()
-        let old = try XCTUnwrap(model.castingConsent)
-        XCTAssertEqual(old.endpoint.model, "second")
-        await model.open(url: store.url)
-        await model.beginCasting()
-        let fresh = try XCTUnwrap(model.castingConsent)
-        await model.confirmCastingConsent(id: old.id)
-        XCTAssertEqual(model.castingConsent?.id, fresh.id)
-        XCTAssertEqual(llm.callCount, 0)
+        XCTAssertEqual(model.casting?.phase, .running)
+        XCTAssertEqual(model.activeCastingEndpoint, model.settings.castingEndpoint)
+        try await waitUntil("直接发出请求") { self.llm.callCount > 0 }
     }
 
-    func testStoredConsentRequiresSamePathAndModelOnResume() async throws {
-        _ = try await open()
-        await model.beginCasting()
-        await model.confirmCastingConsent()
-        let casting = try XCTUnwrap(model.casting)
-        try await waitUntil("假引擎收到请求") { self.llm.callCount > 0 }
-        casting.pause()
-        try await waitUntil("选角已暂停") { !casting.isRunning }
-        let before = llm.callCount
-        model.settings.openAIModel = "second"
-        await model.resumeCasting()
-        XCTAssertEqual(model.castingConsent?.endpoint.model, "second")
-        model.declineCastingConsent()
-        model.settings.openAIModel = "first"
-        model.settings.openAIBaseURL = "https://llm.example.org/v2"
-        await model.resumeCasting()
-        XCTAssertNotNil(model.castingConsent)
-        XCTAssertEqual(llm.callCount, before)
-        model.declineCastingConsent()
-        model.settings.openAIBaseURL = "https://llm.example.org/v1"
-        await model.resumeCasting()
-        XCTAssertNil(model.castingConsent)
-        XCTAssertTrue(casting.isRunning)
-    }
-
-    func testOneTimeChapterResumeDoesNotAuthorizeBook() async throws {
+    /// 单章任务续跑仍只处理那一章，不受“仅本章”复选框后来的变化影响。
+    func testChapterResumeKeepsSavedScope() async throws {
         _ = try await open()
         let casting = try XCTUnwrap(model.casting)
+        let chapter = try XCTUnwrap(model.project?.selectedChapterID)
         casting.chapterOnly = true
         await model.beginCasting()
-        await model.confirmCastingConsent()
         try await waitUntil("单章已开始") { self.llm.callCount > 0 }
         casting.pause()
         try await waitUntil("单章已暂停") { !casting.isRunning }
         let before = llm.callCount
         casting.chapterOnly = false
         await model.resumeCasting()
-        XCTAssertEqual(model.castingConsent?.onceTitle, "仅确认本次")
-        XCTAssertEqual(llm.callCount, before)
-        await model.confirmCastingConsent()
         try await waitUntil("单章续跑") { self.llm.callCount > before }
-        XCTAssertNil(casting.store.castingConsentHost)
-        await casting.cancel()
-        try await waitUntil("取消单章任务") { casting.phase == .idle }
-        await model.beginCasting()
-        XCTAssertEqual(model.castingConsent?.scope, .book)
-        model.declineCastingConsent()
-    }
-
-    /// 续跑时可明确选择整书沿用。
-    func testResumeConsentIsRemembered() async throws {
-        _ = try await open()
-        await model.beginCasting()
-        await model.confirmCastingConsent()
-        let casting = try XCTUnwrap(model.casting)
-        try await waitUntil("假引擎收到请求") { self.llm.callCount > 0 }
-        casting.pause()
-        try await waitUntil("选角已暂停") { !casting.isRunning }
-        // 清掉本书记录，模拟只确认过续跑
-        let store = try XCTUnwrap(model.project)
-        await store.writeConsentHost(nil)
-        await model.resumeCasting()
-        XCTAssertNotNil(model.castingConsent)
-        await model.confirmCastingConsent(rememberForBook: true)
-        XCTAssertEqual(store.castingConsentHost, "https://llm.example.org:443")
-        try await waitUntil("续跑已开始") { casting.isRunning }
-        casting.pause()
-        try await waitUntil("又暂停了") { !casting.isRunning }
-        await model.resumeCasting()
-        XCTAssertNil(model.castingConsent, "同一来源和模型续跑不再确认")
+        XCTAssertEqual(try casting.store.project.castingJob()?.scope, .chapters(chapterIds: [chapter]))
     }
 
     /// 续跑换了模型：任务的引擎标签记成“原模型 ＋ 新模型”，面板能看出草稿来自不止一个模型。
     func testResumeWithAnotherModelRecordsBothLabels() async throws {
         _ = try await open()
         await model.beginCasting()
-        await model.confirmCastingConsent()
         let casting = try XCTUnwrap(model.casting)
         try await waitUntil("假引擎收到请求") { self.llm.callCount > 0 }
         casting.pause()
@@ -199,7 +133,6 @@ final class M25CastingPolicyTests: XCTestCase {
         XCTAssertFalse(casting.mixesModels)
         model.settings.openAIModel = "second"
         await model.resumeCasting()
-        await model.confirmCastingConsent()
         try await waitUntil("续跑已开始") { casting.isRunning && casting.engineLabel.contains("＋") }
         let project = try XCTUnwrap(model.project).project
         let job = try await Task.detached { try project.castingJob() }.value
@@ -213,7 +146,6 @@ final class M25CastingPolicyTests: XCTestCase {
         let renderer = try XCTUnwrap(model.renderer)
         try await waitUntil("本机合成已开始") { engine.callCount > 0 }
         await model.beginCasting()
-        await model.confirmCastingConsent()
         try await waitUntil("选角与本机合成并行") { self.llm.callCount > 0 }
         XCTAssertGreaterThan(try renderer.store.project.bookRenderStatus().rendering, 0)
         XCTAssertFalse(renderer.isHeldForCasting)
@@ -221,24 +153,10 @@ final class M25CastingPolicyTests: XCTestCase {
         XCTAssertNil(model.voicePreview.blockedReason?())
     }
 
-    func testImportRefreshesChangedConsentWithoutStartingEitherEngine() async throws {
-        let engine = try await open(importing: true)
-        let old = try XCTUnwrap(model.castingConsent)
-        model.settings.openAIBaseURL = "http://other.example.org:9000/v2"
-        await model.confirmCastingConsent(id: old.id)
-        let updated = try XCTUnwrap(model.castingConsent)
-        XCTAssertNotEqual(updated.id, old.id)
-        XCTAssertEqual(updated.endpoint.origin, "http://other.example.org:9000")
-        XCTAssertNil(model.project?.castingConsentHost)
-        XCTAssertEqual(llm.callCount, 0)
-        XCTAssertEqual(engine.callCount, 0)
-        XCTAssertEqual(model.renderer?.state, .paused)
-    }
-
     func testCloudSettingsCannotEnablePaidWorkDuringReviewAndApplyKeepsPause() async throws {
         _ = try await open(importing: true, casting: ScriptedCastingLlm())
         let renderer = try XCTUnwrap(model.renderer)
-        await model.confirmCastingConsent()
+        await model.beginCasting()
         try await waitUntil("等待审核") { self.model.casting?.phase == .review }
         let settings = model.settings
         settings.volcEndpoint = "https://unused.invalid/tts"
@@ -255,7 +173,8 @@ final class M25CastingPolicyTests: XCTestCase {
         XCTAssertEqual(try renderer.store.project.cloudSpend().spentMicroYuan, 0)
     }
 
-    func testImportWarmsOnlyStableVoicesAndKeepsManualPause() async throws {
+    /// 导入后的远程选角期间不自己合成；播放、试听只合成已确定的本机声音。
+    func testCastingAfterImportRendersOnlyRequestedStableLines() async throws {
         let engine = try await open(importing: true)
         let renderer = try XCTUnwrap(model.renderer)
         let store = renderer.store
@@ -266,12 +185,17 @@ final class M25CastingPolicyTests: XCTestCase {
         narration.voiceOverride = "volc:example"
         XCTAssertFalse(renderer.stableLocalSegment(narration))
         XCTAssertFalse(renderer.stableLocalSegment(line))
-        await model.confirmCastingConsent()
+        await model.beginCasting()
+        for chapter in store.chapters { await model.selectChapter(chapter.id) }
+        await model.selectChapter(line.chapterId)
         renderer.hintPlayback(line.id)
         renderer.enqueuePreview([line.id])
         await renderer.enqueueBook()
-        try await waitUntil("本机旁白预热完成") { engine.callCount > 0 && renderer.state == .idle }
-        XCTAssertFalse(engine.requests.contains { $0.text == line.textSpoken })
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(engine.callCount, 0, "选角期间点章节也不合成")
+        renderer.hintPlayback(narration.id)
+        try await waitUntil("播放到的旁白可以合成") { engine.callCount > 0 }
+        XCTAssertEqual(engine.requests.map(\.text), [narration.textSpoken])
         XCTAssertEqual(try store.project.segment(id: line.id).status, .pending)
         XCTAssertTrue(try store.project.queue().isEmpty)
         renderer.pause()
@@ -283,7 +207,7 @@ final class M25CastingPolicyTests: XCTestCase {
         try await waitUntil("手动继续后合成台词") { engine.requests.contains { $0.text == line.textSpoken } }
     }
 
-    /// 远程选角期间：播放、试听、预热用同一个判定；不稳定的台词给出原因，播放器据此停下提示。
+    /// 远程选角期间：播放、试听用同一个判定；不稳定的台词给出原因，播放器据此停下提示。
     func testPlaybackReasonMatchesWarmupFilterDuringRemoteCasting() async throws {
         _ = try await open(importing: true)
         let renderer = try XCTUnwrap(model.renderer)
@@ -291,7 +215,7 @@ final class M25CastingPolicyTests: XCTestCase {
         let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
         let narration = try XCTUnwrap(store.segments.first { $0.kind == .narration })
         XCTAssertNotNil(renderer.playbackBlockedReason(narration.id), "选角开始前什么都不合成")
-        await model.confirmCastingConsent()
+        await model.beginCasting()
         XCTAssertEqual(renderer.playbackBlockedReason(line.id), "这句台词要等选角确认后再合成")
         XCTAssertNil(renderer.playbackBlockedReason(narration.id))
         // 别的章（没加载）的句子也要按同一判定处理
@@ -310,8 +234,8 @@ final class M25CastingPolicyTests: XCTestCase {
     func testPreviewSkipsLinesThatWaitForCasting() async throws {
         _ = try await open(importing: true)
         let renderer = try XCTUnwrap(model.renderer)
-        await model.confirmCastingConsent()
-        try await waitUntil("远程选角放开本机预热") { PreviewPlayer.blockedReason(renderer) == nil }
+        await model.beginCasting()
+        try await waitUntil("远程选角期间可以试听") { PreviewPlayer.blockedReason(renderer) == nil }
         var played = 0
         let preview = PreviewPlayer { _ in played += 1 }
         preview.waitTimeout = .seconds(15)
@@ -331,7 +255,6 @@ final class M25CastingPolicyTests: XCTestCase {
         renderer.pause()
         model.settings.openAIBaseURL = "http://127.0.0.1:11434/v1"
         await model.beginCasting()
-        await model.confirmCastingConsent()
         XCTAssertTrue(renderer.isHeldForCasting)
         XCTAssertNotNil(model.voicePreview.blockedReason?())
         await model.casting?.cancel()

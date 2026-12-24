@@ -58,6 +58,7 @@ pub use voices::{
 mod apply;
 
 pub use apply::{
-    ReviewDecision, apply_review, apply_review_at_version, apply_review_with_corrections,
-    apply_with_assignment, discard_casting, same_rule_pattern_segments, segment_rule_candidate,
+    NewCharacter, ReviewDecision, apply_review, apply_review_at_version,
+    apply_review_with_corrections, apply_with_assignment, check_new_character, discard_casting,
+    same_rule_pattern_segments, segment_rule_candidate,
 };

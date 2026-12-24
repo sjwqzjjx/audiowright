@@ -83,6 +83,7 @@ final class ReviewFixTests: XCTestCase {
                          makeCastingEngine: { [unowned self] _ in llm }, makeEngine: { engine })
         model = m
         await m.open(url: try await tmp.createProject(CastingFlowTests.book))
+        await m.renderer?.renderCurrentChapter()
         return (m, try XCTUnwrap(m.project, m.banner ?? "项目没有打开"))
     }
 
@@ -413,26 +414,5 @@ final class ReviewFixTests: XCTestCase {
         }
         XCTAssertEqual(Format.yuanExact(micro: 5_000), "0.005")
         XCTAssertEqual(Format.yuanExact(micro: 20_000_000), "20")
-    }
-
-    // MARK: - M-6 发送确认按完整来源
-
-    func testConsentAskedAgainWhenSchemeOrPortChanges() async throws {
-        let (m, store) = try await open { s in
-            s.openAIBaseURL = "https://llm.example.com/v1"
-            s.openAIModel = "m"
-        }
-        await m.beginCasting()
-        await m.confirmCastingConsent()
-        try await waitUntil("跑完") { m.casting?.phase == .review }
-        await m.casting?.cancel()
-        _ = store
-        m.settings.openAIBaseURL = "http://llm.example.com/v1"
-        await m.beginCasting()
-        XCTAssertEqual(m.castingConsentHost, "llm.example.com", "换成明文 http 要再问")
-        m.castingConsentHost = nil
-        m.settings.openAIBaseURL = "https://llm.example.com:8443/v1"
-        await m.beginCasting()
-        XCTAssertNotNil(m.castingConsentHost, "换端口要再问")
     }
 }

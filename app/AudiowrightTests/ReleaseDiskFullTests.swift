@@ -39,6 +39,7 @@ final class ReleaseDiskFullTests: XCTestCase {
                                  profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
         controller = c
         let started = await c.start()
+        await c.renderCurrentChapter()
         XCTAssertTrue(started, c.lastError ?? "")
     }
 

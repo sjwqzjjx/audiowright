@@ -142,7 +142,6 @@ final class FinalReviewFixTests: XCTestCase {
         let m = makeModel(engine: engine, casting: nil)
         XCTAssertFalse(m.settings.castingEndpoint.configured, "默认没配 OpenAI 兼容接口")
         try await importMulti(m)
-        XCTAssertNil(m.castingConsentHost, "没有地址，不弹发送确认")
         XCTAssertEqual(m.casting?.phase, .idle, "选角没开始")
         XCTAssertEqual(m.casting?.error, AppModel.castingNeedsEndpointHint)
         try await assertStaysPaused(m, engine, "接口没配好")
@@ -168,7 +167,6 @@ final class FinalReviewFixTests: XCTestCase {
         let m = makeModel(casting: nil)
         try await importMulti(m, mode: .single)
         await m.beginCasting()
-        XCTAssertNil(m.castingConsentHost)
         XCTAssertEqual(m.casting?.phase, .idle)
         XCTAssertEqual(m.casting?.error, AppModel.castingNeedsEndpointHint)
     }

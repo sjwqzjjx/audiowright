@@ -394,7 +394,7 @@ impl Scheduler {
             .is_some_and(|p| self.in_flight.contains_key(&p.manifest.render_key))
     }
 
-    /// 选下一句：换一版 → 试听计划 → 播放提示之后 lookahead 句 → 当前章 → 队列里的章。
+    /// 选下一句：换一版 → 试听计划 → 播放提示之后 lookahead 句 → 队列里的章（当前打开的章排最前）。
     fn pick(&mut self) -> Result<Option<(RenderCandidate, Source)>, ProjectError> {
         let full = !self.has_free_lane();
         // 换一版：能做的取出；已删除、已不待合成的丢掉；只是引擎满了的留在队列里
@@ -436,13 +436,12 @@ impl Scheduler {
             return Ok(Some((c, Source::Regular)));
         }
         let window = self.engines.window();
-        if let Some(ch) = self.focus {
-            let list = self.project.unready_in_chapter(ch, window)?;
-            if let Some(c) = self.chapter_candidate(ch, list, window)? {
-                return Ok(Some((c, Source::Regular)));
-            }
+        // 当前章只决定先后，没排队的章不会因为打开就合成
+        let mut chapters = self.project.queued_job_chapters()?;
+        if let Some(i) = chapters.iter().position(|&ch| Some(ch) == self.focus) {
+            chapters[..=i].rotate_right(1);
         }
-        for ch in self.project.queued_job_chapters()? {
+        for ch in chapters {
             let list = self.project.unready_in_chapter(ch, window)?;
             // 还有待合成的句子只是引擎满了：不算做完
             let busy = self.active_jobs().any(|job| job.chapter_id == ch)

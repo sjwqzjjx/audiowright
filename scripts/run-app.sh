@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # 启动本地构建的声剧坊 App。
 #   scripts/run-app.sh            直接启动已构建的 Release 版
-#   scripts/run-app.sh --build    先生成 Rust 绑定并重新构建，再启动
+#   scripts/run-app.sh --build    先生成 Rust 绑定并重新构建，退出旧版再启动新版
 # 模型目录默认用仓库里的 models/，可用环境变量 AW_MODELS_DIR 覆盖。
 set -euo pipefail
 
@@ -27,8 +27,24 @@ if [[ ! -d "$MODELS_DIR" ]]; then
   exit 1
 fi
 
-# 已在运行就直接切到前台，不覆盖正在运行的那份。
-if pgrep -f "$RUN_DIR/Audiowright.app/Contents/MacOS/Audiowright" >/dev/null; then
+app_running() { pgrep -f "$RUN_DIR/Audiowright.app/Contents/MacOS/Audiowright" >/dev/null; }
+
+# 重新构建后要用新版：请正在运行的旧版正常退出（合成进度已在工程里），再启动新的。
+if [[ "${1:-}" == "--build" ]] && app_running; then
+  echo "正在退出旧版 App…"
+  osascript -e 'tell application id "org.audiowright.Audiowright" to quit' || true
+  for _ in $(seq 1 40); do
+    app_running || break
+    sleep 0.5
+  done
+  if app_running; then
+    echo "旧版 App 没有退出，现在用的仍是旧版。请手动退出后运行：scripts/run-app.sh" >&2
+    exit 1
+  fi
+fi
+
+# 没有重新构建时，已在运行就直接切到前台，不覆盖正在运行的那份。
+if app_running; then
   osascript -e 'tell application id "org.audiowright.Audiowright" to activate'
   echo "App 已在运行，已切到前台；要换成新构建的版本，请先退出 App 再运行本脚本。"
   exit 0

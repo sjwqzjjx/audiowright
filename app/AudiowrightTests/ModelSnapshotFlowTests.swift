@@ -54,6 +54,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
     private func renderedBook(_ engine: FakeEngine, sentences: Int = 5) async throws -> (AppModel, ProjectStore) {
         let m = makeModel(engine)
         await m.open(url: try await tmp.createProject(TestBooks.big(chapters: 1, sentences: sentences)))
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "")
         try await waitUntil("全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
         return (m, store)
@@ -101,6 +102,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         let calls = engine.callCount
         let m = try XCTUnwrap(model)
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "")
         XCTAssertEqual(m.renderer?.profile.presetKey, "qwen3-tts-1.7b-customvoice-8bit@aaa")
         await m.renderer?.enqueueBook()
@@ -125,6 +127,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         let m = try XCTUnwrap(model)
         m.settings.preferSmall = true
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "")
         try await Task.sleep(for: .milliseconds(400))
         await store.refreshAfterStaleChange()
@@ -148,6 +151,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         XCTAssertEqual(m.settings.renderProfile.presetKey, "qwen3-tts-1.7b-customvoice-8bit")
         XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(100), "主线程读了模型目录")
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "")
         let r = try XCTUnwrap(m.renderer)
         XCTAssertTrue(r.isRunning)
@@ -169,6 +173,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         install("bbb")
         let calls = engine.callCount
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project)
         try assertPlayable(store)
         XCTAssertTrue(m.showsModelUpdate)
@@ -218,6 +223,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         let engine = FakeEngine(delay: .milliseconds(40))
         let m = makeModel(engine)
         await m.open(url: try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 40)))
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "")
         try await waitUntil("开始合成") { engine.callCount > 2 }
         await m.previewSwitch(.narrator(voiceId: "qwen3:ryan"))
@@ -268,6 +274,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         let engine = FakeEngine()
         let m = makeModel(engine)
         await m.open(url: try await tmp.createProject(TestBooks.big(chapters: 1, sentences: 6)))
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "")
         let r = try XCTUnwrap(m.renderer)
         try await waitUntil("先全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
@@ -295,6 +302,7 @@ final class ModelSnapshotFlowTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(r.state, .paused, "取消后不能恢复用户原本的暂停")
         XCTAssertNil(r.cloudBlock)
+        await r.renderCurrentChapter()
         r.resume()
         try await waitUntil("放开后照常处理云端句") { r.cloudBlock != nil }
     }

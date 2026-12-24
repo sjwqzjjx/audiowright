@@ -42,6 +42,7 @@ final class ReplugTests: XCTestCase {
 
     func testRetryAfterReplugReopensTheProjectAndGoesOn() async throws {
         await model.open(url: try await createProject())
+        await model.renderer?.renderCurrentChapter()
         let chapter = try XCTUnwrap(model.project?.chapters.last?.id)
         await model.selectChapter(chapter)
         try await waitUntil("开始合成") { self.engine.callCount > 3 }
@@ -70,6 +71,7 @@ final class ReplugTests: XCTestCase {
     /// 导入后还没开始合成的书，重开后仍然停着。
     func testReplugKeepsPausedAfterImport() async throws {
         await model.open(url: try await createProject())
+        await model.renderer?.renderCurrentChapter()
         try await waitUntil("开始合成") { self.engine.callCount > 3 }
         try disk.unplug()
         try await waitUntil("提示存放位置不可用") {
@@ -88,6 +90,7 @@ final class ReplugTests: XCTestCase {
     /// 等审核的选角重开后仍然等审核，不会提前整书合成。
     func testReplugKeepsWaitingForCastingReview() async throws {
         await model.open(url: try await createProject())
+        await model.renderer?.renderCurrentChapter()
         try await waitUntil("开始合成") { self.engine.callCount > 3 }
         model.awaitingCastingApply = true
         try disk.unplug()

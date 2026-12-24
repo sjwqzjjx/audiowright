@@ -44,6 +44,7 @@ final class AppModelFlowTests: XCTestCase {
         -> (AppModel, ProjectStore) {
         let m = makeModel(engine, memoryLimitMB: memoryLimitMB)
         await m.open(url: try await tmp.createProject(text))
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "项目没有打开")
         return (m, store)
     }
@@ -100,6 +101,7 @@ final class AppModelFlowTests: XCTestCase {
         await restart.value
         XCTAssertFalse(old.isRunning, "关闭项目后旧渲染器还挂着")
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         XCTAssertNil(m.banner, "重新打开同一本书报错")
         XCTAssertEqual(m.renderer?.isRunning, true)
     }
@@ -149,17 +151,29 @@ final class AppModelFlowTests: XCTestCase {
         try await waitUntil("改模型目录后自动恢复") { store.segments.allSatisfy { $0.status == .ready } }
     }
 
-    // MARK: - I4 切章只聚焦，不入队
+    // MARK: - I4 切章只切换，不合成
 
-    func testBrowsingChaptersDoesNotQueueThem() async throws {
+    /// 打开书、点目录里的章节都不合成；明确要求后才开始。
+    func testBrowsingChaptersNeverStartsRendering() async throws {
         let engine = FakeEngine()
-        let (m, store) = try await openBook(TestBooks.big(chapters: 4, sentences: 3), engine: engine)
-        for chapter in store.chapters.dropFirst() { await m.selectChapter(chapter.id) }
+        let m = makeModel(engine)
+        await m.open(url: try await tmp.createProject(TestBooks.big(chapters: 4, sentences: 3)))
+        let store = try XCTUnwrap(m.project)
+        for chapter in store.chapters { await m.selectChapter(chapter.id) }
+        // 没合成过的章改字也不会因此开始
+        let edited = await store.updateText(store.segments[1].id, "改过的一句话。")
+        XCTAssertTrue(edited)
+        m.afterEdit()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(engine.callCount, 0, "点章节就开始合成了")
+        XCTAssertTrue(try store.project.queue().isEmpty)
         let current = try XCTUnwrap(store.selectedChapterID)
-        try await waitUntil("当前章照样合成") { store.chapterStatus[current]?.ready == store.chapterStatus[current]?.total }
-        let project = store.project
-        let queue = try await Task.detached { try project.queue() }.value
-        XCTAssertEqual(queue.map(\.chapterId), [], "浏览过的章被排进了队列")
+        await m.renderer?.enqueueChapter(current)
+        try await waitUntil("要求后才合成") { store.segments.allSatisfy { $0.status == .ready } }
+        let calls = engine.callCount
+        await m.selectChapter(store.chapters[0].id)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(engine.callCount, calls, "合成完一章后切到别的章也不合成")
     }
 
     func testSwitchingChaptersDoesNotRetryFailedSentences() async throws {

@@ -82,16 +82,6 @@ final class CastingStore {
         return phase == .review && !redoChapters.isEmpty && !applying && !closed
     }
 
-    var originalRange: String {
-        switch taskScope {
-        case .book: return "原任务全书朗读范围"
-        case .chapters(let ids):
-            let names = store.chapters.filter { ids.contains($0.id) }.map(\.displayTitle)
-            return "原任务指定章节「\(names.joined(separator: "、"))」"
-        case nil: return "原任务范围不可用"
-        }
-    }
-
     func canRerun(_ id: Int64) -> Bool {
         guard !closed, !applying, phase == .review, redoChapters.isEmpty,
               let chapter = store.chapters.first(where: { $0.id == id }) else { return false }
@@ -116,19 +106,6 @@ final class CastingStore {
         await reloadEngineLabel()
     }
 
-    var resumeRangeLabel: String {
-        if phase == .review, !redoChapters.isEmpty {
-            let titles = store.chapters.filter { redoChapters.contains($0.id) }.map(\.displayTitle)
-            return "原选角范围内需要补选的章节，当前为「\(titles.joined(separator: "、"))」"
-        }
-        switch taskScope {
-        case .book: return "上次全书任务中尚未完成的朗读章节"
-        case .chapters(let ids):
-            let titles = store.chapters.filter { ids.contains($0.id) }.map(\.displayTitle)
-            return "上次指定章节的剩余内容「\(titles.joined(separator: "、"))」"
-        case nil: return "无法读取任务范围，请放弃并重新选角"
-        }
-    }
     /// 续跑时换过模型：核心把任务的引擎标签记成“原模型 ＋ 新模型”。
     var displayEngine: String {
         engineLabel.replacingOccurrences(of: #" \[[0-9a-f]{24}\]"#, with: "", options: .regularExpression)
@@ -149,6 +126,8 @@ final class CastingStore {
 
     private(set) var risks: [CastingRisk] = []
     private(set) var corrections: [Int64: String] = [:]
+    /// 用户在审核时自己加的角色；没有台词改给它就自动去掉，应用时才真正建进书里。
+    private(set) var added: [NewCharacter] = []
     /// 审核时实际试听过的声音。之后声音库变了也照样配它。
     private(set) var heard: [String: String] = [:]
     private(set) var metrics: CastingMetrics?
@@ -266,7 +245,7 @@ final class CastingStore {
     /// 沿用原任务与授权范围，续跑或补选待审核时改过的章。
     func resume(engine: any LlmEngine, label: String, secondsPerBatch: Double) async {
         guard canResume else { return }
-        guard let taskScope else { error = resumeRangeLabel; return }
+        guard let taskScope else { error = "无法读取任务范围，请放弃并重新选角"; return }
         await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
             try CastingRunner.resumeLabeled(project: project, engine: engine, engineLabel: label,
                                             listener: listener, expected: taskScope)
@@ -332,6 +311,7 @@ final class CastingStore {
             review = nil
             risks = []
             corrections = [:]
+            added = []
         }
         metrics = nil
         batches = []
@@ -429,6 +409,7 @@ final class CastingStore {
         draftSpeakers = [:]
         risks = []
         corrections = [:]
+        added = []
         heard = [:]
         metrics = nil
         error = nil
@@ -492,6 +473,9 @@ final class CastingStore {
             }
             risks = issues
             let names = Set(fresh.characters.map(\.name))
+            // 补选后识别出了同名角色：纠正直接归到它
+            added = added.filter { !names.contains($0.name) }
+            dropUnusedAdded()
             rejected = rejected.intersection(names)
             prohibited = prohibited.intersection(fresh.mergeSuggestions)
             acceptedMerges = acceptedMerges.intersection(fresh.mergeSuggestions).subtracting(prohibited)
@@ -506,7 +490,37 @@ final class CastingStore {
 
     var availableSpeakers: [String] {
         let existing = store.characters.filter { !$0.isNarrator }.map(\.name)
-        return Set(existing + (review?.characters.map(\.name) ?? [])).subtracting(rejected).sorted()
+        return Set(existing + (review?.characters.map(\.name) ?? [])).subtracting(rejected)
+            .union(added.map(\.name)).sorted()
+    }
+
+    /// 新增一个自己取名的角色，并把这处疑点改给它。返回没加成的原因；nil 表示已加上。
+    func addSpeaker(_ name: String, gender: Gender, age: AgeGroup, for risk: CastingRisk) async -> String? {
+        guard phase == .review, !applying else { return "现在不能改，请稍后再试" }
+        let project = store.project
+        let run = generation
+        do {
+            let checked = try await Task.detached { try project.checkNewCharacter(name: name) }.value
+            guard run == generation, phase == .review, !applying, !closed, risks.contains(risk) else {
+                return "审核内容已变化，请重新核对"
+            }
+            guard !added.contains(where: { $0.name.lowercased() == checked.lowercased() }) else {
+                return "已经加过“\(checked)”，请直接在菜单里选择"
+            }
+            added.append(NewCharacter(name: checked, gender: gender, age: age))
+            correct(risk, to: checked)
+            return nil
+        } catch {
+            return CoreErrorText.message(error)
+        }
+    }
+
+    /// 改给这个新增角色的台词句数。
+    func addedLineCount(_ name: String) -> Int { corrections.values.count { $0 == name } }
+
+    private func dropUnusedAdded() {
+        let used = Set(corrections.values)
+        added = added.filter { used.contains($0.name) }
     }
 
     /// 把一组台词纠正给 name。台词改给 X 之后 X 就不能再并进别的角色（否则纠正白做），
@@ -551,6 +565,7 @@ final class CastingStore {
             if !dropped.isEmpty { mergeNotice = "已取消“\(name)”并入\(targets)的合并，因为你把台词改给了“\(name)”" }
         }
         for id in risk.segmentIds { corrections[id] = name }
+        dropUnusedAdded()
     }
 
     func locate(_ risk: CastingRisk) async {
@@ -622,10 +637,10 @@ final class CastingStore {
         defer { applying = false }
         let changes = corrections
         let decision = CastingDecision(rejectedCharacters: Array(rejected).sorted(),
-                                       acceptedMerges: Array(acceptedMerges))
+                                       acceptedMerges: Array(acceptedMerges), addedCharacters: added)
         let language = store.summary.language
         // 把审核时试听的声音一起交给核心，听到的就是配上的
-        let heard = auditionVoices(for: review?.characters.map(\.name) ?? [])
+        let heard = auditionVoices(for: (review?.characters.map(\.name) ?? []) + added.map(\.name))
         let project = store.project
         do {
             lastApplied = try await Task.detached {

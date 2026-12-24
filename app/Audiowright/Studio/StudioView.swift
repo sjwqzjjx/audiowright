@@ -85,7 +85,7 @@ enum RenderText {
     @MainActor
     static func line(_ renderer: RenderController?, store: ProjectStore, awaitingCasting: Bool = false) -> String {
         guard let renderer else { return "渲染器没有运行" }
-        if awaitingCasting, renderer.state == .paused || renderer.isHeldForCasting {
+        if awaitingCasting, [.paused, .idle].contains(renderer.state) || renderer.isHeldForCasting {
             return "多人演播：选角审核应用后开始整书合成"
         }
         if renderer.pausedAfterImport, renderer.state == .paused {
@@ -103,6 +103,8 @@ enum RenderText {
         switch renderer.state {
         case .idle where renderer.cloudPausedMessage != nil:
             return "本机句子已合成完，云端句子未完成（云端已暂停）\(failed)：处理好后点“继续”"
+        case .idle where chapterFraction(store) < 1:
+            return "队列已空\(failed)\(cloud)：右键章节可渲染本章，或点“生成有声书”"
         case .idle: return "队列已空\(failed)\(cloud)"
         default:
             let eta = store.chapterStatus[store.selectedChapterID ?? -1].map { "，\(Format.duration(ms: $0.estRemainingMs))" } ?? ""

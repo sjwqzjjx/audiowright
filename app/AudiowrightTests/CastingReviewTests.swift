@@ -44,6 +44,50 @@ final class CastingReviewTests: XCTestCase {
         withExtendedLifetime(tmp) {}
     }
 
+    /// 疑点里自己新增“系统”：可以试听、可以撤销，应用后建成角色、配上听过的声音并锁定台词。
+    func testAddedCharacterIsUsedForRiskAndAppliedWithVoice() async throws {
+        let tmp = try TempDir("aw-casting-added")
+        defer { withExtendedLifetime(tmp) {} }
+        let url = try await tmp.createProject(CastingFlowTests.book)
+        let store = try await ProjectStore.open(url: url)
+        let casting = CastingStore(store: store)
+        await casting.start(engine: ScriptedCastingLlm(), label: "测试", secondsPerBatch: 1)
+        try await waitUntil("待复核") { casting.phase == .review }
+        let risk = try XCTUnwrap(casting.risks.first)
+        for bad in ["  ", "旁白", try XCTUnwrap(casting.review?.characters.first?.name)] {
+            let reason = await casting.addSpeaker(bad, gender: .unknown, age: .unknown, for: risk)
+            XCTAssertNotNil(reason, bad)
+        }
+        XCTAssertTrue(casting.added.isEmpty && casting.corrections.isEmpty)
+
+        let first = await casting.addSpeaker(" 系统 ", gender: .female, age: .adult, for: risk)
+        XCTAssertNil(first)
+        XCTAssertTrue(casting.availableSpeakers.contains("系统"))
+        XCTAssertEqual(casting.addedLineCount("系统"), risk.segmentIds.count)
+        let again = await casting.addSpeaker("系统", gender: .female, age: .adult, for: risk)
+        XCTAssertNotNil(again, "重名要说明")
+        casting.correct(risk, to: nil)
+        XCTAssertTrue(casting.added.isEmpty, "没有台词用它就去掉")
+        XCTAssertFalse(casting.availableSpeakers.contains("系统"))
+
+        _ = await casting.addSpeaker("系统", gender: .female, age: .adult, for: risk)
+        let voices = ["clone:a", "clone:b", "clone:c", "clone:d"].map(plainVoice)
+        XCTAssertTrue(casting.auditionVoices(for: ["系统"], fixed: voices)["系统"]?.hasPrefix("clone:") == true)
+        casting.acceptAll()
+        let applied = await casting.apply()
+        XCTAssertTrue(applied, casting.error ?? "")
+        XCTAssertTrue(casting.added.isEmpty)
+        let reopened = try await ProjectStore.open(url: url)
+        let system = try XCTUnwrap(reopened.characters.first { $0.name == "系统" })
+        XCTAssertEqual(system.gender, .female)
+        for id in risk.segmentIds {
+            let line = try reopened.project.segment(id: id)
+            XCTAssertEqual(line.characterId, system.id)
+            XCTAssertTrue(line.speakerLocked)
+        }
+        await casting.shutdown()
+    }
+
     func testAmbiguousMergesRequireExplicitDirection() async throws {
         let tmp = try TempDir("aw-casting-merges")
         let store = try await ProjectStore.open(url: tmp.createProject(CastingFlowTests.book))

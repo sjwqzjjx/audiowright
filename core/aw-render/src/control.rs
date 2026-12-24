@@ -29,7 +29,11 @@ impl Scheduler {
         // 别的窗口在渲染器运行中做了撤销：用户再操作这个项目时就复核恢复出的就绪
         if matches!(
             cmd,
-            Command::Enqueue(..) | Command::Focus(_) | Command::Hint(_) | Command::Preview(_)
+            Command::Enqueue(..)
+                | Command::Focus(_)
+                | Command::Edited(_)
+                | Command::Hint(_)
+                | Command::Preview(_)
         ) && let Err(e) = self.recheck_restored()
         {
             self.halt(&e);
@@ -54,6 +58,11 @@ impl Scheduler {
                     });
             }
             Command::Focus(ch) => self.focus = ch,
+            Command::Edited(ch) => {
+                if let Err(e) = self.requeue_edited(ch) {
+                    self.halt(&e);
+                }
+            }
             Command::CancelChapter(ch) => {
                 if let Err(e) = self.cancel_chapter(ch) {
                     self.halt(&e);
@@ -180,6 +189,15 @@ impl Scheduler {
         self.progress.reload(&self.project.progress_by_chapter()?);
         self.progress_changed();
         Ok(added)
+    }
+
+    fn requeue_edited(&mut self, ch: i64) -> Result<(), ProjectError> {
+        if self.project.requeue_finished(ch)? {
+            self.progress.reload(&self.project.progress_by_chapter()?);
+            self.progress_changed();
+            self.idle_sent = false;
+        }
+        Ok(())
     }
 
     /// 只移除符合条件的句子。最后一句离开时才取消合成并释放费用预留。

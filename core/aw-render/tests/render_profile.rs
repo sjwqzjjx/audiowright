@@ -140,7 +140,7 @@ fn running_renderer_rechecks_restored_audio_on_focus() {
     p.bump_nonce(seg.id).unwrap();
     p.replay_edit(p.edit_revision().unwrap(), false).unwrap();
     assert_eq!(p.segment(seg.id).unwrap().status, SegmentStatus::Ready);
-    r.focus_chapter(Some(ch));
+    r.chapter_edited(ch);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while p
         .candidate(seg.id)

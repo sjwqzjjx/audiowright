@@ -368,7 +368,7 @@ final class RenderController {
         } else if cloudPaused, cloudPausedMessage == nil {
             made.resume()
         }
-        // 当前章只聚焦（渲染器优先做它的待合成句），不进持久队列，也不会重试失败句
+        // 当前章只决定排队的先后，没排队的章不会因为打开就合成
         focus(chapter: store.selectedChapterID)
     }
 
@@ -412,7 +412,7 @@ final class RenderController {
         isHeldForCasting || (waitingForReview && !remoteCasting) || (limitedToLocal && cloud?.volc != nil)
     }
 
-    /// 新导入的多人书还没有确认声音，只在远程选角开始后预热本机旁白。
+    /// 新导入的多人书还没有确认声音，选角期间只有播放、试听才合成已确定的本机声音。
     func waitForCastingReview() {
         waitingForReview = true
     }
@@ -457,7 +457,7 @@ final class RenderController {
         if state == .paused, !manuallyPaused, resumeBlockedReason == nil { resumeInternally() }
     }
 
-    /// 预热只使用已加载的句子。未锁定台词、未分配声音的角色和云端覆盖都等审核。
+    /// 选角期间能不能先合成这句。未锁定台词、未分配声音的角色和云端覆盖都等审核。
     func stableLocalSegment(_ segment: SegmentInfo) -> Bool {
         if segment.kind == .dialogue {
             guard segment.speakerLocked, store.narrationMode == .multi,
@@ -578,7 +578,7 @@ final class RenderController {
         }
     }
 
-    /// 选角期间这句能不能先用本机合成：预热、试听、播放提示都走这一个判定。
+    /// 选角期间这句能不能先用本机合成：试听、播放提示都走这一个判定。
     func allowsLocalWarmup(_ segment: SegmentInfo) -> Bool {
         !castingBlocksRendering && (!limitedToLocal || stableLocalSegment(segment))
     }
@@ -590,21 +590,22 @@ final class RenderController {
 
     /// 播放等到这一句：渲染器从这句起优先做（非阻塞，只发消息）。
     func hintPlayback(_ segmentID: Int64) {
-        // 普通播放提示会连带取后面八句，预热期间只允许单句。
+        // 普通播放提示会连带取后面八句，选角期间只允许单句。
         if limitedToLocal || cloudPausedMessage != nil { return enqueuePreview([segmentID]) }
         renderer?.hintPlayback(segmentId: segmentID)
     }
 
-    /// 当前章：渲染器优先做这一章里待合成 / 过时的句子（不入队、不碰失败句）。
-    /// 同时会唤醒空闲的渲染循环，所以改字之后也用它让渲染器重新取句。
+    /// 当前章：已经排队时优先做；没排队的章不合成（点目录、打开书都不会自己开始）。
     func focus(chapter: Int64?) {
         expirePlaybackLookups()
         renderer?.focusChapter(chapterId: limitedToLocal ? nil : chapter)
-        guard remoteCasting, chapter != nil, chapter == store.selectedChapterID, !castingBlocksRendering else { return }
-        let ids = Array(store.segments.lazy.filter {
-            ($0.status == .pending || $0.status == .stale) && self.allowsLocalWarmup($0)
-        }.prefix(24).map(\.id))
-        if !ids.isEmpty { enqueuePreview(ids) }
+    }
+
+    /// 改过这一章的内容：以前要求合成过并做完的重新合成改动的句子，没要求过的不动。
+    func chapterEdited(_ id: Int64) {
+        expirePlaybackLookups()
+        guard !limitedToLocal else { return }
+        renderer?.chapterEdited(chapterId: id)
     }
 
     /// 切换确认框打开期间扣住受影响的句子：用云端声音的先不合成，本机句照常。传空放开。
@@ -635,7 +636,16 @@ final class RenderController {
         return nil
     }
 
+    /// 用户点“继续渲染”。刚导入还没排过队时，从当前章开始合成。
     func resume() {
+        let fresh = pausedAfterImport
+        resumeQueue()
+        guard fresh, !pausedAfterImport, let chapter = store.selectedChapterID else { return }
+        Task { await enqueueChapter(chapter) }
+    }
+
+    /// 只恢复已有的队列，不加新的章。
+    func resumeQueue() {
         guard !castingBlocksRendering, !isHeldForReadback else { return }
         cloudPausedMessage = nil
         manuallyPaused = false
@@ -682,14 +692,36 @@ final class RenderController {
     }
 
     func cancelChapter(_ id: Int64) {
-        renderer?.cancelChapter(chapterId: id)
-        scheduleQueueRefresh()
+        guard let renderer else { return }
+        renderer.cancelChapter(chapterId: id)
+        showCancelled { $0.chapterId == id }
     }
 
     func cancelAll() {
-        renderer?.cancelAll()
+        guard let renderer else { return }
+        renderer.cancelAll()
+        showCancelled { _ in true }
+    }
+
+    /// 点了取消立刻从面板去掉，不等下一次查库；随后的查询以数据库为准。
+    private func showCancelled(_ matches: (QueuedChapter) -> Bool) {
+        publish(queue.map { item in
+            guard item.state == .queued, matches(item) else { return item }
+            var next = item
+            next.state = .cancelled
+            return next
+        })
         scheduleQueueRefresh()
     }
+
+    /// 面板只列排队中和做完的章；取消掉的不再列出，否则取消全书后仍是上千行，像没取消一样。
+    private func publish(_ fresh: [QueuedChapter]) {
+        guard fresh != queue else { return }
+        queue = fresh
+        volumeSummaries = Self.group(fresh.filter { $0.state != .cancelled })
+    }
+
+    var hasQueuedChapters: Bool { queue.contains { $0.state == .queued } }
 
     /// 返回没有受理的原因，同时写进 lastError；nil 表示已受理。
     @discardableResult
@@ -697,7 +729,7 @@ final class RenderController {
                           _ call: @escaping @Sendable (Renderer) throws -> some Sendable) async -> String? {
         var refused: String?
         if bulk, limitedToLocal {
-            refused = "选角期间只预热本机旁白和已确认的声音，请稍后再批量合成"
+            refused = "选角期间不能批量合成，请在审核应用后再试"
         } else if let r = renderer {
             do {
                 _ = try await r.performBlocking(call)
@@ -766,11 +798,7 @@ final class RenderController {
             queueQueryCount += 1
             lastQueueQuery = .now
             do {
-                let fresh = try await Task.detached { try project.queue() }.value
-                if fresh != queue {
-                    queue = fresh
-                    volumeSummaries = Self.group(fresh)
-                }
+                publish(try await Task.detached { try project.queue() }.value)
             } catch {
                 lastError = "读取渲染队列失败：\(CoreErrorText.message(error))"
             }

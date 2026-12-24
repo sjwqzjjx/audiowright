@@ -23,14 +23,17 @@ struct CastingEndpoint: Equatable, Sendable {
     }
 
     /// 地址是 http/https 且能解析出主机、模型 id 不为空（Key 可以没有，例如本机 Ollama）。
-    /// 不写协议的地址不算配好：否则 origin 为 nil，会跳过“发送前先确认”。
+    /// 不写协议的地址不算配好。
     var configured: Bool { Self.origin(of: baseURL) != nil && !model.isEmpty }
 
     /// 引擎标签的简短主机名。
     var host: String? { Self.host(of: baseURL) }
 
-    /// 发送确认按完整来源（scheme://host:port）比较：换成明文 http 或换端口都要再问。没配好为 nil。
+    /// 完整来源（scheme://host:port）。没配好为 nil。
     var origin: String? { configured ? Self.origin(of: baseURL) : nil }
+
+    /// 正文会以明文 HTTP 离开这台 Mac：在设置里提醒，不拦截。
+    var sendsPlainText: Bool { origin?.hasPrefix("http://") == true && !isLocalService }
 
     /// 本机兼容服务与合成共用内存，选角期间要让出本机合成。未配置、回环地址、`localhost` / `*.localhost`
     /// 和本机自己的主机名按本机处理；别的 `.local`（局域网 mDNS，常常是另一台 Mac）和单段主机名按远程。
@@ -123,24 +126,6 @@ enum LocalMachineNames {
         if base.hasSuffix(".local") { return [base, String(base.dropLast(".local".count))] }
         return base.contains(".") ? [base] : [base, base + ".local"]
     }
-}
-
-@MainActor
-extension CastingConsent {
-    /// v1 无法区分单章和整书授权。v2 仅在明确同意整书沿用后写入。
-    private static func digest(_ value: String) -> Data { Data(SHA256.hash(data: Data(value.utf8))) }
-
-    private var receiptKey: String {
-        "aw.casting.book.v2." + Self.digest(casting.store.url.standardizedFileURL.path).base64EncodedString()
-    }
-
-    private var receipt: Data { Self.digest(endpoint.baseURL) + Self.digest(endpoint.model) }
-
-    func isApproved(in defaults: UserDefaults) -> Bool {
-        casting.store.castingConsentHost == endpoint.origin && defaults.data(forKey: receiptKey) == receipt
-    }
-
-    func remember(in defaults: UserDefaults) { defaults.set(receipt, forKey: receiptKey) }
 }
 
 extension AppSettings {

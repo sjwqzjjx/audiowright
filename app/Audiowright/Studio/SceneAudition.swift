@@ -228,6 +228,9 @@ extension CastingStore {
                 extra.append(voiceRole(role, usable))
             } else if let existing {
                 extra.append(voiceRole(existing))
+            } else if let new = added.first(where: { $0.name == name }) {
+                extra.append(VoiceRole(name: name, gender: new.gender, age: new.age, lineCount: UInt32(addedLineCount(name)),
+                                       voiceId: heard[name].flatMap { usable.contains($0) ? $0 : nil }))
             } else {
                 result[name] = store.voiceID
             }

@@ -4,10 +4,16 @@
 import AWCore
 import Foundation
 
-/// 可读写的凭据存放处：正式运行是钥匙串；冒烟和测试用内存版。凭据只在这里，不进项目、日志、诊断包。
+/// 可读写的凭据存放处：正式运行见 `CredentialStores.live`；冒烟和测试用内存版。凭据只在这里，不进项目、日志、诊断包。
 protocol CredentialStore: SecretStore {
     func setSecret(_ value: String, name: String) throws
     func deleteSecret(name: String) throws
+    /// 存在本机文件里而不是钥匙串（界面照实说明）。
+    func isStoredInFile(name: String) -> Bool
+}
+
+extension CredentialStore {
+    func isStoredInFile(name: String) -> Bool { false }
 }
 
 extension KeychainSecretStore: CredentialStore {}
@@ -29,7 +35,7 @@ final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
     func deleteSecret(name: String) throws { _ = lock.withLock { values.removeValue(forKey: name) } }
 }
 
-/// 凭据在钥匙串里的名字。
+/// 凭据的名字。
 enum CredentialName {
     static let openAIKey = "llm.openai.api_key"
     static let volcAppID = "volc.appid"

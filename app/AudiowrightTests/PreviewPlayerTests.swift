@@ -46,6 +46,7 @@ final class PreviewPlayerTests: XCTestCase {
         await store.setVoiceOverride(other[0], cloud)
         await store.setVoiceOverride(other[1], VoiceCatalog.defaultID)
         _ = await renderer.start()
+        await renderer.renderCurrentChapter()
         try await waitUntil("第一章已缓存") { store.segments.allSatisfy { $0.status == .ready } }
         // 让第一章在界面上解析为云端声音，保留真实缓存文件。
         store.voiceID = cloud
