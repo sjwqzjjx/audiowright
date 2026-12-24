@@ -5,14 +5,43 @@ import Foundation
 
 /// 同一进程的多个窗口、不同实例共享锁。每次取用重新核对索引和撤销记录，不缓存已授权的参考音。
 final class VoiceVault: Sendable {
-    static let shared = VoiceVault(root: URL.applicationSupportDirectory
-        .appending(path: "Audiowright/VoiceVault", directoryHint: .isDirectory))
+    static let shared = makeShared()
 
     private static let lock = NSLock()
-    private let storage: VoiceVaultStorage
+    /// 换位置时整个替换。只在锁内访问。
+    nonisolated(unsafe) private var storage: VoiceVaultStorage
+    /// 还要搬去的位置，第一次使用时搬。只在锁内访问。
+    nonisolated(unsafe) private var destination: VoiceVaultStorage?
 
-    init(root: URL) {
-        storage = VoiceVaultStorage(root: root)
+    /// `former`：以前存放的位置。那里有声音而新位置没有时，第一次使用会搬过来，搬不了就先用原来的。
+    init(root: URL, former: URL? = nil) {
+        let target = VoiceVaultStorage(root: root)
+        if let former = former.map(VoiceVaultStorage.init), (try? former.isOccupied()) == true,
+           (try? target.isOccupied()) == false {
+            storage = former
+            destination = target
+        } else {
+            storage = target
+        }
+    }
+
+    /// 连同撤销记录一起搬。出错时继续使用原来的位置。
+    func relocate(to root: URL) throws -> VoiceVaultMove {
+        try Self.lock.withLock {
+            let target = VoiceVaultStorage(root: root)
+            guard target.root.standardizedFileURL != storage.root.standardizedFileURL else { return .moved }
+            let result = try storage.relocate(to: target)
+            storage = target
+            destination = nil
+            return result
+        }
+    }
+
+    private func adoptDestination() {
+        guard let target = destination else { return }
+        destination = nil
+        guard (try? storage.relocate(to: target)) != nil else { return }
+        storage = target
     }
 
     private struct Library {
@@ -65,6 +94,7 @@ final class VoiceVault: Sendable {
     }
 
     private func library() throws -> Library {
+        adoptDestination()
         var contents = try storage.load()
         if !contents.health.unconfirmed.isEmpty {
             contents.health.unconfirmed.removeAll(where: BuiltinVoices.shared.contains)
