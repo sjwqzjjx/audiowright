@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Audiowright Authors
 
-//! 选句顺序：播放提示 > 当前章 > 后台队列；换一版最高优先、改变种子和缓存文件。
+//! 选句顺序：播放提示 > 排队中的当前章 > 其余队列；换一版最高优先、改变种子和缓存文件。
 
 mod common;
 
@@ -42,6 +42,7 @@ fn hint_beats_focus_beats_queue() {
     // 先暂停，布置好队列、当前章和播放位置后再开始
     r.pause();
     r.enqueue_chapter(ch[0]).unwrap();
+    r.enqueue_chapter(ch[1]).unwrap();
     r.focus_chapter(Some(ch[1]));
     r.hint_playback(hint);
     r.resume();
@@ -56,6 +57,38 @@ fn hint_beats_focus_beats_queue() {
         common::segments(&path, ch[2])[0].status,
         aw_project::SegmentStatus::Pending
     );
+}
+
+/// 打开没排队的章不合成；改过内容时，只有以前排队做完的章才重新合成。
+#[test]
+fn focus_and_edit_never_start_unrequested_chapters() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::make_project(dir.path(), 2, 3);
+    let ch = common::chapter_ids(&path);
+    let engine = Arc::new(FakeEngine::new(1));
+    let rec = Arc::new(Recorder::default());
+    let r = common::start(&path, &engine, &rec, 1);
+    r.focus_chapter(Some(ch[1]));
+    r.chapter_edited(ch[1]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(engine.calls(), 0);
+
+    r.enqueue_chapter(ch[0]).unwrap();
+    rec.wait_chapter(ch[0]);
+    let calls = engine.calls();
+    let project = aw_project::Project::open(&path).unwrap();
+    let seg = common::segments(&path, ch[0])[1].id;
+    project.set_spoken_text(seg, "改过的字。").unwrap();
+    rec.clear();
+    r.focus_chapter(Some(ch[0]));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(engine.calls(), calls, "只切回这一章不重做");
+    r.chapter_edited(ch[0]);
+    rec.wait_chapter(ch[0]);
+    common::shutdown(r);
+    assert_eq!(engine.calls(), calls + 1, "只重做改过的那句");
+    assert!(common::all_ready(&path, ch[0]));
+    assert!(started_chapters(&rec).iter().all(|&c| c == ch[0]));
 }
 
 #[test]

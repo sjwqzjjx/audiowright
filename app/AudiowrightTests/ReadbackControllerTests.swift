@@ -163,6 +163,7 @@ final class ReadbackControllerTests: XCTestCase {
                                     refresh: UUID(), properNames: [])
         XCTAssertTrue(try ReadbackController.lines(project: store.project, ids: ids).isEmpty, "还没合成不能回听")
         await c.start()
+        await c.renderCurrentChapter()
         try await waitUntil("合成完") { store.segments.allSatisfy { $0.status == .ready } }
         await c.shutdown()
         let again = ReadbackSource(project: ObjectIdentifier(store.project), segmentIDs: ids,
@@ -180,6 +181,7 @@ final class ReadbackControllerTests: XCTestCase {
         let c = RenderController(store: store, engine: FakeEngine(),
                                  profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 1))
         await c.start()
+        await c.renderCurrentChapter()
         try await waitUntil("合成完") { store.segments.allSatisfy { $0.status == .ready } }
         await c.shutdown()
         let project = store.project

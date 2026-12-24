@@ -13,9 +13,10 @@ struct CastingSettings: View {
         @Bindable var settings = model.settings
         SettingsSection(title: "OpenAI 兼容接口",
                         note: "选角会读指定章节或全书，识别每句台词是谁说的、带什么情绪，由这里配置的接口完成；没配好时多人演播不能自动选角，"
-                            + "但可以手动指定说话人。选角时会把书的正文（含旁白）分批发往这个地址，每本书第一次发送前会请你确认；"
-                            + "地址或模型变了会再问。") {
-            SettingsRow(title: "接口地址", detail: "不含 /chat/completions") {
+                            + "但可以手动指定说话人。点“开始选角”后，所选范围的正文（含旁白）和角色名单会直接分批发往这个地址，"
+                            + "不再另外确认；书名、作者和文件路径不发送。") {
+            SettingsRow(title: "接口地址", detail: settings.castingEndpoint.sendsPlainText
+                        ? "此接口使用明文 HTTP，传输内容未加密" : "不含 /chat/completions") {
                 SettingsTextField(placeholder: "https://…/v1", text: $settings.openAIBaseURL)
             }
             SettingsRow(title: "模型 id") {
@@ -24,7 +25,8 @@ struct CastingSettings: View {
             SettingsRow(title: "低推理强度", detail: "默认使用 low，与评测一致。接口明确拒绝该参数时自动回退。关闭后使用服务端默认值") {
                 CastingEffortToggle().defaultAppStorage(settings.defaults)
             }
-            SettingsRow(title: "API Key", detail: "只存在钥匙串里；本机服务不需要时可以留空") {
+            SettingsRow(title: "API Key", detail: model.credentials.isStoredInFile(name: CredentialName.openAIKey)
+                        ? "存在本机文件里，只有你的账户能读；不需要时可以留空" : "只存在钥匙串里；本机服务不需要时可以留空") {
                 SecretField(name: CredentialName.openAIKey, store: model.credentials, width: 190)
             }
             SettingsRow(title: "连接", detail: testResult?.text

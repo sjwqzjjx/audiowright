@@ -489,6 +489,17 @@ pub struct CastingDecision {
     /// 不要的新角色（名字取自审核列表）。
     pub rejected_characters: Vec<String>,
     pub accepted_merges: Vec<MergeSuggestion>,
+    /// 用户在审核时自己加的角色；只有纠正用到的才会建。
+    #[uniffi(default = [])]
+    pub added_characters: Vec<NewCharacter>,
+}
+
+/// 审核时用户自己加的角色。名字先用 `check_new_character` 核对。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewCharacter {
+    pub name: String,
+    pub gender: Gender,
+    pub age: AgeGroup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -577,6 +588,11 @@ impl Project {
         options: VoiceAssignOptions,
     ) -> Result<ApplyCastingResult, CastingError> {
         self.apply_reviewed_casting(decision, options, Default::default())
+    }
+
+    /// 核对审核时自己取的角色名，返回整理后的名字；为空、保留或重名时抛出原因。
+    pub fn check_new_character(&self, name: String) -> Result<String, ProjectError> {
+        Ok(aw_casting::check_new_character(&*self.lock()?, &name)?)
     }
 
     pub fn casting_risks(&self) -> Result<Vec<CastingRisk>, ProjectError> {
@@ -680,6 +696,15 @@ impl From<CastingDecision> for aw_casting::ReviewDecision {
                 .accepted_merges
                 .into_iter()
                 .map(|m| (m.from, m.into))
+                .collect(),
+            added_characters: decision
+                .added_characters
+                .into_iter()
+                .map(|c| aw_casting::NewCharacter {
+                    name: c.name,
+                    gender: c.gender.into(),
+                    age: c.age.into(),
+                })
                 .collect(),
         }
     }

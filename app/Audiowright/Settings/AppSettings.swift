@@ -44,7 +44,7 @@ final class AppSettings {
     var launchToShelf: Bool { didSet { save(launchToShelf, Self.launchShelfKey) } }
     /// 导出面板上次选的输出目录。
     var exportDirectory: URL { didSet { save(exportDirectory.path, Self.exportKey) } }
-    /// 选角用的 OpenAI 兼容接口地址（不含 /chat/completions）与模型 id；API Key 在钥匙串。
+    /// 选角用的 OpenAI 兼容接口地址（不含 /chat/completions）与模型 id；API Key 由 CredentialStore 保存。
     var openAIBaseURL: String { didSet { save(openAIBaseURL, Self.openAIBaseURLKey) } }
     var openAIModel: String { didSet { save(openAIModel, Self.openAIModelKey) } }
     /// 火山引擎接口地址与集群；appid、access token 在钥匙串。

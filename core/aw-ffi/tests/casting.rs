@@ -141,6 +141,7 @@ fn casting_end_to_end() {
             CastingDecision {
                 rejected_characters: vec![],
                 accepted_merges: vec![],
+                added_characters: vec![],
             },
             VoiceAssignOptions {
                 narrator_voice_id: None,
@@ -243,6 +244,7 @@ fn discard_clears_job() {
         CastingDecision {
             rejected_characters: vec![],
             accepted_merges: vec![],
+            added_characters: vec![],
         },
         VoiceAssignOptions {
             narrator_voice_id: None,
@@ -273,6 +275,7 @@ fn confident_conflict_is_reviewable_and_correction_locks_only_that_quote() {
             CastingDecision {
                 rejected_characters: vec![],
                 accepted_merges: vec![],
+                added_characters: vec![],
             },
             VoiceAssignOptions {
                 narrator_voice_id: None,
@@ -359,6 +362,7 @@ fn clone_voices(voices: &[&str], preferred: &[(&str, &str)]) -> HashMap<String, 
             CastingDecision {
                 rejected_characters: vec![],
                 accepted_merges: vec![],
+                added_characters: vec![],
             },
             HashMap::new(),
             project.review_version().unwrap(),

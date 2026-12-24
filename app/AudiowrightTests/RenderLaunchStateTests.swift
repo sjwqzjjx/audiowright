@@ -26,6 +26,7 @@ final class RenderLaunchStateTests: XCTestCase {
         let c = RenderController(store: store, engine: engine, profile: profile)
         controller = c
         let started = await c.start()
+        await c.renderCurrentChapter()
         XCTAssertTrue(started, c.lastError ?? "")
         return (store, c)
     }

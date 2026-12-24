@@ -179,6 +179,14 @@ private struct ReviewPanel: View {
             if casting.previousSwap != nil {
                 Button("撤销上次整段决定") { casting.undoSwap() }
             }
+            ForEach(casting.added, id: \.name) { c in
+                HStack(spacing: 6) {
+                    Text(c.name).font(.system(size: 12.5, weight: .semibold))
+                    Text("你新增的").font(.system(size: 10, weight: .bold)).foregroundStyle(p.accent)
+                    Text("\(casting.addedLineCount(c.name)) 句").font(.system(size: 11).monospacedDigit()).foregroundStyle(p.text3)
+                }
+                .help("应用后建进角色列表并自动配声音；撤销全部指向它的纠正后自动去掉")
+            }
             ForEach(review.characters, id: \.name) { c in row(c) }
             if !review.mergeSuggestions.isEmpty {
                 Text("合并建议").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 4)
@@ -268,6 +276,7 @@ private struct RiskPanel: View {
     @Environment(AppModel.self) private var model
     @State private var index = 0
     @State private var audition = false
+    @State private var adding = false
 
     var body: some View {
         let count = casting.risks.count
@@ -309,15 +318,19 @@ private struct RiskPanel: View {
                     ForEach(names, id: \.self) { name in
                         Button(shown(name)) { casting.correct(risk, to: name) }
                     }
+                    Divider()
+                    Button("新增角色…") { adding = true }
                 }
-                .disabled(names.isEmpty && correction == nil)
-                if names.isEmpty { Text("暂无可选角色，可在应用后手动指定。").foregroundStyle(p.text3) }
+                if adding {
+                    NewCharacterForm(casting: casting, risk: risk) { adding = false }.id(risk.segmentIds)
+                }
                 if let name = risk.suggestion, names.contains(name), name != correction {
                     Button("按标签改为“\(shown(name))”") { casting.correct(risk, to: name) }
                 }
             }
             .font(.system(size: 12)).controlSize(.small)
             .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(p.field))
+            .onChange(of: index) { adding = false }
         }
     }
     private func listen(_ name: String, _ risk: CastingRisk) -> some View {

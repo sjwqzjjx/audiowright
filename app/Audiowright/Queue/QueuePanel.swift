@@ -16,9 +16,11 @@ struct QueuePanel: View {
             header
             engineStrip
             if let renderer, !renderer.volumeSummaries.isEmpty {
-                QueueVolumeList(renderer: renderer)
+                QueueVolumeList(volumes: renderer.volumeSummaries, rendering: renderingChapters) {
+                    renderer.cancelChapter($0)
+                }
             } else {
-                Text(model.project == nil ? "没有打开的项目。" : "队列是空的。切章只合成当前章；右键章节选“渲染本章 / 整卷”，或者点“生成有声书”把全书排进队列。")
+                Text(model.project == nil ? "没有打开的项目。" : "队列是空的。切换章节不会开始合成；右键章节选“渲染本章 / 整卷”，或者点“生成有声书”把全书排进队列。")
                     .font(.system(size: 12.5)).foregroundStyle(p.text3)
                     .frame(maxWidth: .infinity, minHeight: 80)
                     .background(RoundedRectangle(cornerRadius: 10).fill(p.card))
@@ -35,6 +37,12 @@ struct QueuePanel: View {
         .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.12), radius: 24, y: -4)
     }
 
+    /// 正在合成的章；其余排队的章只显示静止图标。
+    private var renderingChapters: Set<Int64> {
+        guard renderer?.state == .running, let store = model.project else { return [] }
+        return Set(store.chapterStatus.lazy.filter { $0.value.rendering > 0 }.map(\.key))
+    }
+
     private var footer: String {
         guard let renderer else { return "" }
         return renderer.failed > 0 ? "\(renderer.failed) 句失败 · 在句子行上点“重试”，不影响其他句子" : "后台合成中，仍可继续编辑"
@@ -46,7 +54,7 @@ struct QueuePanel: View {
             Text("渲染队列").font(.system(size: 18, weight: .semibold))
             if let chapter = model.project?.selectedChapter {
                 HStack(spacing: 6) {
-                    if renderer?.state == .running { SpinningIcon(size: 13) }
+                    if renderer?.state == .running { SpinningIcon(size: 13, tint: p.amber) }
                     Text(chapter.displayTitle).lineLimit(1)
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(p.amber)
@@ -73,7 +81,7 @@ struct QueuePanel: View {
                 .help(paused ? renderer?.resumeBlockedReason ?? "接着合成" : "暂停合成")
             }
             Button("全部取消") { renderer?.cancelAll() }
-                .buttonStyle(GhostButtonStyle()).disabled(renderer == nil || renderer?.queue.isEmpty == true)
+                .buttonStyle(GhostButtonStyle()).disabled(renderer?.hasQueuedChapters != true)
                 .help("清空队列；已合成的句子保留")
             Button("收起") { model.showQueue = false }.buttonStyle(GhostButtonStyle())
         }
@@ -110,19 +118,24 @@ struct QueuePanel: View {
 }
 
 /// 按卷汇总的列表：卷标题、进度；展开看章（章名、已合成 / 总数、状态、取消本章）。
-private struct QueueVolumeList: View {
+struct QueueVolumeList: View {
     @Environment(\.palette) private var p
-    let renderer: RenderController
+    let volumes: [VolumeQueueSummary]
+    let rendering: Set<Int64>
+    let cancel: (Int64) -> Void
     @State private var expanded: Set<String> = []
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 0) {
-                ForEach(renderer.volumeSummaries) { v in
-                    if v.id != renderer.volumeSummaries.first?.id { Hairline() }
+            // 全书入队时有上千行：只建看得见的行
+            LazyVStack(spacing: 0) {
+                ForEach(volumes) { v in
+                    if v.id != volumes.first?.id { Hairline() }
                     volumeRow(v)
                     if expanded.contains(v.id) {
-                        ForEach(v.chapters, id: \.chapterId) { QueueChapterRow(renderer: renderer, chapter: $0) }
+                        ForEach(v.chapters, id: \.chapterId) {
+                            QueueChapterRow(chapter: $0, rendering: rendering.contains($0.chapterId), cancel: cancel)
+                        }
                     }
                 }
             }
@@ -131,7 +144,7 @@ private struct QueueVolumeList: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(p.card))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.line))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .onAppear { if expanded.isEmpty, let first = renderer.volumeSummaries.first { expanded = [first.id] } }
+        .onAppear { if expanded.isEmpty, let first = volumes.first { expanded = [first.id] } }
     }
 
     private func volumeRow(_ v: VolumeQueueSummary) -> some View {
@@ -155,8 +168,9 @@ private struct QueueVolumeList: View {
 
 private struct QueueChapterRow: View {
     @Environment(\.palette) private var p
-    let renderer: RenderController
     let chapter: QueuedChapter
+    let rendering: Bool
+    let cancel: (Int64) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -165,7 +179,7 @@ private struct QueueChapterRow: View {
             Spacer()
             Text("\(chapter.ready) / \(chapter.total)").font(.system(size: 12).monospacedDigit()).foregroundStyle(p.text2)
             Text(stateText).font(.system(size: 12, weight: .medium)).foregroundStyle(stateColor).frame(width: 60, alignment: .leading)
-            Button("取消") { renderer.cancelChapter(chapter.chapterId) }
+            Button("取消") { cancel(chapter.chapterId) }
                 .buttonStyle(GhostButtonStyle(height: 24)).disabled(chapter.state != .queued)
                 .opacity(chapter.state == .queued ? 1 : 0)
         }
@@ -174,7 +188,8 @@ private struct QueueChapterRow: View {
 
     @ViewBuilder private var icon: some View {
         switch chapter.state {
-        case .queued: SpinningIcon(size: 13).foregroundStyle(p.amber)
+        case .queued where rendering: SpinningIcon(size: 13, tint: p.amber)
+        case .queued: AWIcon("status-pending", size: 13).foregroundStyle(p.amber)
         case .done: AWIcon("status-done", size: 14).foregroundStyle(p.green)
         case .cancelled: AWIcon("status-pending", size: 13).foregroundStyle(p.text3)
         }
@@ -182,7 +197,7 @@ private struct QueueChapterRow: View {
 
     private var stateText: String {
         switch chapter.state {
-        case .queued: "排队中"
+        case .queued: rendering ? "合成中" : "排队中"
         case .done: "已完成"
         case .cancelled: "已取消"
         }

@@ -417,7 +417,7 @@ fn local_busy_does_not_finish_chapter_early() {
         ..setup(&local, Some(&cloud))
     };
     let r = start_routed(&path, s, &rec);
-    r.focus_chapter(Some(ch[0]));
+    r.enqueue_chapter(ch[0]).unwrap();
     r.enqueue_chapter(ch[1]).unwrap();
     wait_until("长句开始合成", || {
         local.texts().contains(&first[1].text_spoken)

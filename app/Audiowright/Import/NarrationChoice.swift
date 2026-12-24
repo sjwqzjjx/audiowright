@@ -38,7 +38,7 @@ struct NarrationChoice: View {
         guard endpoint.configured else {
             return AppModel.castingNeedsEndpointHint + "；也可以先建书，之后手动指定说话人或配好再选角。"
         }
-        return "选角用 \(endpoint.label)：开始前会先请你确认把正文发往 \(endpoint.host ?? "该地址")。选角期间暂停合成。"
+        return "选角用 \(endpoint.label)：建书后在“选角”页点“开始选角”，正文会直接发往 \(endpoint.host ?? "该地址")。"
     }
 
     private func card(_ mode: NarrationMode, title: String, detail: String) -> some View {

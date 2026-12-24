@@ -170,23 +170,13 @@ final class ImportNarrationTests: XCTestCase {
         m.settings.openAIBaseURL = "https://other.example.org/v1"
         m.settings.openAIModel = "second"
         await m.resumeCasting()
-        XCTAssertEqual(m.castingConsentHost, "other.example.org")
-        m.declineCastingConsent()
-        XCTAssertEqual(llm.callCount, before)
-        XCTAssertEqual(casting.phase, .review)
-        XCTAssertTrue(m.awaitingCastingApply)
-        XCTAssertNil(m.costConfirm)
-        XCTAssertTrue(try store.project.queue().isEmpty)
-        XCTAssertEqual(engine.callCount, 0)
-        await m.resumeCasting()
-        await m.confirmCastingConsent()
         try await waitUntil("补选待审核") { casting.phase == .review && casting.redoChapters.isEmpty }
         XCTAssertGreaterThan(llm.callCount, before)
         XCTAssertTrue(m.awaitingCastingApply)
         XCTAssertNil(m.costConfirm)
         XCTAssertNil(casting.lastApplied)
         XCTAssertTrue(try store.project.queue().isEmpty)
-        // 远程补选可以预热本机旁白和章标题，尚未确认的台词和付费声音必须等最终应用。
+        // 尚未确认的台词和付费声音必须等最终应用。
         let narration = Set(store.segments.filter { $0.kind == .narration || $0.kind == .heading }.map(\.textSpoken))
         let dialogue = Set(store.segments.filter { $0.kind == .dialogue }.map(\.textSpoken))
         XCTAssertFalse(dialogue.isEmpty)
@@ -201,15 +191,13 @@ final class ImportNarrationTests: XCTestCase {
         }
     }
 
-    /// 多人导入后直接进制作页：不弹发送确认、不发送、不合成。
+    /// 多人导入后直接进制作页：不弹窗、不发送、不合成。
     func testMultiImportOpensStudioWithoutPromptOrRendering() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let llm = ScriptedCastingLlm()
         let m = makeModel(engine: engine, llm: llm, configure: Self.withEndpoint)
         let summary = try await created(Self.novel, mode: .multi)
         await m.finishImport(summary, narration: .multi)
-        XCTAssertNil(m.castingConsent, "导入后不弹窗")
-        XCTAssertNil(m.castingConsentHost)
         XCTAssertNil(m.sheet)
         XCTAssertEqual(m.casting?.phase, .idle)
         let store = try XCTUnwrap(m.project)
@@ -226,26 +214,33 @@ final class ImportNarrationTests: XCTestCase {
         try await waitUntil("用户点继续后才合成", timeout: 20) { engine.callCount > 0 }
     }
 
-    /// 手动开始选角才弹确认；点“取消”不发送也不合成，之后还能重新开始并走完整流程。
-    func testDecliningConsentKeepsPausedAndCanRestart() async throws {
+    /// 导入后点“开始选角”直接开始，审核应用后整书合成。
+    func testStartingCastingAfterImportRunsWithoutPrompt() async throws {
         let engine = FakeEngine(delay: .milliseconds(5))
         let llm = ScriptedCastingLlm()
         let m = makeModel(engine: engine, llm: llm, configure: Self.withEndpoint)
         let summary = try await created(Self.novel, mode: .multi)
         await m.finishImport(summary, narration: .multi)
+        XCTAssertEqual(llm.callCount, 0, "点开始之前不发送")
         await m.beginCasting()
-        XCTAssertEqual(m.castingConsentHost, "llm.example.com", "先问能不能发送")
-        m.declineCastingConsent()
-        XCTAssertNil(m.castingConsent)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(engine.callCount, 0, "取消后不能合成")
-        XCTAssertEqual(llm.callCount, 0, "取消后不能发送")
-        XCTAssertEqual(m.renderer?.state, .paused)
-        await m.beginCasting()
-        await m.confirmCastingConsent()
-        try await waitUntil("确认后开始选角", timeout: 20) { m.casting?.phase == .review }
+        XCTAssertTrue(m.awaitingCastingApply)
+        try await waitUntil("直接开始并跑到待审核", timeout: 20) { m.casting?.phase == .review }
         await m.applyCasting()
         try await waitUntil("应用后整书合成", timeout: 20) { engine.callCount > 0 }
+    }
+
+    /// 单人朗读导入：“开始制作”后只合成当前章，切到别的章不会跟着合成。
+    func testSingleImportRendersOnlyTheFirstChapter() async throws {
+        let engine = FakeEngine(delay: .milliseconds(5))
+        let m = makeModel(engine: engine)
+        let summary = try await created(TestBooks.big(chapters: 3, sentences: 3), mode: .single)
+        await m.finishImport(summary, narration: .single)
+        let store = try XCTUnwrap(m.project)
+        try await waitUntil("当前章合成完") { !store.segments.isEmpty && store.segments.allSatisfy { $0.status == .ready } }
+        let calls = engine.callCount
+        await m.selectChapter(try XCTUnwrap(store.chapters.last).id)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(engine.callCount, calls)
     }
 
     /// 导入后直接点“生成有声书”：用户明确要合成，不能还停着。

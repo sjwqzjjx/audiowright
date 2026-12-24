@@ -67,7 +67,7 @@ struct PlayerBar: View {
             if waitingFailed {
                 AWIcon("status-failed", size: 12)
             } else {
-                SpinningIcon(size: 12)
+                SpinningIcon(size: 12, tint: p.amber)
             }
             Text(waitingText).font(.system(size: 11.5, weight: .medium))
         }
@@ -127,7 +127,7 @@ struct PlayerBar: View {
                 ZStack {
                     Circle().fill(p.primary)
                     if isBuffering {
-                        SpinningIcon(size: 13).foregroundStyle(p.onPrimary)
+                        SpinningIcon(size: 13, tint: p.onPrimary)
                     } else {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 12, weight: .bold)).foregroundStyle(p.onPrimary)

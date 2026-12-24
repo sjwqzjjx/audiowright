@@ -288,9 +288,14 @@ impl Renderer {
         self.inner.hint_playback(segment_id);
     }
 
-    /// 当前打开的章（nil 表示没有）。
+    /// 当前打开的章（nil 表示没有）：已在排队时优先做；没排队的章不会因此开始合成。
     pub fn focus_chapter(&self, chapter_id: Option<i64>) {
         self.inner.focus_chapter(chapter_id);
+    }
+
+    /// 这一章的内容改过：以前排过队并做完的重新排队，没要求合成过的章不动。
+    pub fn chapter_edited(&self, chapter_id: i64) {
+        self.inner.chapter_edited(chapter_id);
     }
 
     /// 取消一章：任务置 Cancelled，在飞请求取消，结果丢弃。已经发出的云端请求直接放弃，

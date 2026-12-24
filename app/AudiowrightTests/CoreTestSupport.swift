@@ -5,6 +5,7 @@
 import AWCore
 import Foundation
 import XCTest
+@testable import Audiowright
 
 enum TestBooks {
     /// 2 卷 3 章，第一章有对白。
@@ -92,6 +93,13 @@ final class FakeEngine: TtsEngine, @unchecked Sendable {
         if fail { throw EngineError.Failed(message: "测试失败") }
         return TtsAudio(sampleRate: 24_000, modelId: "qwen3-tts-0.6b-customvoice-8bit",
                         pcmF32le: Data(count: 1_200 * 4))
+    }
+}
+
+extension RenderController {
+    /// 打开书不会自己合成：需要合成过程的用例在这里明确要求合成当前章。
+    func renderCurrentChapter() async {
+        if let chapter = store.selectedChapterID { await enqueueChapter(chapter) }
     }
 }
 

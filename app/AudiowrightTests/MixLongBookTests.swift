@@ -16,6 +16,7 @@ final class MixLongBookTests: XCTestCase {
         let controller = RenderController(store: store, engine: engine,
                                           profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 2))
         _ = await controller.start()
+        await controller.renderCurrentChapter()
         do {
             let chapter = try XCTUnwrap(store.selectedChapterID)
             try await waitUntil("首章音频就绪", timeout: 30) {

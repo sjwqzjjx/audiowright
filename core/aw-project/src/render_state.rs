@@ -282,6 +282,18 @@ impl Project {
         Ok(())
     }
 
+    /// 以前排过队、已经做完的章改过内容，又有句子要合成：重新排队。
+    /// 从没排过队或已取消的章不动。返回是否重新排了队。
+    pub fn requeue_finished(&self, chapter_id: i64) -> Result<bool, ProjectError> {
+        let n = self.conn.execute(
+            "UPDATE render_job SET state = 'Queued' WHERE chapter_id = ?1 AND state = 'Done' \
+             AND EXISTS (SELECT 1 FROM segment WHERE chapter_id = ?1 \
+                         AND status IN ('Pending', 'Stale'))",
+            [chapter_id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// 取消全部排队任务，返回取消的章数。
     pub fn cancel_all_jobs(&self) -> Result<u32, ProjectError> {
         let n = self.conn.execute(

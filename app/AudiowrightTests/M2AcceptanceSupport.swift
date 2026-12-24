@@ -175,14 +175,10 @@ enum M2Flow {
         importer.chooseNarration(.multi)
         guard let summary = await importer.create() else { throw M2AcceptanceFailure("\(label) 建项目失败：\(importer.phase)") }
 
-        // 2. 建好后开始选角（OpenAI 兼容先弹发送确认，这里点“确认”）
+        // 2. 建好后开始选角
         let castStart = Date()
         await model.finishImport(summary, narration: .multi)
         await model.beginCasting()
-        if let host = model.castingConsentHost {
-            print("M2-INFO \(label) 首次发送确认弹出（主机名已隐去，长度 \(host.count)），确认发送")
-            await model.confirmCastingConsent()
-        }
         let resumes = try await waitCastingReview(model, label: label)
         let castingSeconds = Date().timeIntervalSince(castStart)
         let casting = try XCTUnwrap(model.casting)

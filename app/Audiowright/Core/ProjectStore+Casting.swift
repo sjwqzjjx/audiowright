@@ -103,10 +103,6 @@ extension ProjectStore {
         return ok
     }
 
-    func writeConsentHost(_ host: String?) async {
-        if await write({ try $0.setCastingConsentHost(host: host) }) != nil { castingConsentHost = host }
-    }
-
     func reloadSegment(_ id: Int64) async {
         if let fresh = await write({ try $0.segment(id: id) }) { replace(fresh) }
     }

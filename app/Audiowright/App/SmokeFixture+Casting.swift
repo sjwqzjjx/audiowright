@@ -15,10 +15,6 @@ extension SmokeFixture {
 
     static func openCasting(_ page: SmokePage, _ model: AppModel) async {
         if page == .castingRunning { castingHoldAfter = 2 }
-        if page == .consent {
-            model.settings.openAIBaseURL = "https://llm.example.com/v1"
-            model.settings.openAIModel = "example-model"
-        }
         if page == .costConfirm || page == .spendConfirm {
             model.settings.volcEndpoint = "https://tts.example.com/api/v1/tts"
             try? model.credentials.setSecret("smoke-app", name: CredentialName.volcAppID)
@@ -37,8 +33,6 @@ extension SmokeFixture {
             for _ in 0..<100 where casting.done == 0 { try? await Task.sleep(for: .milliseconds(100)) }
         case .castingReview:
             await runCasting(model, casting)
-        case .consent:
-            await model.beginCasting()
         case .castingRoles:
             await runCasting(model, casting)
             await model.applyCasting()

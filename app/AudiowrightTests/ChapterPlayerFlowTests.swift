@@ -28,6 +28,7 @@ final class ChapterPlayerFlowTests: XCTestCase {
                                  profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 2))
         controller = c
         _ = await c.start()
+        await c.renderCurrentChapter()
         return (store, c)
     }
 
@@ -413,7 +414,7 @@ final class ChapterPlayerFlowTests: XCTestCase {
         engine.release()
     }
 
-    /// 远程选角允许旁白预热。即使点中的旁白已有缓存，前面的未确认台词仍挡住时间线。
+    /// 远程选角期间可以试听旁白。即使点中的旁白已有缓存，前面的未确认台词仍挡住时间线。
     func testCachedTargetBehindCastingBlockResumesAtOriginalTarget() async throws {
         let store = try await ProjectStore.open(url: try await tmp.createProject(Self.chapterText))
         let chapter = try XCTUnwrap(store.selectedChapterID)
@@ -424,7 +425,8 @@ final class ChapterPlayerFlowTests: XCTestCase {
         controller = renderer
         renderer.beginRemoteCasting()
         _ = await renderer.start()
-        try await waitUntil("后面的旁白已预热") { store.segment(target.id)?.status == .ready }
+        renderer.enqueuePreview(store.segments.map(\.id))
+        try await waitUntil("后面的旁白已合成") { store.segment(target.id)?.status == .ready }
         XCTAssertEqual(try store.project.chapterTimeline(chapterId: chapter).firstUnreadyId, dialogue.id)
         let log = HookLog()
         log.blocked = { renderer.playbackBlockedReason($0) }
@@ -438,6 +440,7 @@ final class ChapterPlayerFlowTests: XCTestCase {
         XCTAssertTrue(log.hints.isEmpty)
 
         renderer.finishCastingReview()
+        await renderer.renderCurrentChapter()
         try await waitUntil("台词已合成") { store.segment(dialogue.id)?.status == .ready }
         player.resume()
         try await driver.run(steps: 150) { $0.state == .playing }

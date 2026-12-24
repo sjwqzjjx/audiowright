@@ -84,6 +84,7 @@ pub(crate) enum Command {
     Enqueue(Target, Reply<u32>),
     Hint(i64),
     Focus(Option<i64>),
+    Edited(i64),
     CancelChapter(i64),
     CancelAll,
     Pause,
@@ -204,9 +205,14 @@ impl Renderer {
         self.send(Command::Hint(segment_id));
     }
 
-    /// 当前打开的章（None 表示没有）。
+    /// 当前打开的章（None 表示没有）：已在排队时优先做；没排队的章不会因此开始合成。
     pub fn focus_chapter(&self, chapter_id: Option<i64>) {
         self.send(Command::Focus(chapter_id));
+    }
+
+    /// 这一章的内容改过：以前排过队并做完的重新排队，没要求合成过的章不动。
+    pub fn chapter_edited(&self, chapter_id: i64) {
+        self.send(Command::Edited(chapter_id));
     }
 
     pub fn cancel_chapter(&self, chapter_id: i64) {

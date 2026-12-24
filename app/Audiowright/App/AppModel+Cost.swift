@@ -13,7 +13,7 @@ enum CostConfirmAction: Equatable {
 ///
 /// 每本书的上限存在书里，只代表“用户确认过的额度”：打开书时最多等于已花（额度为零），
 /// 设置里的“每本书花费上限”只会把它压低，不会自动抬高。任何让云端句开始合成的路径
-/// （生成有声书、续跑、补配凭据、关掉只用本机、导出范围、试听、改声音后当前章自动合成）
+/// （生成有声书、续跑、补配凭据、关掉只用本机、导出范围、试听、改声音后重做当前章）
 /// 都先撞上这个额度：渲染器暂停并报“到上限”，横幅请用户查看费用。确认后额度 = 已花 + 预计，
 /// 且不超过设置里的上限。
 extension AppModel {
@@ -79,10 +79,10 @@ extension AppModel {
         if action != .resume, project === store { await perform(action) }
     }
 
-    /// 做确认前要做的事。渲染器之前撞上了额度（打开书时当前章就会撞上）：额度已够，一并恢复，横幅随之消失。
+    /// 做确认前要做的事。渲染器之前撞上了额度（打开书时没做完的队列就会撞上）：额度已够，一并恢复，横幅随之消失。
     private func perform(_ action: CostConfirmAction) async {
         // 刚导入停着没合成：用户明确要求合成，就从这里开始
-        if renderer?.pausedAfterImport == true { renderer?.resume() }
+        if renderer?.pausedAfterImport == true { renderer?.resumeQueue() }
         switch action {
         case .generateBook: await renderer?.enqueueBook()
         case .exportRange(let volumes): await enqueueExportRange(volumes)

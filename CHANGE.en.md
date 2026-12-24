@@ -5,6 +5,14 @@
 
 [简体中文](CHANGE.md)
 
+## Unreleased
+
+- Add and name your own character while reviewing uncertain lines in casting.
+- Casting starts as soon as you click the button once an endpoint is set, with no confirmation window; self-built versions no longer keep asking for the keychain password.
+- Selecting a chapter or reopening a book no longer starts synthesis; it starts only when you ask for it.
+- The interface stays responsive with a whole book in the queue, and "Cancel all" clears the list at once.
+- No more stutter between sentences when listening to long chapters.
+
 ## 0.1.0 (build 1) — 2026-12-24
 
 First version. It must be built from source.

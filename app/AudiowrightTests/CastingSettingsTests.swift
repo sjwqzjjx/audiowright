@@ -43,7 +43,7 @@ final class CastingSettingsTests: XCTestCase {
         XCTAssertFalse(e.configured)
         XCTAssertFalse(s.openAIConfigured)
         XCTAssertNil(e.host)
-        XCTAssertNil(e.origin, "没配好不问发送确认")
+        XCTAssertNil(e.origin, "没配好没有来源")
         s.openAIBaseURL = "https://llm.example.com/v1"
         XCTAssertFalse(s.castingEndpoint.configured, "只填地址不填模型还不能用")
     }
@@ -79,7 +79,7 @@ final class CastingSettingsTests: XCTestCase {
         XCTAssertEqual(CastingEndpoint.origin(of: "http://a.b.c:8080/v1"), "http://a.b.c:8080")
     }
 
-    /// 没写协议或不是 http/https 的地址不算配好：否则 origin 为 nil，会跳过“发送前先确认”。
+    /// 没写协议或不是 http/https 的地址不算配好。
     func testEndpointRequiresHttpScheme() {
         for url in ["//llm.example.com/v1", "ftp://llm.example.com/v1", "llm.example.com/v1"] {
             let e = CastingEndpoint(baseURL: url, model: "m")
@@ -88,6 +88,15 @@ final class CastingSettingsTests: XCTestCase {
         }
         XCTAssertTrue(CastingEndpoint(baseURL: "http://127.0.0.1:11434/v1", model: "m").configured)
         XCTAssertNil(CastingEndpoint.origin(of: "ftp://llm.example.com/v1"))
+    }
+
+    /// 明文 HTTP 发往别的机器时设置里要提醒；本机回环和 https 不提醒。
+    func testPlainTextWarningOnlyForRemoteHttp() {
+        func plain(_ url: String) -> Bool { CastingEndpoint(baseURL: url, model: "m").sendsPlainText }
+        XCTAssertTrue(plain("http://llm.example.com/v1"))
+        XCTAssertFalse(plain("https://llm.example.com/v1"))
+        XCTAssertFalse(plain("http://127.0.0.1:11434/v1"))
+        XCTAssertFalse(plain(""))
     }
 
     func testFactoryRejectsUnconfiguredOpenAI() {

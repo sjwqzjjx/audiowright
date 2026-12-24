@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use aw_casting::{
-    AssignContext, CastingConfig, CastingError, CastingRunner, CastingScope, ReviewDecision,
-    apply_review, apply_review_with_corrections, builtin_voices, same_rule_pattern_segments,
-    segment_rule_candidate,
+    AssignContext, CastingConfig, CastingError, CastingRunner, CastingScope, NewCharacter,
+    ReviewDecision, apply_review, apply_review_with_corrections, builtin_voices,
+    check_new_character, same_rule_pattern_segments, segment_rule_candidate,
 };
 use aw_cloud::LlmJsonRequest;
-use aw_project::{Project, SegmentKind};
+use aw_project::{AgeGroup, Gender, Project, SegmentKind};
 use aw_text::Lang;
 use common::{FakeLlm, events, wait_terminal};
 
@@ -79,6 +79,7 @@ fn apply_review_end_to_end() {
     let decision = ReviewDecision {
         rejected_characters: vec![],
         accepted_merges: vec![("小林".into(), "林舟".into())],
+        ..Default::default()
     };
     let stats = apply_review(&p, &decision, &ctx()).unwrap();
     assert_eq!(
@@ -106,6 +107,7 @@ fn rejected_character_lines_keep_speaker() {
     let decision = ReviewDecision {
         rejected_characters: vec!["小林".into()],
         accepted_merges: vec![],
+        ..Default::default()
     };
     apply_review(&p, &decision, &ctx()).unwrap();
     let ch = p.chapters().unwrap()[0].id;
@@ -177,6 +179,7 @@ fn cyclic_merges_are_rejected() {
             ("小林".into(), "林舟".into()),
             ("林舟".into(), "小林".into()),
         ],
+        ..Default::default()
     };
     let err = apply_review(&p, &decision, &ctx()).unwrap_err();
     assert!(
@@ -478,6 +481,69 @@ fn corrections_validate_draft_and_role_before_writing() {
         apply_review_with_corrections(&p, &ReviewDecision::default(), &ctx(), &corrections)
             .is_err()
     );
+    assert!(p.casting_job().unwrap().is_some());
+}
+
+/// 审核时自己加的角色：用到的建好、配声音并锁定台词，没用到的不建。
+#[test]
+fn added_character_is_created_only_when_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::open(&cast(dir.path())).unwrap();
+    let id = p.casting_drafts().unwrap()[0].segment_id;
+    let new = |name: &str| NewCharacter {
+        name: name.into(),
+        gender: Gender::Female,
+        age: AgeGroup::Adult,
+    };
+    let decision = ReviewDecision {
+        added_characters: vec![new("系统"), new("没用到")],
+        ..Default::default()
+    };
+    let corrections = HashMap::from([(id, "系统".into())]);
+    apply_review_with_corrections(&p, &decision, &ctx(), &corrections).unwrap();
+    let all = p.characters().unwrap();
+    let system = all.iter().find(|c| c.name == "系统").unwrap();
+    assert_eq!(system.gender, Gender::Female);
+    assert_eq!(system.age, AgeGroup::Adult);
+    assert_eq!(system.line_count, 1);
+    assert!(system.voice_id.is_some());
+    assert!(!all.iter().any(|c| c.name == "没用到"));
+    let line = p.segment(id).unwrap();
+    assert_eq!(line.character_id, Some(system.id));
+    assert!(line.speaker_locked);
+}
+
+/// 名字为空、保留或与已有角色及别名重复时说明原因，应用时也不会写入。
+#[test]
+fn added_character_name_must_be_unambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::open(&cast(dir.path())).unwrap();
+    assert_eq!(check_new_character(&p, " 系统 ").unwrap(), "系统");
+    let long = "长".repeat(31);
+    for bad in [
+        "",
+        "  ",
+        "旁白",
+        "未知",
+        "苏晴",
+        " 苏 晴",
+        "系统〔1-0〕",
+        &long,
+    ] {
+        assert!(check_new_character(&p, bad).is_err(), "{bad}");
+    }
+    let id = p.casting_drafts().unwrap()[0].segment_id;
+    let decision = ReviewDecision {
+        added_characters: vec![NewCharacter {
+            name: "苏晴".into(),
+            gender: Gender::Unknown,
+            age: AgeGroup::Unknown,
+        }],
+        ..Default::default()
+    };
+    let corrections = HashMap::from([(id, "苏晴".into())]);
+    assert!(apply_review_with_corrections(&p, &decision, &ctx(), &corrections).is_err());
+    assert_eq!(p.characters().unwrap().len(), 1);
     assert!(p.casting_job().unwrap().is_some());
 }
 

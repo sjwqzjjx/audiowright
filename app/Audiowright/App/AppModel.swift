@@ -72,16 +72,11 @@ final class AppModel {
     @ObservationIgnored var activeCastingEndpoint: CastingEndpoint?
     /// 按章试听（试听计划）。
     let preview = PreviewPlayer()
-    /// 弹窗关闭或换书时，连同尚未确认的发送范围一起作废。
-    var castingConsent: CastingConsent?
-    var castingConsentHost: String? {
-        didSet { if castingConsentHost == nil { castingConsent = nil } }
-    }
     /// 云端句开始合成前的费用确认（生成有声书、导出范围、横幅“查看费用”）。
     var costConfirm: CloudCostEstimate?
     /// 确认费用之后做什么。
     @ObservationIgnored var costConfirmAction: CostConfirmAction = .generateBook
-    /// 多人演播导入：远程选角时可预热本机旁白，应用后整书合成；放弃选角时回到暂停。
+    /// 多人演播导入：审核应用后整书合成；放弃选角时回到暂停。
     var awaitingCastingApply = false
     /// 导出面板的状态（面板打开时有值）。
     var exporter: ExportController?
@@ -97,7 +92,7 @@ final class AppModel {
     /// 客户端在任意线程读的推理配置快照（设置改了之后更新）。
     @ObservationIgnored let configBox: ServiceConfigBox
     @ObservationIgnored let makeEngine: @Sendable () -> any TtsEngine
-    /// 凭据（钥匙串；冒烟和测试用内存版）。
+    /// 凭据（见 CredentialStores.live；冒烟和测试用内存版）。
     @ObservationIgnored let credentials: any CredentialStore
     /// 按设置里的 OpenAI 兼容接口造选角引擎；测试和冒烟注入假引擎。
     @ObservationIgnored let makeCastingEngine: @MainActor (CastingEndpoint) throws -> any LlmEngine
@@ -135,7 +130,7 @@ final class AppModel {
         let box = ServiceConfigBox(settings.serviceConfig)
         let client = InferenceClient(config: { box.value })
         return AppModel(settings: settings, recents: RecentProjectsStore(fileURL: RecentProjectsStore.defaultFileURL),
-                        client: client, configBox: box, credentials: KeychainSecretStore(),
+                        client: client, configBox: box, credentials: CredentialStores.live(),
                         makeEngine: { XpcTtsEngine(client: client) })
     }
 

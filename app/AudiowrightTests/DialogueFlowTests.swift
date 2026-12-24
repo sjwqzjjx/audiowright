@@ -35,6 +35,7 @@ final class DialogueFlowTests: XCTestCase {
                          makeCastingEngine: { _ in ScriptedCastingLlm() }, makeEngine: { engine })
         model = m
         await m.open(url: try await tmp.createProject(text))
+        await m.renderer?.renderCurrentChapter()
         return (m, try XCTUnwrap(m.project, m.banner ?? "项目没有打开"))
     }
 

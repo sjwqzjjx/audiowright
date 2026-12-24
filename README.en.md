@@ -51,7 +51,7 @@ The current version is v0.1.0; see [CHANGE.en.md](CHANGE.en.md). This is an earl
 
 **Casting review**
 
-- You review the detected characters and lines before they are applied. Low-confidence lines are listed so you can confirm or change the speaker.
+- You review the detected characters and lines before they are applied. Low-confidence lines are listed so you can confirm or change the speaker, or add a character of your own, such as "System" for on-screen messages.
 - Lines whose speaker you set by hand are locked and never overwritten by later casting runs.
 
 <p>
@@ -169,10 +169,10 @@ One CustomVoice model is enough to get started. Add a Base model to use the buil
 ## Making a book
 
 1. Press ⌘I or drop a book onto the shelf. Confirm the chapters, choose a narrator and a reading mode, and start.
-2. **Single voice:** the current chapter starts rendering when the studio opens. Press ⌘G to queue the whole book.
+2. **Single voice:** the current chapter starts rendering when the studio opens. Press ⌘G to queue the whole book. Clicking another chapter only opens it and never starts rendering.
 3. **Multi-voice:** nothing is rendered automatically.
    1. Enter the address and model of an OpenAI-compatible endpoint in Settings › Casting (设置 › 选角).
-   2. Start casting (开始选角) from the casting tab and confirm what will be sent.
+   2. Start casting (开始选角) from the casting tab.
    3. Review the characters and uncertain lines, then apply. The whole book is then rendered.
 
    To skip casting, continue rendering (继续渲染) or press ⌘G to use one voice for now.
@@ -201,8 +201,9 @@ Books, projects, recordings and synthesized audio stay on your Mac. The app does
 | Automatic casting | The OpenAI-compatible endpoint you enter | Text in the chosen range and the characters found so far |
 | Cloud voices | The Volcengine endpoint you enter | Sentences that use a cloud voice |
 
-- Before casting first sends anything from a book, the app shows the address, model and range and asks you to confirm. It asks again if you change the endpoint or model. The title, author, file path and your other books are not sent.
-- API keys are stored in the system keychain, never in projects, logs or diagnostic packages.
+- When you start casting, the text in the chosen range is sent straight to the endpoint you entered, without a separate confirmation. The title, author, file path and your other books are not sent.
+- API keys are never written to projects, logs or diagnostic packages. Volcengine credentials are stored in the system keychain.
+- The casting endpoint key is stored in plain text in `~/Library/Application Support/Audiowright/credentials.json`, readable only by your user account, when you build the app yourself. Ad-hoc signatures change with every build, so the keychain would keep asking for your password. Builds signed with a developer certificate store it in the keychain.
 - With "local only" (只用本机) turned on, cloud voices are never synthesized.
 - Cloud voices are billed by character. An estimate is shown first, and every book has a spending limit.
 - The microphone is only used to record reference voices and consent statements.

@@ -117,30 +117,34 @@ struct ChapterTree: View {
 
     @ViewBuilder private var rows: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
+        // 每次刷新只算一遍；放进行里算的话，上千章的书每一行都要重扫全书
+        let numbers = numbers
+        let volumeTitles = volumeTitles
         if !q.isEmpty {
             let hits = store.chapters.filter { c in
                 c.title.localizedCaseInsensitiveContains(q) || (c.volumeId.flatMap { volumeTitles[$0] } ?? "").contains(q)
             }
-            ForEach(hits.prefix(200), id: \.id) { chapterRow($0, flat: true) }
+            ForEach(hits.prefix(200), id: \.id) { chapterRow($0, flat: true, numbers, volumeTitles) }
             if hits.isEmpty {
                 Text("没有找到“\(q)”").font(.system(size: 12)).foregroundStyle(p.text3).padding(.top, 20)
             }
         } else if showTree {
-            ForEach(store.chapters(in: nil), id: \.id) { chapterRow($0, flat: false) }
+            ForEach(store.chapters(in: nil), id: \.id) { chapterRow($0, flat: false, numbers, volumeTitles) }
             ForEach(store.volumes, id: \.id) { v in
                 ChapterVolumeRow(store: store, volume: v, expanded: expanded.contains(v.id)) {
                     expanded = expanded.symmetricDifference([v.id])
                 }
                 if expanded.contains(v.id) {
-                    ForEach(store.chapters(in: v.id), id: \.id) { chapterRow($0, flat: false).padding(.leading, 14) }
+                    ForEach(store.chapters(in: v.id), id: \.id) { chapterRow($0, flat: false, numbers, volumeTitles).padding(.leading, 14) }
                 }
             }
         } else {
-            ForEach(store.chapters, id: \.id) { chapterRow($0, flat: true) }
+            ForEach(store.chapters, id: \.id) { chapterRow($0, flat: true, numbers, volumeTitles) }
         }
     }
 
-    private func chapterRow(_ c: ChapterInfo, flat: Bool) -> some View {
+    private func chapterRow(_ c: ChapterInfo, flat: Bool, _ numbers: [Int64: Int],
+                            _ volumeTitles: [Int64: String]) -> some View {
         let number = numbers[c.id].map { String(format: store.chapters.count > 99 ? "%03d" : "%02d", $0) }
         return ChapterRowView(
             chapter: c, number: flat || !showTree ? number : nil,

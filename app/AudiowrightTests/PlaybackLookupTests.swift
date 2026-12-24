@@ -28,6 +28,7 @@ final class PlaybackLookupTests: XCTestCase {
                                  profile: RenderProfile(modelID: .qwen3CustomVoice0_6B, lanes: 2))
         controller = c
         let started = await c.start()
+        await c.renderCurrentChapter()
         XCTAssertTrue(started, c.lastError ?? "")
         let other = try XCTUnwrap(try store.project.previewPlan().last?.segmentIds.first)
         XCTAssertNil(store.segment(other))

@@ -44,6 +44,7 @@ final class DiagnosticsTests: XCTestCase {
         let text = "第一章 秘密花园\n" + CastingFlowTests.book.split(separator: "\n").dropFirst().joined(separator: "\n") + "\n"
         let url = try await tmp.createProject(text)
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project)
         try await waitUntil("合成几句") { store.segments.contains { $0.status == .ready } }
         await m.renderer?.enqueueBook()

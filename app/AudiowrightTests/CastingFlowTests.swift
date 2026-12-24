@@ -49,6 +49,7 @@ final class CastingFlowTests: XCTestCase {
                          makeCastingEngine: { [unowned self] _ in llm }, makeEngine: { engine })
         model = m
         await m.open(url: try await tmp.createProject(text))
+        await m.renderer?.renderCurrentChapter()
         let store = try XCTUnwrap(m.project, m.banner ?? "项目没有打开")
         return (m, store)
     }
@@ -246,6 +247,7 @@ final class CastingFlowTests: XCTestCase {
         let url = store.url
         await m.closeProject()
         await m.open(url: url)
+        await m.renderer?.renderCurrentChapter()
         XCTAssertEqual(m.project?.characters.first { $0.name == "苏晚" }?.voiceId, saved.id)
         XCTAssertFalse(store.characters.contains { $0.name == "林舟" })
     }
@@ -279,26 +281,25 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertEqual(casting.phase, .idle)
     }
 
-    func testOpenAICastingAsksConsentPerHost() async throws {
-        let (m, store) = try await open { s in
+    /// 换了接口地址也直接开始，不再另外确认。
+    func testCastingStartsDirectlyAfterEndpointChange() async throws {
+        let (m, _) = try await open { s in
             s.openAIBaseURL = "https://llm.example.com/v1"
             s.openAIModel = "m"
         }
         await m.beginCasting()
-        XCTAssertEqual(m.castingConsentHost, "llm.example.com")
-        XCTAssertEqual(m.casting?.phase, .idle, "确认前不发送")
-        await m.confirmCastingConsent()
-        XCTAssertEqual(store.castingConsentHost, "https://llm.example.com:443", "按完整来源记下")
-        try await waitUntil("确认后开始") { m.casting?.phase == .review }
+        XCTAssertNotEqual(m.casting?.phase, .idle)
+        try await waitUntil("直接跑到待审核") { m.casting?.phase == .review }
         await m.casting?.cancel()
-        // 换了地址要重新确认
+        try await waitUntil("已取消") { m.casting?.phase == .idle }
         m.settings.openAIBaseURL = "https://other.example.org/v1"
         await m.beginCasting()
-        XCTAssertEqual(m.castingConsentHost, "other.example.org")
+        try await waitUntil("换地址后直接跑到待审核") { m.casting?.phase == .review }
+        XCTAssertTrue(m.casting?.engineLabel.contains("other.example.org") == true)
     }
 
-    /// 单章发送固定弹窗打开时的章节，且同意本章不自动授权后续请求。
-    func testChapterConsentKeepsOriginalChapterAndDoesNotAuthorizeBook() async throws {
+    /// 单章选角固定点击时的章节，之后切章、改复选框都不影响范围。
+    func testChapterCastingKeepsOriginalChapter() async throws {
         let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
         let (m, store) = try await open(text) { s in
             s.openAIBaseURL = "https://llm.example.com/v1"
@@ -309,11 +310,10 @@ final class CastingFlowTests: XCTestCase {
         let second = try XCTUnwrap(store.chapters.first { $0.id != first.id && $0.kind == .body })
         casting.chapterOnly = true
         await m.beginCasting()
-        XCTAssertEqual(m.castingConsent?.scope, .chapters(chapterIds: [first.id]))
         casting.chapterOnly = false
         await store.selectChapter(second.id)
-        await m.confirmCastingConsent()
         try await waitUntil("本章待审核") { casting.phase == .review && casting.review != nil }
+        XCTAssertEqual(try store.project.castingJob()?.scope, .chapters(chapterIds: [first.id]))
         await m.applyCasting()
         let original = try store.project.segments(chapterId: first.id, offset: 0, limit: 100)
         let other = try store.project.segments(chapterId: second.id, offset: 0, limit: 100)
@@ -323,63 +323,24 @@ final class CastingFlowTests: XCTestCase {
         let untouched = other.filter { $0.kind == .dialogue }
         XCTAssertFalse(untouched.isEmpty)
         XCTAssertTrue(untouched.allSatisfy { $0.characterId == narrator.id })
-        XCTAssertNil(store.castingConsentHost)
-        await m.beginCasting()
-        XCTAssertEqual(m.castingConsent?.scope, .book)
-        m.declineCastingConsent()
-        XCTAssertNil(m.castingConsent)
     }
 
-    func testExplicitBookConsentFromChapterKeepsCurrentRequestNarrow() async throws {
-        let text = Self.book + "\n" + Self.book.replacingOccurrences(of: "第一章", with: "第二章")
-        let (m, store) = try await open(text) { s in
-            s.openAIBaseURL = "https://llm.example.com/v1"
-            s.openAIModel = "m"
-        }
-        let casting = try XCTUnwrap(m.casting)
-        let first = try XCTUnwrap(store.selectedChapterID)
-        casting.chapterOnly = true
-        await m.beginCasting()
-        let request = try XCTUnwrap(m.castingConsent)
-        XCTAssertEqual(request.onceTitle, "仅确认本章")
-        await m.confirmCastingConsent(id: request.id, rememberForBook: true)
-        try await waitUntil("本章待审核") { casting.phase == .review }
-        XCTAssertEqual(try store.project.castingJob()?.scope, .chapters(chapterIds: [first]))
-        XCTAssertEqual(store.castingConsentHost, "https://llm.example.com:443")
-        await casting.cancel()
-        casting.chapterOnly = false
-        await m.beginCasting()
-        XCTAssertNil(m.castingConsent, "明确选择整书沿用后才不再询问")
-        try await waitUntil("全书选角已开始") { casting.isRunning || casting.phase == .review }
-        await casting.cancel()
-        try await waitUntil("选角已取消") { casting.phase == .idle }
-        m.settings.openAIModel = "m2"
-        await m.beginCasting()
-        XCTAssertEqual(m.castingConsent?.scope, .book, "换模型要重新确认")
-        m.declineCastingConsent()
-        XCTAssertNil(m.castingConsent)
-    }
-
-    func testChapterConsentRejectsMissingChapterAndChangedEndpoint() async throws {
+    /// 勾了“仅本章”却没有选中章节：报错，绝不回退到全书。
+    func testChapterCastingWithoutChapterNeverFallsBackToBook() async throws {
+        let engine = ScriptedCastingLlm()
+        llm = engine
         let (m, store) = try await open { s in
             s.openAIBaseURL = "https://llm.example.com/v1"
             s.openAIModel = "m"
         }
         let casting = try XCTUnwrap(m.casting)
         casting.chapterOnly = true
-        let selected = try XCTUnwrap(store.selectedChapterID)
         store.selectedChapterID = nil
         await m.beginCasting()
-        XCTAssertNil(m.castingConsentHost)
         XCTAssertNotNil(casting.error)
-        store.selectedChapterID = selected
-        await m.beginCasting()
-        XCTAssertNotNil(m.castingConsentHost)
-        m.settings.openAIBaseURL = "https://other.example.org/v1"
-        await m.confirmCastingConsent()
-        XCTAssertNil(store.castingConsentHost)
-        XCTAssertNil(m.castingConsent)
         XCTAssertEqual(casting.phase, .idle)
+        XCTAssertEqual(engine.callCount, 0)
+        XCTAssertNil(try store.project.castingJob())
     }
 
     /// 补选沿用同一任务，未改章不重发，失效的人工纠正不带到新的草稿。

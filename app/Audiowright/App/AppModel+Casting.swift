@@ -4,24 +4,9 @@
 import AWCore
 import Foundation
 
-/// 发送前固定本次操作。恢复任务的范围由项目里保存的任务决定，不能用当前复选框重建。
-struct CastingConsent {
-    let id = UUID()
-    let casting: CastingStore
-    let endpoint: CastingEndpoint
-    let scope: CastingScope?
-    let rangeLabel: String
-    var rerunChapter: Int64? = nil
-
-    var onceTitle: String {
-        if case .chapters(let ids) = scope, ids.count == 1 { return "仅确认本章" }
-        return "仅确认本次"
-    }
-}
-
 /// 选角、朗读模式、云端费用确认与云端设置的串联。
 extension AppModel {
-    /// 本机选角才需要等待合成清空。远程请求与本机预热并行。
+    /// 本机选角才需要等待合成清空。远程请求与本机合成并行。
     func attachCasting(to store: ProjectStore) async {
         let c = CastingStore(store: store)
         c.onActiveChanged = { [weak self] active in self?.castingActiveChanged(active) }
@@ -71,12 +56,7 @@ extension AppModel {
         banner = hint
     }
 
-    /// 取消发送：什么都不启动，渲染和选角任务保持弹窗之前的状态。
-    func declineCastingConsent() {
-        castingConsentHost = nil
-    }
-
-    /// 点击时固定范围；没有选中有效章节时绝不回退到全书。
+    /// 点击时固定接口和范围，配好就直接开始，不再另外确认；没有选中有效章节时绝不回退到全书。
     func beginCasting() async {
         guard let store = project, let casting, casting.store === store, !casting.isRunning else { return }
         if case .paused = casting.phase {
@@ -84,80 +64,31 @@ extension AppModel {
             return
         }
         let scope: CastingScope
-        let rangeLabel: String
         if casting.chapterOnly {
             guard let chapter = store.selectedChapter else {
                 casting.error = "请先选择要选角的章节"
                 return
             }
             scope = .chapters(chapterIds: [chapter.id])
-            rangeLabel = "仅本章「\(chapter.displayTitle)」"
         } else {
             scope = .book
-            rangeLabel = "全书所有参与朗读的章节"
         }
-        await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint,
-                                            scope: scope, rangeLabel: rangeLabel))
+        await runCasting(settings.castingEndpoint, scope: scope)
     }
 
     func rerunCastingChapter() async {
         guard let casting, let chapter = project?.selectedChapter, casting.canRerun(chapter.id) else { return }
-        await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint, scope: nil,
-            rangeLabel: "重选「\(chapter.displayTitle)」，并在\(casting.originalRange)内重算输入变化的批次",
-            rerunChapter: chapter.id))
+        await runCasting(settings.castingEndpoint, rerun: chapter.id)
     }
 
+    /// 恢复任务的范围由项目里保存的任务决定，不能用当前复选框重建。
     func resumeCasting() async {
         guard let casting, casting.canResume else { return }
-        await requestCasting(CastingConsent(casting: casting, endpoint: settings.castingEndpoint,
-                                            scope: nil, rangeLabel: casting.resumeRangeLabel + "。输入变化时会在\(casting.originalRange)内重新核对并重算受影响批次"))
+        await runCasting(settings.castingEndpoint)
     }
 
-    private func requestCasting(_ request: CastingConsent) async {
-        guard let store = project, casting === request.casting, request.casting.store === store,
-              castingConsent == nil else { return }
-        let endpoint = request.endpoint
-        if let origin = endpoint.origin, !request.isApproved(in: settings.defaults) {
-            castingConsent = request
-            castingConsentHost = endpoint.host ?? origin
-            return
-        }
-        await runCasting(endpoint, scope: request.scope, rerun: request.rerunChapter)
-    }
-
-    /// “整书沿用”只决定后续是否再问。本次始终按弹窗打开时的范围发送。
-    func confirmCastingConsent(id: UUID? = nil, rememberForBook: Bool = false) async {
-        guard let request = castingConsent, id == nil || id == request.id,
-              let origin = request.endpoint.origin else { return }
-        castingConsentHost = nil
-        guard let store = project, casting === request.casting, request.casting.store === store else { return }
-        guard validateCastingSettings(request) else { return }
-        if request.scope == .book || rememberForBook {
-            await store.writeConsentHost(origin)
-            guard project === store, casting === request.casting, castingConsent == nil else { return }
-            guard validateCastingSettings(request) else { return }
-            if store.castingConsentHost == origin { request.remember(in: settings.defaults) }
-        }
-        await runCasting(request.endpoint, scope: request.scope, rerun: request.rerunChapter)
-    }
-
-    /// 保存授权会让出主线程，写入前后都要核对。多人导入更换地址时继续等确认，避免误合成。
-    private func validateCastingSettings(_ request: CastingConsent) -> Bool {
-        let current = settings.castingEndpoint
-        guard current != request.endpoint else { return true }
-        if awaitingCastingApply || renderer?.pausedAfterImport == true, let host = current.host, current.configured {
-            castingConsent = CastingConsent(casting: request.casting, endpoint: current,
-                                            scope: request.scope, rangeLabel: request.rangeLabel, rerunChapter: request.rerunChapter)
-            castingConsentHost = host
-        } else {
-            request.casting.error = "选角接口或模型已更改，请重新发起选角并确认发送范围"
-            if request.casting.phase == .idle { stopAwaitingCasting() }
-        }
-        return false
-    }
-
-    private func runCasting(_ endpoint: CastingEndpoint, scope: CastingScope?, rerun: Int64?) async {
-        guard let casting, !casting.isRunning else { return }
+    private func runCasting(_ endpoint: CastingEndpoint, scope: CastingScope? = nil, rerun: Int64? = nil) async {
+        guard let store = project, let casting, casting.store === store, !casting.isRunning else { return }
         do {
             if scope != nil {
                 guard casting.phase == .idle else { return }
@@ -200,9 +131,8 @@ extension AppModel {
         await renderer?.restart()
         guard project === store, self.casting === casting else { return }
         await store.refreshAfterStaleChange()
-        if generateAfterApply, project === store, self.casting === casting, casting.phase == .idle {
-            await generateBook()
-        }
+        guard project === store, self.casting === casting else { return }
+        if generateAfterApply, casting.phase == .idle { await generateBook() } else { afterEdit() }
     }
 
     /// 单人 / 多人切换：已合成的台词过时，重启渲染器。
@@ -211,6 +141,8 @@ extension AppModel {
         guard await store.writeNarrationMode(mode) else { return }
         await renderer?.restart()
         await store.refreshAfterStaleChange()
+        guard project === store else { return }
+        afterEdit()
     }
 
     /// 横幅“换成本机声音”。

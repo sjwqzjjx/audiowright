@@ -57,11 +57,8 @@ struct EditorView: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(visible, id: \.id) { s in
-                        SentenceRow(store: store, segment: s).id(s.id)
-                            .onAppear { if s.id == store.segments.last?.id { Task { await store.loadNextPage() } } }
-                        if store.expandedSegmentID == s.id {
-                            SentenceDrawer(store: store, segment: s).padding(.vertical, 4).padding(.horizontal, 6)
-                        }
+                        // 每句必须恰好是一个视图，也不要再加 .id：否则懒加载列表每次滚动都要从头数完整章
+                        SentenceItem(store: store, segment: s)
                     }
                     if store.isLoadingPage { ProgressView().controlSize(.small).padding(10) }
                     if visible.isEmpty && !search.isEmpty {
@@ -74,22 +71,12 @@ struct EditorView: View {
                 search = ""
                 if let first = store.segments.first { proxy.scrollTo(first.id, anchor: .top) }
             }
-            .onChange(of: model.player?.currentSegmentID) { _, id in follow(id, proxy: proxy) }
+            .background { PlaybackFollower(store: store, proxy: proxy) }
             .onChange(of: store.scrollRequest) { _, id in
                 guard let id else { return }
                 withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
                 store.scrollRequest = nil
             }
-        }
-    }
-
-    /// 跟读：当前句不在已读入的分页里就先补读，再滚到列表中间。
-    private func follow(_ id: Int64?, proxy: ScrollViewProxy) {
-        guard model.settings.autoScroll, let id, let player = model.player,
-              player.chapterID == store.selectedChapterID else { return }
-        Task {
-            guard await store.ensureLoaded(id) else { return }
-            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
         }
     }
 
@@ -106,6 +93,43 @@ struct EditorView: View {
     }
 }
 
+/// 列表里的一句：句子行，展开时下面接朗读设置。读到最后一句时补读下一页。
+private struct SentenceItem: View {
+    let store: ProjectStore
+    let segment: SegmentInfo
+
+    var body: some View {
+        VStack(spacing: 2) {
+            SentenceRow(store: store, segment: segment)
+            if store.expandedSegmentID == segment.id {
+                SentenceDrawer(store: store, segment: segment).padding(.vertical, 4).padding(.horizontal, 6)
+            }
+        }
+        .onAppear { if segment.id == store.segments.last?.id { Task { await store.loadNextPage() } } }
+    }
+}
+
+/// 跟读：播到新的一句就滚到列表中间。单独成一个空视图，切句时只更新它，不重算整个句子列表。
+private struct PlaybackFollower: View {
+    @Environment(AppModel.self) private var model
+    let store: ProjectStore
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        Color.clear.onChange(of: model.player?.currentSegmentID) { _, id in follow(id) }
+    }
+
+    /// 当前句不在已读入的分页里就先补读，再滚过去。
+    private func follow(_ id: Int64?) {
+        guard model.settings.autoScroll, let id, let player = model.player,
+              player.chapterID == store.selectedChapterID else { return }
+        Task {
+            guard await store.ensureLoaded(id) else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+        }
+    }
+}
+
 /// 卡片下方：左侧渲染状态和队列入口，右侧“暂停 / 继续渲染”、“生成有声书”、“导出…”。
 private struct RenderActions: View {
     @Environment(AppModel.self) private var model
@@ -118,7 +142,7 @@ private struct RenderActions: View {
     var body: some View {
         HStack(spacing: 10) {
             Group {
-                if renderer?.state == .running { SpinningIcon(size: 14) } else { AWIcon("status-pending", size: 14) }
+                if renderer?.state == .running { SpinningIcon(size: 14, tint: p.amber) } else { AWIcon("status-pending", size: 14) }
             }
             .foregroundStyle(p.amber)
             Text(RenderText.line(renderer, store: store, awaitingCasting: model.awaitingCastingApply))

@@ -14,7 +14,7 @@ extension AppModel {
         await open(url: url)
     }
 
-    /// 打开项目：先停掉旧项目的渲染器，再打开、记入书架、启动渲染器（排当前章）。
+    /// 打开项目：先停掉旧项目的渲染器，再打开、记入书架、启动渲染器（只接着做没做完的队列）。
     /// holdRendering：渲染器启动即暂停（多人演播导入后等用户操作）。
     func open(url: URL, holdRendering: Bool = false) async {
         guard !isOpening else { return }
@@ -113,7 +113,6 @@ extension AppModel {
         preview.stop()
         let closing = casting
         casting = nil
-        castingConsentHost = nil
         activeCastingEndpoint = nil
         awaitingCastingApply = false
         await closing?.shutdown()
@@ -130,8 +129,8 @@ extension AppModel {
         cacheCleanup.reset()
     }
 
-    /// 切到某章：读第一页，告诉渲染器当前章（只聚焦，不入队）。
-    /// 只有用户明确“渲染本章 / 整卷 / 生成有声书”才排进队列；切章不会自动重试失败句。
+    /// 切到某章：读第一页，告诉渲染器当前章（已排队时优先做它）。切章本身不合成：
+    /// 只有用户明确“渲染本章 / 整卷 / 生成有声书”或播放、试听才合成。
     /// 用户切到别的章时停止播放；播放器章末自动换章时（fromPlayer）不停。
     func selectChapter(_ id: Int64, fromPlayer: Bool = false) async {
         guard let store = project else { return }
@@ -144,12 +143,12 @@ extension AppModel {
         }
     }
 
-    /// 改完一句文字后：句子变成待合成 / 过时，唤醒渲染器重新聚焦当前章。
+    /// 改完一句文字后：合成过的章重新合成改动的句子；没要求合成过的章不会因此开始。
     func afterEdit() {
         // 暂停 / 待审核的选角：改过正文的章要重新选角（新开朗读的章由面板阶段变化时刷新），面板跟着更新
         if let casting, casting.phase != .idle, !casting.isRunning { Task { await casting.refreshRedoChapters() } }
         guard let chapter = project?.selectedChapterID else { return }
-        renderer?.focus(chapter: chapter)
+        renderer?.chapterEdited(chapter)
     }
 
     /// 换旁白声音：写进项目，已合成的句子过时，重启渲染器。
@@ -160,6 +159,8 @@ extension AppModel {
             return
         }
         await renderer.changeVoice(id)
+        guard project === store else { return }
+        afterEdit()
     }
 
     /// 声音库跟着项目目录走。没搬成就不改设置，两者始终一致。
@@ -194,6 +195,8 @@ extension AppModel {
         }
         // 连续改设置时渲染器只按最后一次的值重启（RenderController 串行合并）
         await renderer?.apply(profile: settings.renderProfile)
+        // 换了模型：要求合成过的当前章按新模型重做
+        if let chapter = project?.selectedChapterID { renderer?.chapterEdited(chapter) }
     }
 
     // MARK: - 导入
@@ -214,14 +217,19 @@ extension AppModel {
     }
 
     /// 建项目完成：关掉向导、打开新项目。
-    /// 多人演播：直接进制作页，不弹发送确认，也不合成；用户在“选角”页开始选角，
+    /// 多人演播：直接进制作页，不发送正文，也不合成；用户在“选角”页开始选角，
     /// 审核应用后再整书合成（费用确认照常），或点“继续渲染”先用书的声音合成。
     func finishImport(_ summary: ProjectSummary, narration: NarrationMode = .single) async {
         sheet = nil
         importStore = nil
         let multi = narration == .multi
         await open(url: URL(fileURLWithPath: summary.path, isDirectory: true), holdRendering: multi)
-        guard multi, project != nil else { return }
+        guard let store = project else { return }
+        guard multi else {
+            // 单人朗读：“开始制作”就是要求合成，从当前章开始
+            if let chapter = store.selectedChapterID { await renderer?.enqueueChapter(chapter) }
+            return
+        }
         renderer?.pauseAfterImport()
         inspectorTab = .casting
     }

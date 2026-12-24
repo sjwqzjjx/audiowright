@@ -17,7 +17,7 @@ struct SettingsTextField: View {
     }
 }
 
-/// 钥匙串里的一项凭据：已保存时只显示“已保存在钥匙串”，不回显内容；可替换、可清除。
+/// 一项凭据：已保存时只显示存在哪里，不回显内容；可替换、可清除。
 struct SecretField: View {
     @Environment(\.palette) private var p
     let name: String
@@ -33,7 +33,7 @@ struct SecretField: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
-                SecureField(saved ? "已保存在钥匙串" : placeholder, text: $draft)
+                SecureField(saved ? (store.isStoredInFile(name: name) ? "已保存在本机" : "已保存在钥匙串") : placeholder, text: $draft)
                     .textFieldStyle(.plain).font(.system(size: 12.5))
                     .fieldBox()
                 Button("保存", action: save).buttonStyle(GhostButtonStyle(height: 28))
@@ -65,6 +65,10 @@ struct SecretField: View {
             try store.deleteSecret(name: name)
             saved = false
             error = nil
+            onChange()
+        } catch is LocalCredentialStore.LeftoverError {
+            saved = false
+            error = LocalCredentialStore.LeftoverError().errorDescription
             onChange()
         } catch {
             self.error = CoreErrorText.message(error)

@@ -6,7 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use aw_project::{
-    ApplyPlan, ApplyStats, CastingState, PlanCharacter, PlanLine, Project, ProjectError,
+    AgeGroup, ApplyPlan, ApplyStats, CastingState, Gender, PlanCharacter, PlanLine, Project,
+    ProjectError,
 };
 
 use crate::job::{acquire, job_status, project_roster};
@@ -22,6 +23,64 @@ pub struct ReviewDecision {
     pub rejected_characters: Vec<String>,
     /// 接受的合并建议 (from, into)：from 的台词归 into，from 的名字和别名并进 into。
     pub accepted_merges: Vec<(String, String)>,
+    /// 用户在审核时自己加的角色。只有纠正用到的才会建。
+    pub added_characters: Vec<NewCharacter>,
+}
+
+/// 审核时用户自己加的角色（例如给系统提示音用的“系统”）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCharacter {
+    pub name: String,
+    pub gender: Gender,
+    pub age: AgeGroup,
+}
+
+const MAX_NEW_NAME_CHARS: usize = 30;
+
+/// 核对用户自己取的角色名，返回去掉首尾空白的名字。不能为空、是保留名，或与已有角色、
+/// 审核列表里的角色（含别名）重名，否则纠正的去向会有歧义。
+pub fn check_new_character(project: &Project, name: &str) -> Result<String, ProjectError> {
+    let narrators: Vec<String> = project
+        .characters()?
+        .into_iter()
+        .filter(|c| c.is_narrator)
+        .map(|c| c.name)
+        .collect();
+    check_new_name(&project_roster(project)?, &narrators, name)
+}
+
+fn check_new_name(
+    roster: &crate::Roster,
+    narrators: &[String],
+    name: &str,
+) -> Result<String, ProjectError> {
+    let name = name.trim();
+    let key = normalize_name(name);
+    let invalid = |message: String| Err(ProjectError::Invalid(message));
+    if key.is_empty() {
+        return invalid("角色名不能为空".into());
+    }
+    if name.chars().count() > MAX_NEW_NAME_CHARS {
+        return invalid(format!("角色名最多 {MAX_NEW_NAME_CHARS} 个字"));
+    }
+    if name.contains(['〔', '〕']) || name.chars().any(char::is_control) {
+        return invalid("角色名里有不能用的符号".into());
+    }
+    if crate::prompt::is_reserved_name(name) || narrators.iter().any(|n| normalize_name(n) == key) {
+        return invalid(format!("“{name}”是保留的名字，请换一个"));
+    }
+    let taken = roster.entries().iter().find(|e| {
+        std::iter::once(&e.name)
+            .chain(&e.aliases)
+            .any(|n| normalize_name(crate::display_name(n)) == key)
+    });
+    if let Some(e) = taken {
+        return invalid(format!(
+            "已经有“{}”这个角色，请直接选择或换个名字",
+            crate::display_name(&e.name)
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 /// 把草稿写进项目（一个事务），然后给没有声音的角色自动分配声音。
@@ -120,6 +179,29 @@ fn build_plan(
     corrections: &HashMap<i64, String>,
 ) -> Result<ApplyPlan, ProjectError> {
     let roster = project_roster(project)?;
+    let mut added: Vec<PlanCharacter> = Vec::new();
+    for new in &decision.added_characters {
+        // 没有台词改给它的不建，也不用核对
+        if !corrections.values().any(|n| *n == new.name) {
+            continue;
+        }
+        let name = check_new_character(project, &new.name)?;
+        if added
+            .iter()
+            .any(|c| normalize_name(&c.name) == normalize_name(&name))
+        {
+            return Err(ProjectError::Invalid(format!("新增的角色“{name}”重复了")));
+        }
+        added.push(PlanCharacter {
+            key: new.name.clone(),
+            existing_id: None,
+            name,
+            aliases: Vec::new(),
+            gender: new.gender,
+            age: new.age,
+            description: String::new(),
+        });
+    }
     let canon = |n: &str| roster.resolve(n).map(|e| e.name.clone());
     let require = |n: &str| {
         canon(n).ok_or_else(|| ProjectError::Invalid(format!("找不到角色“{n}”，请重新核对")))
@@ -165,7 +247,11 @@ fn build_plan(
     let mut corrected = 0;
     for d in project.casting_drafts()? {
         let speaker = if let Some(name) = corrections.get(&d.segment_id) {
-            let name = require(name)?;
+            let name = if added.iter().any(|c| c.key == *name) {
+                name.clone()
+            } else {
+                require(name)?
+            };
             if rejected.contains(&name) {
                 return Err(ProjectError::Invalid(format!(
                     "纠正目标“{name}”已被拒绝，请重新核对"
@@ -237,6 +323,7 @@ fn build_plan(
                 description: e.description.clone(),
             }
         })
+        .chain(added)
         .collect();
     Ok(ApplyPlan { characters, lines })
 }
