@@ -15,6 +15,7 @@
 - Rendering a chapter, redoing a sentence or generating the audiobook while paused now resumes synthesis instead of leaving it queued; the queue panel shows when it is paused.
 - Rename a character across the whole book from the character list in casting, or merge it into an existing one; both can be undone.
 - The render queue is split into Unfinished and Done tabs, each with its total; more chapters load as you scroll, and the ones being synthesized come first.
+- Removed the character library button from the studio toolbar; the library lives in the Casting tab on the right.
 
 ## 0.1.0 (build 1) — 2026-12-24
 
