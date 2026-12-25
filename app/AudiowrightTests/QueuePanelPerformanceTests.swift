@@ -16,7 +16,7 @@ final class QueuePanelPerformanceTests: XCTestCase {
         let rows = (1...Self.chapters).map {
             QueuedChapter(chapterId: Int64($0), title: "第\($0)章 标题", volumeTitle: nil, ready: 0, total: 83, state: .queued)
         }
-        let list = QueueVolumeList(volumes: RenderController.group(rows), rendering: [1]) { _ in }.frame(width: 900, height: 300)
+        let list = QueueChapterList(chapters: rows, hasMore: false, rendering: [1], loadMore: {}, cancel: { _ in }).frame(width: 900, height: 300)
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 900, height: 300), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -58,21 +58,24 @@ final class QueuePanelPerformanceTests: XCTestCase {
         await renderer.enqueueBook()
 
         let opening = try await Self.worstStall { model.showQueue = true }
-        try await waitUntil("列出全书") { renderer.queue.count == Self.chapters }
-        let first = try XCTUnwrap(renderer.queue.last { $0.state == .queued })
+        try await waitUntil("列出全书") {
+            renderer.queueList.unfinishedCount + renderer.queueList.doneCount == Self.chapters
+        }
+        let first = try XCTUnwrap(renderer.queueList.rows.last)
+        XCTAssertEqual(renderer.queueList.rows.count, QueueListStore.pageSize, "只加载第一页")
         renderer.cancelChapter(first.chapterId)
-        XCTAssertFalse(renderer.volumeSummaries.flatMap(\.chapters).contains { $0.chapterId == first.chapterId })
-        XCTAssertTrue(renderer.hasQueuedChapters)
+        XCTAssertFalse(renderer.queueList.rows.contains { $0.chapterId == first.chapterId })
+        XCTAssertGreaterThan(renderer.queueList.unfinishedCount, 0)
 
         let cancelling = try await Self.worstStall {
             renderer.cancelAll()
-            XCTAssertFalse(renderer.hasQueuedChapters, "点下去立刻生效，不等查库")
+            XCTAssertEqual(renderer.queueList.unfinishedCount, 0, "点下去立刻生效，不等查库")
         }
         print("AWPERF 打开面板最长卡顿 \(opening)，全部取消最长卡顿 \(cancelling)")
         XCTAssertLessThan(opening, .milliseconds(250))
         XCTAssertLessThan(cancelling, .milliseconds(250))
-        XCTAssertFalse(renderer.hasQueuedChapters, "查过库以后也不能又冒出来")
-        XCTAssertFalse(renderer.volumeSummaries.flatMap(\.chapters).contains { $0.state != .done })
+        XCTAssertEqual(renderer.queueList.unfinishedCount, 0, "查过库以后也不能又冒出来")
+        XCTAssertTrue(renderer.queueList.unfinishedRows.isEmpty)
         let project = try XCTUnwrap(model.project).project
         let jobs = try await Task.detached { try project.queue() }.value
         XCTAssertFalse(jobs.contains { $0.state == .queued }, "数据库里也取消了")

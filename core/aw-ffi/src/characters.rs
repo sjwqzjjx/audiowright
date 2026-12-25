@@ -8,6 +8,17 @@ use crate::casting_types::{AgeGroup, CharacterInfo, Emotion};
 use crate::errors::ProjectError;
 use crate::project::Project;
 
+/// 改名的结果。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RenameOutcome {
+    Renamed,
+    /// 新名字已经是另一个角色的名字或别名，什么都没改。
+    Taken {
+        character_id: i64,
+        name: String,
+    },
+}
+
 #[uniffi::export]
 impl Project {
     /// 本书的角色：旁白在前，其余按台词数降序。
@@ -30,6 +41,21 @@ impl Project {
         Ok(self
             .lock()?
             .add_character(&name, gender.into(), age.into())?)
+    }
+
+    /// 全书给角色改名，一步可撤销，不影响已合成的句子。选角没结束、名字不能用时报错。
+    pub fn rename_character(
+        &self,
+        character_id: i64,
+        name: String,
+    ) -> Result<RenameOutcome, ProjectError> {
+        let outcome = aw_casting::rename_character(&*self.lock()?, character_id, &name)?;
+        Ok(match outcome {
+            aw_casting::RenameOutcome::Renamed => RenameOutcome::Renamed,
+            aw_casting::RenameOutcome::Taken { character_id, name } => {
+                RenameOutcome::Taken { character_id, name }
+            }
+        })
     }
 
     /// 设置角色的声音（nil 清除）。该角色的句子置过时，返回置过时的句数。

@@ -13,6 +13,8 @@
 - The interface stays responsive with a whole book in the queue, and "Cancel all" clears the list at once.
 - No more stutter between sentences when listening to long chapters.
 - Rendering a chapter, redoing a sentence or generating the audiobook while paused now resumes synthesis instead of leaving it queued; the queue panel shows when it is paused.
+- Rename a character across the whole book from the character list in casting, or merge it into an existing one; both can be undone.
+- The render queue is split into Unfinished and Done tabs, each with its total; more chapters load as you scroll, and the ones being synthesized come first.
 
 ## 0.1.0 (build 1) — 2026-12-24
 

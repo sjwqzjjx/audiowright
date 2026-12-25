@@ -47,6 +47,14 @@ pub struct QueuedChapter {
     pub state: JobState,
 }
 
+/// 队列面板一个标签页的前若干章，以及两个标签页各自的总章数。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QueuePage {
+    pub chapters: Vec<QueuedChapter>,
+    pub queued: u32,
+    pub done: u32,
+}
+
 fn queued(q: aw_project::QueuedChapter) -> QueuedChapter {
     QueuedChapter {
         chapter_id: q.chapter_id,
@@ -139,6 +147,26 @@ impl Project {
     /// 队列面板：排队中的在前（按调度顺序），其余按排队时间倒序。
     pub fn queue(&self) -> Result<Vec<QueuedChapter>, ProjectError> {
         Ok(self.lock()?.queue()?.into_iter().map(queued).collect())
+    }
+
+    /// 队列面板的一个标签页：处于 `state` 的前 `limit` 章，`first` 里的章排最前。
+    pub fn queue_page(
+        &self,
+        state: JobState,
+        first: Vec<i64>,
+        limit: u32,
+    ) -> Result<QueuePage, ProjectError> {
+        let state = match state {
+            JobState::Queued => aw_project::JobState::Queued,
+            JobState::Done => aw_project::JobState::Done,
+            JobState::Cancelled => aw_project::JobState::Cancelled,
+        };
+        let page = self.lock()?.queue_page(state, &first, limit)?;
+        Ok(QueuePage {
+            chapters: page.chapters.into_iter().map(queued).collect(),
+            queued: page.queued,
+            done: page.done,
+        })
     }
 
     /// 就绪且缓存文件存在时返回音频文件的绝对路径（WAV，播放和拼接用）。

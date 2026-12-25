@@ -97,7 +97,11 @@ struct PendingVoiceSwitch {
         let warning = permanent
             ? "这次改动太大，应用后不能撤销，之前的撤销记录也会清空。建议先复制一份项目。\n" : ""
         let muted = plan.mutedReady == 0 ? "" : "\n另有 \(plan.mutedReady) 句在暂不朗读的章里，已有成品会作废，重新打开朗读后要重做。"
-        return warning + "影响 \(plan.chapterIds.count) 章、\(plan.segmentIds.count) 句。\(list)\n其中云端 \(cost.segments) 句、\(cost.chars) 字，\(money)。缓存命中可能减少费用。" + muted
+        var merging = ""
+        if case let .merge(from, into) = change, let a = store.character(from), let b = store.character(into) {
+            merging = "“\(a.name)”的全部台词归到“\(b.name)”，并改用它的声音。\n"
+        }
+        return warning + merging + "影响 \(plan.chapterIds.count) 章、\(plan.segmentIds.count) 句。\(list)\n其中云端 \(cost.segments) 句、\(cost.chars) 字，\(money)。缓存命中可能减少费用。" + muted
     }
 }
 

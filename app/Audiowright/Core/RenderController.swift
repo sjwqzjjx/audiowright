@@ -16,17 +16,6 @@ extension Renderer {
     }
 }
 
-/// 渲染队列面板的一卷：卷内排过队的章。
-struct VolumeQueueSummary: Identifiable, Equatable {
-    let id: String
-    let title: String
-    let ready: UInt32
-    let total: UInt32
-    let chapters: [QueuedChapter]
-
-    var fraction: Double { total == 0 ? 0 : Double(ready) / Double(total) }
-}
-
 /// 一个项目的渲染器包装：启动 / 停止、排队、暂停继续、取消、换一版；
 /// 事件经 EventCoalescer 合并后交给 ProjectStore 并更新计数和队列。
 /// Renderer 的阻塞方法（enqueue_* / regenerate）一律放后台线程。
@@ -45,8 +34,8 @@ final class RenderController {
     var queued: UInt32 = 0
     var ready: UInt32 = 0
     var failed: UInt32 = 0
-    var queue: [QueuedChapter] = []
-    var volumeSummaries: [VolumeQueueSummary] = []
+    /// 队列面板的数据（分标签页、按需加载）。
+    let queueList: QueueListStore
     var lastError: String?
     /// 最近的渲染事件（诊断包用，不含文字）。
     @ObservationIgnored private(set) var eventLog = RenderEventLog()
@@ -124,17 +113,6 @@ final class RenderController {
     @ObservationIgnored private(set) var closed = false
     /// 内部重启时旧渲染器的事件可能没处理完：启动后重读句子状态。
     @ObservationIgnored private var missedEvents = false
-    /// 队列查询次数（测试用来确认只在抽屉打开时查、且节流）。
-    @ObservationIgnored private(set) var queueQueryCount = 0
-    /// 队列抽屉是否打开；关着时不查队列，打开时立刻查一次。
-    var queueVisible = false {
-        didSet { if queueVisible && !oldValue { scheduleQueueRefresh() } }
-    }
-    /// 队列查询最小间隔（每章两个 COUNT 子查询，全书排队后很重）。
-    @ObservationIgnored var queueRefreshInterval: Duration = .seconds(1)
-    @ObservationIgnored private var lastQueueQuery: ContinuousClock.Instant?
-    @ObservationIgnored private var queueRefreshQueued = false
-    @ObservationIgnored private var refreshingQueue = false
 
     init(store: ProjectStore, engine: any TtsEngine, profile: RenderProfile, cloud: CloudRenderOptions? = nil,
          secrets: (any SecretStore)? = nil) {
@@ -145,6 +123,15 @@ final class RenderController {
         self.cloud = cloud
         desiredCloud = cloud
         self.secrets = secrets
+        queueList = QueueListStore(project: store.project)
+        queueList.pinned = { [weak store] in
+            guard let store else { return [] }
+            let active = store.chapterStatus.filter { $0.value.rendering > 0 }.map(\.key)
+            return active + [store.selectedChapterID].compactMap { $0 }
+        }
+        queueList.onError = { [weak self] in
+            self?.lastError = "读取渲染队列失败：\(CoreErrorText.message($0))"
+        }
     }
 
     var isRunning: Bool { renderer != nil }
@@ -599,6 +586,8 @@ final class RenderController {
     func focus(chapter: Int64?) {
         expirePlaybackLookups()
         renderer?.focusChapter(chapterId: limitedToLocal ? nil : chapter)
+        // 当前章排在列表最前
+        queueList.refresh()
     }
 
     /// 改过这一章的内容：以前要求合成过并做完的重新合成改动的句子，没要求过的不动。
@@ -704,34 +693,14 @@ final class RenderController {
     func cancelChapter(_ id: Int64) {
         guard let renderer else { return }
         renderer.cancelChapter(chapterId: id)
-        showCancelled { $0.chapterId == id }
+        queueList.removeCancelled(id)
     }
 
     func cancelAll() {
         guard let renderer else { return }
         renderer.cancelAll()
-        showCancelled { _ in true }
+        queueList.removeCancelled(nil)
     }
-
-    /// 点了取消立刻从面板去掉，不等下一次查库；随后的查询以数据库为准。
-    private func showCancelled(_ matches: (QueuedChapter) -> Bool) {
-        publish(queue.map { item in
-            guard item.state == .queued, matches(item) else { return item }
-            var next = item
-            next.state = .cancelled
-            return next
-        })
-        scheduleQueueRefresh()
-    }
-
-    /// 面板只列排队中和做完的章；取消掉的不再列出，否则取消全书后仍是上千行，像没取消一样。
-    private func publish(_ fresh: [QueuedChapter]) {
-        guard fresh != queue else { return }
-        queue = fresh
-        volumeSummaries = Self.group(fresh.filter { $0.state != .cancelled })
-    }
-
-    var hasQueuedChapters: Bool { queue.contains { $0.state == .queued } }
 
     /// 返回没有受理的原因，同时写进 lastError；nil 表示已受理。
     @discardableResult
@@ -749,7 +718,7 @@ final class RenderController {
             } catch {
                 refused = CoreErrorText.message(error)
             }
-            scheduleQueueRefresh()
+            queueList.refresh()
         } else {
             refused = closed ? "项目已经关闭" : "渲染器没有在运行，请先点“重试连接”"
         }
@@ -787,50 +756,7 @@ final class RenderController {
                 handleAlert(event)
             }
         }
-        scheduleQueueRefresh()
-    }
-
-    func scheduleQueueRefresh() {
-        guard queueVisible else { return }
-        queueRefreshQueued = true
-        guard !refreshingQueue else { return }
-        refreshingQueue = true
-        Task { await drainQueueRefresh() }
-    }
-
-    private func drainQueueRefresh() async {
-        let project = store.project
-        while queueRefreshQueued && queueVisible {
-            if let last = lastQueueQuery {
-                let wait = last + queueRefreshInterval - .now
-                if wait > .zero { try? await Task.sleep(for: wait) }
-            }
-            queueRefreshQueued = false
-            queueQueryCount += 1
-            lastQueueQuery = .now
-            do {
-                publish(try await Task.detached { try project.queue() }.value)
-            } catch {
-                lastError = "读取渲染队列失败：\(CoreErrorText.message(error))"
-            }
-        }
-        refreshingQueue = false
-    }
-
-    /// 按卷名分组，保持队列顺序；没有卷的归“未分卷”。
-    static func group(_ queue: [QueuedChapter]) -> [VolumeQueueSummary] {
-        var order: [String] = []
-        var buckets: [String: [QueuedChapter]] = [:]
-        for item in queue {
-            let key = item.volumeTitle ?? "未分卷"
-            if buckets[key] == nil { order.append(key) }
-            buckets[key, default: []].append(item)
-        }
-        return order.map { key in
-            let items = buckets[key] ?? []
-            return VolumeQueueSummary(id: key, title: key, ready: items.reduce(0) { $0 + $1.ready },
-                                      total: items.reduce(0) { $0 + $1.total }, chapters: items)
-        }
+        queueList.refresh()
     }
 }
 

@@ -11,6 +11,7 @@ mod casting_apply;
 mod casting_drafts;
 mod casting_invalidate;
 mod casting_store;
+mod character_identity;
 mod characters;
 mod cloud;
 mod create;
@@ -29,6 +30,7 @@ mod model;
 pub use mix::{MixAnchor, MixRow};
 mod preview;
 mod project;
+mod queue_page;
 mod read;
 mod ready_check;
 mod render_manifest;
@@ -57,6 +59,7 @@ pub use model::{
 };
 pub use preview::PreviewChapter;
 pub use project::Project;
+pub use queue_page::QueuePage;
 pub use read::{BookInfo, ChapterInfo, SegmentInfo, VolumeInfo};
 pub use render_manifest::{RenderManifest, clone_profile_for, is_clone_profile};
 pub use render_query::{

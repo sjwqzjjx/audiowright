@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use aw_casting::{
     AssignContext, CastingConfig, CastingError, CastingRunner, CastingScope, NewCharacter,
-    ReviewDecision, apply_review, apply_review_with_corrections, builtin_voices,
-    check_new_character, same_rule_pattern_segments, segment_rule_candidate,
+    RenameOutcome, ReviewDecision, apply_review, apply_review_with_corrections, builtin_voices,
+    check_new_character, rename_character, same_rule_pattern_segments, segment_rule_candidate,
 };
 use aw_cloud::LlmJsonRequest;
 use aw_project::{AgeGroup, Gender, Project, SegmentKind};
@@ -34,6 +34,15 @@ fn cast_with(
     said: &'static [&'static str],
 ) -> std::path::PathBuf {
     let path = common::make_book(dir, 1, 8);
+    cast_book(&path, roster, said);
+    path
+}
+
+fn cast_book(
+    path: &std::path::Path,
+    roster: &'static [&'static str],
+    said: &'static [&'static str],
+) {
     let llm = FakeLlm::scripted(vec![]).with_fallback(Box::new(move |req: &LlmJsonRequest| {
         if req.schema_json.contains("\"characters\"") {
             return Ok(common::roster_json(roster));
@@ -50,7 +59,7 @@ fn cast_with(
     }));
     let (listener, rx) = events();
     let _r = CastingRunner::start(
-        &path,
+        path,
         CastingScope::Book,
         Arc::new(llm),
         "fake",
@@ -59,7 +68,6 @@ fn cast_with(
     )
     .unwrap();
     wait_terminal(&rx);
-    path
 }
 
 fn ctx() -> AssignContext<'static> {
@@ -594,4 +602,58 @@ fn corrected_speaker_is_certain_and_survives_another_cast() {
     );
     apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
     check();
+}
+
+/// 改名后旧名字是别名：再选角时模型仍说旧名字，也归到同一个角色，不会又冒出来。
+#[test]
+fn renamed_character_is_recognised_by_its_old_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cast_with(dir.path(), &["陈令"], &["陈令"]);
+    let p = Project::open(&path).unwrap();
+    assert!(
+        rename_character(&p, 1, "陈伶").is_err(),
+        "审核没结束不能改名"
+    );
+    apply_review(&p, &ReviewDecision::default(), &ctx()).unwrap();
+    let id = p
+        .characters()
+        .unwrap()
+        .iter()
+        .find(|c| c.name == "陈令")
+        .unwrap()
+        .id;
+    let other = p
+        .add_character("苏晴", Gender::Female, AgeGroup::Adult)
+        .unwrap();
+    for bad in ["", "旁白", "甲\n乙"] {
+        assert!(rename_character(&p, id, bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        rename_character(&p, id, "苏晴").unwrap(),
+        RenameOutcome::Taken {
+            character_id: other,
+            name: "苏晴".into()
+        }
+    );
+    assert_eq!(
+        rename_character(&p, id, "陈伶").unwrap(),
+        RenameOutcome::Renamed
+    );
+    assert!(
+        matches!(rename_character(&p, other, "陈令").unwrap(), RenameOutcome::Taken { character_id, .. } if character_id == id),
+        "别名也算占用"
+    );
+    assert!(p.casting_draft_characters().unwrap().is_empty());
+    drop(p);
+
+    cast_book(&path, &["陈令"], &["陈令"]);
+    let again = Project::open(&path).unwrap();
+    assert!(
+        again
+            .casting_draft_characters()
+            .unwrap()
+            .iter()
+            .all(|d| d.name != "陈令"),
+        "旧名字又成了新角色"
+    );
 }

@@ -40,6 +40,11 @@ pub enum VoiceSwitch {
     Batch {
         assignments: Vec<VoiceSwitchAssignment>,
     },
+    /// 把角色 `from` 并进 `into`：全书台词（含锁定的）改归属，`from` 删掉，名字留作别名。
+    Merge {
+        from: i64,
+        into: i64,
+    },
     Model {
         model_profile: String,
     },
@@ -73,6 +78,7 @@ impl From<VoiceSwitch> for aw_project::VoiceSwitch {
                     .map(|a| (a.character_id, a.voice_id))
                     .collect(),
             ),
+            VoiceSwitch::Merge { from, into } => Self::Merge { from, into },
             VoiceSwitch::Model { model_profile } => Self::Model(model_profile),
             VoiceSwitch::Profiles {
                 model_profile,
