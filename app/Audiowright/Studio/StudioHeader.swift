@@ -4,7 +4,7 @@
 import AppKit
 import SwiftUI
 
-/// 面包屑页头：“书架 / 书名 · 章名  N 章”，右侧导入、检查器开关、… 菜单。
+/// 面包屑页头：“书架 / 书名 · 章名  N 章”，右侧对白与混音、精修、导出、检查器开关、… 菜单。
 struct StudioHeader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -20,11 +20,6 @@ struct StudioHeader: View {
             Text(countLabel).font(.system(size: 12)).foregroundStyle(p.text3).padding(.leading, 4).padding(.top, 2)
             Spacer(minLength: 12)
             if !model.editingMix {
-                Button {
-                    model.showInspector = true
-                    model.inspectorTab = .casting
-                } label: { Label("角色库", systemImage: "person.2") }
-                    .buttonStyle(QuietButtonStyle())
                 Button {
                     if let chapter = store.selectedChapterID {
                         model.mixSession = MixSession(store: store, chapter: chapter)
