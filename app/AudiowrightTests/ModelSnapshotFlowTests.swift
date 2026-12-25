@@ -281,7 +281,10 @@ final class ModelSnapshotFlowTests: XCTestCase {
         r.pause()
         let cloud = store.segments[2].id, local = store.segments[4].id
         _ = try store.project.setSegmentVoiceOverride(segmentId: cloud, voiceId: "volc:BV700_streaming")
+        // 回听占用时重新合成只排队、不解除暂停，留一句本机句等继续
+        await r.beginReadbackHold()
         await r.regenerate(local)
+        r.endReadbackHold()
         let calls = engine.callCount
         await m.previewSwitch(.replace(from: "volc:BV700_streaming", to: "qwen3:ryan"))
         XCTAssertEqual(m.pendingVoiceSwitch?.plan.segmentIds, [cloud])

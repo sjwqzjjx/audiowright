@@ -132,7 +132,11 @@ extension AppModel {
         guard project === store, self.casting === casting else { return }
         await store.refreshAfterStaleChange()
         guard project === store, self.casting === casting else { return }
-        if generateAfterApply, casting.phase == .idle { await generateBook() } else { afterEdit() }
+        if generateAfterApply, casting.phase == .idle {
+            await withCostConfirm(.generateAfterCasting)
+        } else {
+            afterEdit()
+        }
     }
 
     /// 单人 / 多人切换：已合成的台词过时，重启渲染器。

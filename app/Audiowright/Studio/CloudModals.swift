@@ -46,7 +46,7 @@ struct CostConfirmModal: View {
 
     private var confirmTitle: String {
         switch model.costConfirmAction {
-        case .generateBook: "确认并生成"
+        case .generateBook, .generateAfterCasting: "确认并生成"
         case .exportRange: "确认并合成"
         case .resume: "确认并继续"
         }
