@@ -7,6 +7,8 @@ import Foundation
 /// 确认云端费用之后要做的事。
 enum CostConfirmAction: Equatable {
     case generateBook, exportRange([Int64]?), resume
+    /// 选角审核应用后自动整书合成：不是用户当场点的合成，用户自己的暂停保留。
+    case generateAfterCasting
 }
 
 /// 云端费用闸门（设计 §6）。
@@ -85,6 +87,7 @@ extension AppModel {
         if renderer?.pausedAfterImport == true { renderer?.resumeQueue() }
         switch action {
         case .generateBook: await renderer?.enqueueBook()
+        case .generateAfterCasting: await renderer?.enqueueBook(resuming: false)
         case .exportRange(let volumes): await enqueueExportRange(volumes)
         case .resume: break
         }

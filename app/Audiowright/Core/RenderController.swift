@@ -527,11 +527,11 @@ final class RenderController {
 
     func enqueueChapter(_ id: Int64) async { await blocking { try $0.enqueueChapter(chapterId: id) } }
     func enqueueVolume(_ id: Int64) async { await blocking { try $0.enqueueVolume(volumeId: id) } }
-    /// “生成有声书”：全书朗读的章按顺序排队。
-    func enqueueBook() async { await blocking { try $0.enqueueBook() } }
+    /// “生成有声书”：全书朗读的章按顺序排队。resuming：用户当场点的，解除自己的暂停。
+    func enqueueBook(resuming: Bool = true) async { await blocking(resuming: resuming) { try $0.enqueueBook() } }
 
-    /// 重新合成一句。返回没有受理的原因（可直接显示）；nil 表示已排进队列，
-    /// 但暂停、选角或云端提示期间要等继续后才合成，等待原因见 playbackBlockedReason。
+    /// 重新合成一句。返回没有受理的原因（可直接显示）；nil 表示已排进队列（用户自己的暂停随之解除），
+    /// 但选角、回听或云端提示期间要等继续后才合成，等待原因见 playbackBlockedReason。
     @discardableResult
     func regenerate(_ segmentID: Int64) async -> String? {
         if limitedToLocal, store.segment(segmentID).map(stableLocalSegment) != true {
@@ -654,6 +654,16 @@ final class RenderController {
         resumeInternally()
     }
 
+    /// 用户明确要求合成（渲染本章 / 整卷、重新合成、生成有声书）：自己点的暂停随之解除，
+    /// 否则只排队不动。选角、回听、费用等要先处理的原因照样停着；云端暂停提示保留。
+    private func resumeForRequest() {
+        guard state == .paused, switchHolds == 0, resumeBlockedReason == nil else { return }
+        manuallyPaused = false
+        pausedAfterImport = false
+        pausedForAlert = false
+        resumeInternally()
+    }
+
     /// 选角、回听结束后的自动继续：不是用户点的“继续”，云端暂停提示保留。
     /// 云端暂停时用一条“只恢复本机”的命令，核心里云端始终停着，没有先放开再补停的空档。
     func resumeInternally() {
@@ -725,7 +735,7 @@ final class RenderController {
 
     /// 返回没有受理的原因，同时写进 lastError；nil 表示已受理。
     @discardableResult
-    private func blocking(bulk: Bool = true,
+    private func blocking(bulk: Bool = true, resuming: Bool = true,
                           _ call: @escaping @Sendable (Renderer) throws -> some Sendable) async -> String? {
         var refused: String?
         if bulk, limitedToLocal {
@@ -733,8 +743,9 @@ final class RenderController {
         } else if let r = renderer {
             do {
                 _ = try await r.performBlocking(call)
-                // 只把“队列已空”改回合成中；暂停、引擎不可用要等用户继续 / 重试
+                // 引擎不可用要等用户重试
                 if state == .idle { state = .running }
+                if resuming { resumeForRequest() }
             } catch {
                 refused = CoreErrorText.message(error)
             }

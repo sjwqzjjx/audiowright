@@ -12,6 +12,7 @@
 - Selecting a chapter or reopening a book no longer starts synthesis; it starts only when you ask for it.
 - The interface stays responsive with a whole book in the queue, and "Cancel all" clears the list at once.
 - No more stutter between sentences when listening to long chapters.
+- Rendering a chapter, redoing a sentence or generating the audiobook while paused now resumes synthesis instead of leaving it queued; the queue panel shows when it is paused.
 
 ## 0.1.0 (build 1) — 2026-12-24
 

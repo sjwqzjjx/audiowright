@@ -85,25 +85,75 @@ final class RenderControllerTests: XCTestCase {
         try await waitUntil("重新合成完") { engine.callCount == calls + 1 }
     }
 
-    /// 暂停时照常排队（继续后合成）；渲染器没在跑、句子不存在时说明原因。
-    func testRegenerateReportsErrorsButQueuesWhilePaused() async throws {
+    /// 渲染器没在跑、句子不存在时说明原因；暂停时点重新合成就是要它做，直接继续。
+    func testRegenerateReportsErrorsAndResumesWhenPaused() async throws {
         let engine = FakeEngine()
         let (store, c) = try await make(TestBooks.big(chapters: 1, sentences: 4), engine: engine)
         try await waitUntil("先全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
         let id = try XCTUnwrap(store.segments.last).id
         let calls = engine.callCount
+        c.pause()
         let missing = await c.regenerate(-1)
         XCTAssertNotNil(missing)
-        c.pause()
+        XCTAssertEqual(c.state, .paused, "没受理的请求不能解除暂停")
         let queued = await c.regenerate(id)
         XCTAssertNil(queued)
         XCTAssertNil(c.lastError)
-        XCTAssertEqual(engine.callCount, calls)
-        c.resume()
-        try await waitUntil("继续后合成") { engine.callCount == calls + 1 }
+        try await waitUntil("不用再点继续就合成") { engine.callCount == calls + 1 }
         await c.shutdown()
         let closed = await c.regenerate(id)
         XCTAssertEqual(closed, "项目已经关闭")
+    }
+
+    /// 合成完 → 暂停 → 改角色声音 → 渲染本章：改动的句子要真的重做，不能停在“排队中”。
+    func testRenderChapterAfterVoiceChangeResumesManualPause() async throws {
+        let engine = FakeEngine()
+        let store = try await ProjectStore.open(url: try await tmp.createProject("第1章 标题\n　　张三说：“你好。”\n　　夜深了。\n"))
+        let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
+        let who = try store.project.addCharacter(name: "张三", gender: .male, age: .adult)
+        _ = try store.project.setSegmentSpeaker(segmentId: line.id, characterId: who)
+        _ = try store.project.setNarrationMode(mode: .multi)
+        await store.reloadVoiceAndCharacters()
+        let c = RenderController(store: store, engine: engine, profile: profile)
+        controller = c
+        _ = await c.start()
+        let chapter = try XCTUnwrap(store.selectedChapterID)
+        await c.enqueueChapter(chapter)
+        try await waitUntil("第一轮合成完") { store.segments.allSatisfy { $0.status == .ready } }
+
+        c.pause()
+        await store.setCharacterVoice(who, "qwen3:ryan")
+        c.chapterEdited(chapter)
+        XCTAssertEqual(c.state, .paused, "改声音本身不解除暂停")
+        await c.enqueueChapter(chapter)
+        try await waitUntil("用新声音重做") { engine.requests.contains { $0.voiceId == "qwen3:ryan" } }
+        try await waitUntil("再次全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
+    }
+
+    /// 有必须先处理的原因（这里是回听）时，排队不能抢着继续。
+    func testEnqueueDoesNotResumeWhileReadbackHolds() async throws {
+        let engine = FakeEngine()
+        let (store, c) = try await make(TestBooks.big(chapters: 2, sentences: 4), engine: engine)
+        try await waitUntil("第一章合成完") { store.segments.allSatisfy { $0.status == .ready } }
+        c.pause()
+        await c.beginReadbackHold()
+        let calls = engine.callCount
+        await c.enqueueBook()
+        XCTAssertEqual(c.state, .paused)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(engine.callCount, calls)
+        c.endReadbackHold()
+    }
+
+    func testQueueLabelsFollowRendererState() {
+        typealias A = QueueActivity
+        XCTAssertEqual(A.rendering(state: .running, active: [], queued: [7, 8], selected: 8), [8], "句间空隙不闪回排队中")
+        XCTAssertEqual(A.rendering(state: .running, active: [], queued: [7, 8], selected: 1), [7])
+        XCTAssertEqual(A.rendering(state: .running, active: [8], queued: [7, 8], selected: 7), [8])
+        XCTAssertEqual(A.rendering(state: .paused, active: [8], queued: [7, 8], selected: 7), [])
+        XCTAssertEqual(A.waitingText(.running), "排队中")
+        XCTAssertEqual(A.waitingText(.paused), "已暂停")
+        XCTAssertEqual(A.waitingText(.engineUnavailable("x")), "等待重试")
     }
 
     func testPauseStopsNewWork() async throws {

@@ -16,7 +16,8 @@ struct QueuePanel: View {
             header
             engineStrip
             if let renderer, !renderer.volumeSummaries.isEmpty {
-                QueueVolumeList(volumes: renderer.volumeSummaries, rendering: renderingChapters) {
+                QueueVolumeList(volumes: renderer.volumeSummaries, rendering: renderingChapters,
+                                waitingText: QueueActivity.waitingText(renderer.state)) {
                     renderer.cancelChapter($0)
                 }
             } else {
@@ -39,13 +40,19 @@ struct QueuePanel: View {
 
     /// 正在合成的章；其余排队的章只显示静止图标。
     private var renderingChapters: Set<Int64> {
-        guard renderer?.state == .running, let store = model.project else { return [] }
-        return Set(store.chapterStatus.lazy.filter { $0.value.rendering > 0 }.map(\.key))
+        guard let renderer, renderer.state == .running, let store = model.project else { return [] }
+        return QueueActivity.rendering(
+            state: renderer.state,
+            active: Set(store.chapterStatus.lazy.filter { $0.value.rendering > 0 }.map(\.key)),
+            queued: renderer.queue.lazy.filter { $0.state == .queued }.map(\.chapterId),
+            selected: store.selectedChapterID)
     }
 
     private var footer: String {
         guard let renderer else { return "" }
-        return renderer.failed > 0 ? "\(renderer.failed) 句失败 · 在句子行上点“重试”，不影响其他句子" : "后台合成中，仍可继续编辑"
+        if renderer.state == .paused { return renderer.resumeBlockedReason ?? "已暂停 · 点“继续”接着合成" }
+        if renderer.failed > 0 { return "\(renderer.failed) 句失败 · 在句子行上点“重试”，不影响其他句子" }
+        return renderer.state == .running ? "后台合成中，仍可继续编辑" : ""
     }
 
     private var header: some View {
@@ -122,6 +129,7 @@ struct QueueVolumeList: View {
     @Environment(\.palette) private var p
     let volumes: [VolumeQueueSummary]
     let rendering: Set<Int64>
+    var waitingText = "排队中"
     let cancel: (Int64) -> Void
     @State private var expanded: Set<String> = []
 
@@ -134,7 +142,8 @@ struct QueueVolumeList: View {
                     volumeRow(v)
                     if expanded.contains(v.id) {
                         ForEach(v.chapters, id: \.chapterId) {
-                            QueueChapterRow(chapter: $0, rendering: rendering.contains($0.chapterId), cancel: cancel)
+                            QueueChapterRow(chapter: $0, rendering: rendering.contains($0.chapterId),
+                                            waitingText: waitingText, cancel: cancel)
                         }
                     }
                 }
@@ -170,6 +179,7 @@ private struct QueueChapterRow: View {
     @Environment(\.palette) private var p
     let chapter: QueuedChapter
     let rendering: Bool
+    let waitingText: String
     let cancel: (Int64) -> Void
 
     var body: some View {
@@ -197,7 +207,7 @@ private struct QueueChapterRow: View {
 
     private var stateText: String {
         switch chapter.state {
-        case .queued: rendering ? "合成中" : "排队中"
+        case .queued: rendering ? "合成中" : waitingText
         case .done: "已完成"
         case .cancelled: "已取消"
         }
