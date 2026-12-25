@@ -181,13 +181,17 @@ final class RenderControllerTests: XCTestCase {
         try await waitUntil("再次全部就绪") { store.segments.allSatisfy { $0.status == .ready } }
     }
 
-    func testVolumeSummaries() async throws {
+    func testFinishedChaptersMoveToDoneTab() async throws {
         let engine = FakeEngine()
         let (store, c) = try await make(TestBooks.small, engine: engine, structure: .volumes)
-        c.queueVisible = true
+        c.queueList.isVisible = true
         await c.enqueueBook()
-        try await waitUntil("队列按卷汇总") { c.volumeSummaries.count == 2 }
         try await waitUntil("全书合成完") { (store.bookStatus?.ready ?? 0) == (store.bookStatus?.total ?? 1) }
+        let all = try store.project.queue().count
+        try await waitUntil("都算进已完成") { c.queueList.doneCount == all && c.queueList.unfinishedCount == 0 }
+        c.queueList.tab = .done
+        try await waitUntil("已完成标签页列出这些章") { c.queueList.rows.count == all }
+        XCTAssertTrue(c.queueList.rows.allSatisfy { $0.state == .done && $0.ready == $0.total })
     }
 
     func testEngineUnavailableSurvivesEnqueueAndRetryResumes() async throws {
@@ -382,9 +386,9 @@ final class RenderControllerTests: XCTestCase {
         let (store, c) = try await make(TestBooks.small, engine: engine, structure: .volumes)
         await c.enqueueBook()
         try await waitUntil("全书合成完") { (store.bookStatus?.ready ?? 0) == (store.bookStatus?.total ?? 1) }
-        XCTAssertEqual(c.queueQueryCount, 0, "抽屉没打开也在查队列")
-        c.queueVisible = true
-        try await waitUntil("打开抽屉后读到队列") { c.volumeSummaries.count == 2 }
+        XCTAssertEqual(c.queueList.queryCount, 0, "抽屉没打开也在查队列")
+        c.queueList.isVisible = true
+        try await waitUntil("打开抽屉后读到队列") { c.queueList.doneCount > 0 }
     }
 
     /// 跨段 I-1：项目关着时档位变了，再打开时旧档位合成的句子要标过时、按新档位重做。

@@ -12,8 +12,8 @@ use crate::characters::{STALE_SET, refresh_line_counts};
 use crate::history::Recorded;
 use crate::render_manifest::same_profile;
 use crate::{
-    CLOUD_PROFILE_VOLC, Emotion, NarrationMode, Project, ProjectError, SegmentKind, SettingsStep,
-    is_clone_profile,
+    CLOUD_PROFILE_VOLC, CharacterInfo, Emotion, NarrationMode, Project, ProjectError, SegmentKind,
+    SettingsStep, is_clone_profile,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,11 @@ pub enum VoiceSwitch {
     Speaker(Vec<i64>, i64),
     Replace(String, String),
     Batch(Vec<(i64, Option<String>)>),
+    /// 把角色 `from` 并进 `into`：全书台词（含锁定的）改归属，`from` 删掉，名字留作别名。
+    Merge {
+        from: i64,
+        into: i64,
+    },
     /// 只切换已生成的本机成品。渲染器的首选档位由调用方同步。
     Model(String),
     Profiles {
@@ -182,6 +187,12 @@ struct Prepared {
     lexicon: Option<aw_text::Lexicon>,
 }
 
+/// 合并的两端，写入时要用到它们的名字和别名。
+struct Merge {
+    from: CharacterInfo,
+    into: CharacterInfo,
+}
+
 impl Prepared {
     fn new(
         project: &Project,
@@ -238,6 +249,21 @@ impl Prepared {
                 }
                 lexicon = Some(project.lexicon_for(Some(*role))?);
             }
+            VoiceSwitch::Merge { from, into } => {
+                if from == into {
+                    return Err(invalid("请选择两个不同的角色"));
+                }
+                project.ensure_casting_idle()?;
+                changes.merge = Some(Merge {
+                    from: project.editable_character(*from)?,
+                    into: project.editable_character(*into)?,
+                });
+                // 两边都没有单独设读法时朗读稿不会变，不必逐句重算
+                let own = project.role_lexicons()?;
+                if own.contains_key(from) || own.contains_key(into) {
+                    lexicon = Some(project.lexicon_for(Some(*into))?);
+                }
+            }
             VoiceSwitch::Model(profile) => validate_profile(profile)?,
             VoiceSwitch::Profiles {
                 model_profile,
@@ -263,6 +289,7 @@ struct Changes {
     overrides: Voices,
     speakers: BTreeMap<i64, i64>,
     readings: BTreeMap<i64, String>,
+    merge: Option<Merge>,
     stale: Vec<i64>,
 }
 
@@ -312,6 +339,9 @@ impl Changes {
         }
         if !self.speakers.is_empty() {
             refresh_line_counts(tx, book)?;
+        }
+        if let Some(Merge { from, into }) = &self.merge {
+            crate::character_identity::merge(tx, book, from, into)?;
         }
         for (id, text) in &self.readings {
             tx.prepare_cached("UPDATE segment SET text_spoken=?1 WHERE id=?2")?
@@ -372,6 +402,7 @@ impl Project {
         let tx = self.edit(match plan.change {
             VoiceSwitch::Model(_) | VoiceSwitch::Profiles { .. } => "切换模型档位",
             VoiceSwitch::Speaker(..) => "切换说话人",
+            VoiceSwitch::Merge { .. } => "合并角色",
             _ => "切换声音",
         })?;
         let (current, changes) = self.plan_switch(plan.change.clone(), &plan.fallback)?;
@@ -405,7 +436,7 @@ impl Project {
         (self.path(), self.book_seed()?, &bindings).hash(&mut guard);
         let mut plan = VoiceSwitchPlan {
             revision: self.edit_revision()?,
-            changed: changes.book.is_some() || !changes.roles.is_empty(),
+            changed: changes.book.is_some() || !changes.roles.is_empty() || changes.merge.is_some(),
             segment_ids: vec![],
             chapter_ids: vec![],
             muted_ready: 0,
@@ -424,6 +455,10 @@ impl Project {
             VoiceSwitch::Batch(_) | VoiceSwitch::Character(..) => (
                 "s.character_id IN (SELECT value FROM json_each(?2))",
                 serde_json::json!(changes.roles.keys().collect::<Vec<_>>()).to_string(),
+            ),
+            VoiceSwitch::Merge { from, .. } => (
+                "s.character_id IN (SELECT value FROM json_each(?2))",
+                serde_json::json!([from]).to_string(),
             ),
             VoiceSwitch::Model(_) | VoiceSwitch::Profiles { .. } => (
                 "s.status='Ready' AND s.render_key IS NOT NULL AND s.model_profile IS NOT ?2",
@@ -479,18 +514,22 @@ impl Project {
                     if role != next_role || !locked {
                         changes.speakers.insert(id, *target);
                     }
-                    if role != next_role
-                        && !row.get::<_, bool>(10)?
-                        && let Some(lex) = &lexicon
-                    {
-                        let s = self.segment(id)?;
-                        let spoken = crate::segments::spoken_for(kind, &s.text_raw, s.lang, lex);
-                        if spoken != text {
-                            changes.readings.insert(id, spoken);
-                        }
-                    }
                 }
+                VoiceSwitch::Merge { into, .. } => next_role = Some(*into),
                 _ => {}
+            }
+
+            // 换了归属的句子按新角色的读法重算朗读稿；手改过朗读稿的不动
+            if role != next_role
+                && matches!(kind, SegmentKind::Narration | SegmentKind::Dialogue)
+                && !row.get::<_, bool>(10)?
+                && let Some(lex) = &lexicon
+            {
+                let s = self.segment(id)?;
+                let spoken = crate::segments::spoken_for(kind, &s.text_raw, s.lang, lex);
+                if spoken != text {
+                    changes.readings.insert(id, spoken);
+                }
             }
 
             let before = bindings.resolve(role, over.as_deref(), None, fallback);

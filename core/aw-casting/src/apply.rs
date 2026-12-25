@@ -54,6 +54,30 @@ fn check_new_name(
     narrators: &[String],
     name: &str,
 ) -> Result<String, ProjectError> {
+    let name = check_name_text(narrators, name)?;
+    let taken = roster
+        .entries()
+        .iter()
+        .find(|e| goes_by(&e.name, &e.aliases, name));
+    match taken {
+        Some(e) => Err(ProjectError::Invalid(format!(
+            "已经有“{}”这个角色，请直接选择或换个名字",
+            crate::display_name(&e.name)
+        ))),
+        None => Ok(name.to_owned()),
+    }
+}
+
+/// 名字或任一别名就是 `name`。
+fn goes_by(own: &String, aliases: &[String], name: &str) -> bool {
+    let key = normalize_name(name);
+    std::iter::once(own)
+        .chain(aliases)
+        .any(|n| normalize_name(crate::display_name(n)) == key)
+}
+
+/// 只核对名字本身，不看有没有重名。返回去掉首尾空白的名字。
+fn check_name_text<'a>(narrators: &[String], name: &'a str) -> Result<&'a str, ProjectError> {
     let name = name.trim();
     let key = normalize_name(name);
     let invalid = |message: String| Err(ProjectError::Invalid(message));
@@ -69,18 +93,44 @@ fn check_new_name(
     if crate::prompt::is_reserved_name(name) || narrators.iter().any(|n| normalize_name(n) == key) {
         return invalid(format!("“{name}”是保留的名字，请换一个"));
     }
-    let taken = roster.entries().iter().find(|e| {
-        std::iter::once(&e.name)
-            .chain(&e.aliases)
-            .any(|n| normalize_name(crate::display_name(n)) == key)
-    });
-    if let Some(e) = taken {
-        return invalid(format!(
-            "已经有“{}”这个角色，请直接选择或换个名字",
-            crate::display_name(&e.name)
-        ));
+    Ok(name)
+}
+
+/// 改名的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameOutcome {
+    Renamed,
+    /// 新名字已经是另一个角色的名字或别名，什么都没改；界面可以问用户要不要合并。
+    Taken {
+        character_id: i64,
+        name: String,
+    },
+}
+
+/// 全书给角色改名。名字规则与新增角色相同。
+pub fn rename_character(
+    project: &Project,
+    id: i64,
+    name: &str,
+) -> Result<RenameOutcome, ProjectError> {
+    let (narrators, others): (Vec<_>, Vec<_>) = project
+        .characters()?
+        .into_iter()
+        .filter(|c| c.id != id)
+        .partition(|c| c.is_narrator);
+    let narrators: Vec<String> = narrators.into_iter().map(|c| c.name).collect();
+    let name = check_name_text(&narrators, name)?;
+    let taken = others
+        .into_iter()
+        .find(|c| goes_by(&c.name, &c.aliases, name));
+    if let Some(c) = taken {
+        return Ok(RenameOutcome::Taken {
+            character_id: c.id,
+            name: c.name,
+        });
     }
-    Ok(name.to_owned())
+    project.rename_character(id, name)?;
+    Ok(RenameOutcome::Renamed)
 }
 
 /// 把草稿写进项目（一个事务），然后给没有声音的角色自动分配声音。

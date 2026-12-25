@@ -389,6 +389,7 @@ private struct CharacterList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
     let store: ProjectStore
+    @State private var renaming: Int64?
 
     var body: some View {
         if store.characters.isEmpty {
@@ -414,6 +415,14 @@ private struct CharacterList: View {
             HStack(spacing: 6) {
                 VoiceBall(color: p.role(store.colorIndex(of: c.id)), size: 12)
                 Text(c.name).font(.system(size: 12.5, weight: .semibold))
+                if !c.isNarrator {
+                    Button { renaming = renaming == c.id ? nil : c.id } label: {
+                        Text("改名").font(.system(size: 11, weight: .medium)).foregroundStyle(p.accent)
+                            .fixedSize().frame(height: 20).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("全书一起改名")
+                    .accessibilityLabel("给\(c.name)全书改名")
+                }
                 if let traits = Self.traits(c) {
                     Text(traits).font(.system(size: 11)).foregroundStyle(p.text3).help("AI 推断的性别和年龄段")
                 }
@@ -426,6 +435,14 @@ private struct CharacterList: View {
                     Text("置信 \(Int((confidence * 100).rounded()))%").font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(confidence < 0.6 ? p.amber : p.text3)
                         .help("AI 判给这个角色的台词的平均把握；偏低时建议逐句检查说话人")
+                }
+            }
+            if renaming == c.id {
+                if let reason = model.renameBlockedReason {
+                    Text(reason).font(.system(size: 11)).foregroundStyle(p.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    RenameCharacterForm(character: c) { renaming = nil }
                 }
             }
             HStack(spacing: 6) {

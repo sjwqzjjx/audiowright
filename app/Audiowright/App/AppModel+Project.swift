@@ -93,7 +93,7 @@ extension AppModel {
         controller.keepReadyAudio = settings.keepReadyAudio
         controller.restoreSettings = { [weak self] in await self?.restoreVoiceSettings($0) }
         renderer = controller
-        controller.queueVisible = showQueue
+        controller.queueList.isVisible = showQueue
         if paused { controller.waitForCastingReview() }
         // 启动失败写进 controller.lastError，制作页顶部横幅显示，并提供“重试连接”
         await controller.start()

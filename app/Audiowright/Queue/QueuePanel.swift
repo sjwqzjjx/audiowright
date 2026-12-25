@@ -4,7 +4,7 @@
 import AWCore
 import SwiftUI
 
-/// 渲染队列抽屉：头部（当前章、总进度、预计剩余、暂停 / 继续、全部取消、收起）、引擎条、按卷汇总、底部提示。
+/// 渲染队列抽屉：头部（当前章、总进度、预计剩余、暂停 / 继续、全部取消、收起）、引擎条、未完成 / 已完成两个标签页、底部提示。
 struct QueuePanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -15,20 +15,14 @@ struct QueuePanel: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             engineStrip
-            if let renderer, !renderer.volumeSummaries.isEmpty {
-                QueueVolumeList(volumes: renderer.volumeSummaries, rendering: renderingChapters,
-                                waitingText: QueueActivity.waitingText(renderer.state)) {
-                    renderer.cancelChapter($0)
-                }
+            if let list = renderer?.queueList, !list.isEmpty {
+                tabs(list)
+                chapterList(list)
             } else {
-                Text(model.project == nil ? "没有打开的项目。" : "队列是空的。切换章节不会开始合成；右键章节选“渲染本章 / 整卷”，或者点“生成有声书”把全书排进队列。")
-                    .font(.system(size: 12.5)).foregroundStyle(p.text3)
-                    .frame(maxWidth: .infinity, minHeight: 80)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(p.card))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.line))
+                placeholder(model.project == nil ? "没有打开的项目。" : "队列是空的。切换章节不会开始合成；右键章节选“渲染本章 / 整卷”，或者点“生成有声书”把全书排进队列。")
             }
             HStack {
-                Text("按卷汇总 · 点卷名展开看章")
+                if let list = renderer?.queueList, list.total > 0 { Text("已显示 \(list.rows.count) / \(list.total) 章") }
                 Spacer()
                 Text(footer)
             }
@@ -38,13 +32,38 @@ struct QueuePanel: View {
         .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.12), radius: 24, y: -4)
     }
 
+    private func tabs(_ list: QueueListStore) -> some View {
+        SegmentPicker(options: QueueTab.allCases, selection: Binding(get: { list.tab }, set: { list.tab = $0 }),
+                      label: \.title, count: { list.count($0) })
+    }
+
+    @ViewBuilder private func chapterList(_ list: QueueListStore) -> some View {
+        if list.total == 0 {
+            placeholder(list.tab == .unfinished ? "没有等待合成的章，都做完了。" : "还没有做完的章。")
+        } else {
+            QueueChapterList(chapters: list.rows, hasMore: list.hasMore, rendering: renderingChapters,
+                             waitingText: QueueActivity.waitingText(renderer?.state),
+                             loadMore: { list.loadMore() }, cancel: { renderer?.cancelChapter($0) })
+                // 换标签页时从头显示
+                .id(list.tab)
+        }
+    }
+
+    private func placeholder(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12.5)).foregroundStyle(p.text3)
+            .frame(maxWidth: .infinity, minHeight: 80)
+            .background(RoundedRectangle(cornerRadius: 10).fill(p.card))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.line))
+    }
+
     /// 正在合成的章；其余排队的章只显示静止图标。
     private var renderingChapters: Set<Int64> {
         guard let renderer, renderer.state == .running, let store = model.project else { return [] }
         return QueueActivity.rendering(
             state: renderer.state,
             active: Set(store.chapterStatus.lazy.filter { $0.value.rendering > 0 }.map(\.key)),
-            queued: renderer.queue.lazy.filter { $0.state == .queued }.map(\.chapterId),
+            queued: renderer.queueList.unfinishedRows.map(\.chapterId),
             selected: store.selectedChapterID)
     }
 
@@ -88,7 +107,7 @@ struct QueuePanel: View {
                 .help(paused ? renderer?.resumeBlockedReason ?? "接着合成" : "暂停合成")
             }
             Button("全部取消") { renderer?.cancelAll() }
-                .buttonStyle(GhostButtonStyle()).disabled(renderer?.hasQueuedChapters != true)
+                .buttonStyle(GhostButtonStyle()).disabled((renderer?.queueList.unfinishedCount ?? 0) == 0)
                 .help("清空队列；已合成的句子保留")
             Button("收起") { model.showQueue = false }.buttonStyle(GhostButtonStyle())
         }
@@ -120,104 +139,6 @@ struct QueuePanel: View {
         HStack(spacing: 6) {
             AWIcon(icon, size: 14).foregroundStyle(p.text2)
             Text(text).font(.system(size: 12.5).monospacedDigit()).foregroundStyle(p.text2)
-        }
-    }
-}
-
-/// 按卷汇总的列表：卷标题、进度；展开看章（章名、已合成 / 总数、状态、取消本章）。
-struct QueueVolumeList: View {
-    @Environment(\.palette) private var p
-    let volumes: [VolumeQueueSummary]
-    let rendering: Set<Int64>
-    var waitingText = "排队中"
-    let cancel: (Int64) -> Void
-    @State private var expanded: Set<String> = []
-
-    var body: some View {
-        ScrollView {
-            // 全书入队时有上千行：只建看得见的行
-            LazyVStack(spacing: 0) {
-                ForEach(volumes) { v in
-                    if v.id != volumes.first?.id { Hairline() }
-                    volumeRow(v)
-                    if expanded.contains(v.id) {
-                        ForEach(v.chapters, id: \.chapterId) {
-                            QueueChapterRow(chapter: $0, rendering: rendering.contains($0.chapterId),
-                                            waitingText: waitingText, cancel: cancel)
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxHeight: 300)
-        .background(RoundedRectangle(cornerRadius: 10).fill(p.card))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.line))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .onAppear { if expanded.isEmpty, let first = volumes.first { expanded = [first.id] } }
-    }
-
-    private func volumeRow(_ v: VolumeQueueSummary) -> some View {
-        Button { expanded = expanded.symmetricDifference([v.id]) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(p.text3)
-                    .rotationEffect(.degrees(expanded.contains(v.id) ? 90 : 0))
-                Text(v.title).font(.system(size: 13, weight: .semibold))
-                Text("\(v.chapters.count) 章").font(.system(size: 11.5)).foregroundStyle(p.text3)
-                Spacer()
-                ProgressBar(value: v.fraction, tint: v.fraction >= 1 ? p.green : p.amber, height: 4).frame(width: 160)
-                Text("\(v.ready) / \(v.total) 句").font(.system(size: 12).monospacedDigit()).foregroundStyle(p.text2)
-                    .frame(width: 110, alignment: .trailing)
-            }
-            .padding(.horizontal, 14).frame(height: 38)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct QueueChapterRow: View {
-    @Environment(\.palette) private var p
-    let chapter: QueuedChapter
-    let rendering: Bool
-    let waitingText: String
-    let cancel: (Int64) -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            icon.frame(width: 20)
-            Text(chapter.title).font(.system(size: 12.5)).lineLimit(1)
-            Spacer()
-            Text("\(chapter.ready) / \(chapter.total)").font(.system(size: 12).monospacedDigit()).foregroundStyle(p.text2)
-            Text(stateText).font(.system(size: 12, weight: .medium)).foregroundStyle(stateColor).frame(width: 60, alignment: .leading)
-            Button("取消") { cancel(chapter.chapterId) }
-                .buttonStyle(GhostButtonStyle(height: 24)).disabled(chapter.state != .queued)
-                .opacity(chapter.state == .queued ? 1 : 0)
-        }
-        .padding(.leading, 36).padding(.trailing, 14).frame(height: 34)
-    }
-
-    @ViewBuilder private var icon: some View {
-        switch chapter.state {
-        case .queued where rendering: SpinningIcon(size: 13, tint: p.amber)
-        case .queued: AWIcon("status-pending", size: 13).foregroundStyle(p.amber)
-        case .done: AWIcon("status-done", size: 14).foregroundStyle(p.green)
-        case .cancelled: AWIcon("status-pending", size: 13).foregroundStyle(p.text3)
-        }
-    }
-
-    private var stateText: String {
-        switch chapter.state {
-        case .queued: rendering ? "合成中" : waitingText
-        case .done: "已完成"
-        case .cancelled: "已取消"
-        }
-    }
-
-    private var stateColor: Color {
-        switch chapter.state {
-        case .queued: p.amber
-        case .done: p.green
-        case .cancelled: p.text3
         }
     }
 }

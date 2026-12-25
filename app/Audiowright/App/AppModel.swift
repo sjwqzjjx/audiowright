@@ -25,7 +25,7 @@ final class AppModel {
 
     var nav: Nav { didSet { settings.lastNav = nav.rawValue } }
     /// 队列抽屉；打开时渲染器才查队列（查询较重）。
-    var showQueue = false { didSet { renderer?.queueVisible = showQueue } }
+    var showQueue = false { didSet { renderer?.queueList.isVisible = showQueue } }
     var sheet: Sheet?
     var showSettings: Bool {
         get { nav == .settings }

@@ -77,7 +77,7 @@ pub use project::{
     SegmentInfo, SegmentKind, SegmentStatus, VolumeInfo,
 };
 pub use render::{CancelToken, RenderError, RenderItem, RenderResult, render_batch};
-pub use render_query::{JobState, QueuedChapter, RenderManifest, RenderStatus};
+pub use render_query::{JobState, QueuePage, QueuedChapter, RenderManifest, RenderStatus};
 pub use renderer::{CacheGcStats, Renderer, RendererConfig, RendererError};
 pub use spoken::{SegmentVoice, SpokenEdit};
 pub use stream::{AudioBlock, BlockState, ChapterStream};
