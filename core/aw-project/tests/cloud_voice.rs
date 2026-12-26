@@ -131,7 +131,7 @@ fn downgrade(path: &std::path::Path, version: u32) -> Snapshot {
 
 #[test]
 fn migrate_v5_and_v6_to_v7_keep_data() {
-    assert_eq!(SCHEMA_VERSION, 16);
+    assert_eq!(SCHEMA_VERSION, 17);
     for from in [5, 6] {
         let dir = tempfile::tempdir().unwrap();
         let (path, _) = common::create(dir.path(), common::SAMPLE);

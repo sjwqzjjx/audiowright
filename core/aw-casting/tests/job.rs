@@ -305,6 +305,7 @@ fn dummy() -> aw_cloud::LlmJsonRequest {
         max_tokens: 0,
         temperature: 0.0,
         seed: None,
+        quick: false,
     }
 }
 

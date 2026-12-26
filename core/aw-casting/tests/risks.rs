@@ -13,6 +13,7 @@ use aw_project::{
 
 fn draft(segment_id: i64, speaker: &str) -> DraftLine {
     DraftLine {
+        person_id: None,
         segment_id,
         speaker_name: Some(speaker.into()),
         emotion: Emotion::Neutral,
@@ -43,6 +44,7 @@ fn alias_of_same_character_is_not_a_speaker_change() {
         .collect();
     assert_eq!(ids.len(), 4);
     let roles = ["林舟", "苏晴"].map(|name| DraftCharacter {
+        person_id: None,
         name: name.into(),
         aliases: if name == "林舟" {
             vec!["小林".into()]

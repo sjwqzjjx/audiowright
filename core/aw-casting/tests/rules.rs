@@ -353,3 +353,93 @@ fn experiment_b_preserves_hard_cases_and_original_paragraphs() {
         }
     }
 }
+
+// —— 真书里大量出现的“名字 + 神态 + 说”：候选名只留名字 ——
+
+#[test]
+fn zh_manner_words_do_not_stick_to_the_name() {
+    for (tag, want) in [
+        ("陈伶平静说道：", "陈伶"),
+        ("陈伶淡淡道：", "陈伶"),
+        ("陈伶平静地说道：", "陈伶"),
+        ("陈伶也平静说道：", "陈伶"),
+        ("陈伶当即皱眉道：", "陈伶"),
+        ("陈伶微微一笑道：", "陈伶"),
+        ("任小粟反问道：", "任小粟"),
+        ("任小粟好奇道：", "任小粟"),
+        ("任小粟笑了笑说道：", "任小粟"),
+        ("张小满乐呵呵说道：", "张小满"),
+        ("白银之王悠悠开口：", "白银之王"),
+        ("周迎雪撇撇嘴说道：", "周迎雪"),
+        ("任小粟答应道：", "任小粟"),
+        ("陈伶紧接着说道：", "陈伶"),
+        ("白也平静说道：", "白也"),
+        ("李秀才平静说道：", "李秀才"),
+        ("韓蒙平靜說道：", "韓蒙"),
+        ("陳伶反問道：", "陳伶"),
+        ("陳伶震驚道：", "陳伶"),
+        ("陳伶緊接著說道：", "陳伶"),
+    ] {
+        let lines = [l('N', 1, tag), l('D', 1, "“好。”")];
+        assert_eq!(cand(&lines, Lang::Zh, 1).as_deref(), Some(want), "{tag}");
+    }
+}
+
+#[test]
+fn zh_manner_without_a_subject_is_not_a_name() {
+    for tag in [
+        "淡淡道：",
+        "忍不住说道：",
+        "还是说道：",
+        "便好奇道：",
+        "然后继续说道：",
+        "有人疑惑道：",
+        "男人淡淡道：",
+    ] {
+        let lines = [
+            l('N', 1, tag),
+            l('D', 1, "“好。”"),
+            l('N', 1, "林舟说："),
+            l('D', 1, "“走。”"),
+        ];
+        assert_eq!(cand(&lines, Lang::Zh, 1), None, "{tag}");
+    }
+    let lines = [l('N', 1, "他平静说道："), l('D', 1, "“好。”")];
+    let h = rule_hints(&lines, Lang::Zh)[1].clone().unwrap();
+    assert_eq!((h.candidate, h.pronoun), (None, Some(Gender::Male)));
+}
+
+/// 一段里两个人说话：后一个标签引向下一句，不能盖掉这句自己的标签。
+#[test]
+fn a_tag_leading_into_the_next_line_does_not_claim_the_previous_one() {
+    for (lang, texts, who) in [
+        (
+            Lang::Zh,
+            ["张三问：", "“你去吗？”", "李四笑道，", "“不去。”"],
+            ["张三", "李四"],
+        ),
+        (
+            Lang::En,
+            [
+                "Tom asked,",
+                "\"Are you going?\"",
+                "Mary said,",
+                "\"No, I am not.\"",
+            ],
+            ["Tom", "Mary"],
+        ),
+    ] {
+        let kinds = ['N', 'D', 'N', 'D'];
+        let lines: Vec<Line> = kinds.iter().zip(texts).map(|(k, t)| l(*k, 1, t)).collect();
+        assert_eq!(cand(&lines, lang, 1).as_deref(), Some(who[0]));
+        assert_eq!(cand(&lines, lang, 3).as_deref(), Some(who[1]));
+    }
+    // 同一个人的话被标签隔开，照旧
+    let lines = [
+        l('D', 1, "“你来了，”"),
+        l('N', 1, "林舟说，"),
+        l('D', 1, "“坐吧。”"),
+    ];
+    assert_eq!(cand(&lines, Lang::Zh, 0).as_deref(), Some("林舟"));
+    assert_eq!(cand(&lines, Lang::Zh, 2).as_deref(), Some("林舟"));
+}

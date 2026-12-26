@@ -26,7 +26,8 @@ use crate::ProjectError;
 /// v14：按音频缓存键保存产物清单。旧成品保留，无法从当前设置反推当时的声音修订和参数。
 /// v15：声音事件绑定永久句子标识，工程内仅保存素材摘要和混音设置。
 /// v16：切换模型档位的历史步骤同时记下切换前后的偏好，撤销 / 重做时一起还原。
-pub const SCHEMA_VERSION: u32 = 16;
+/// v17：全书角色档案；选角草稿引用档案编号，进度按章独立。
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// 另一条连接正在写时最多等这么久，而不是立刻报“database is locked”。
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -246,7 +247,12 @@ CREATE TABLE casting_redo_chapter (
 ";
 
 /// 开发中的工程可能被降过版本号重新迁移，已有的列不重复加。
-fn add_column(tx: &Connection, table: &str, column: &str, ty: &str) -> Result<(), ProjectError> {
+pub(crate) fn add_column(
+    tx: &Connection,
+    table: &str,
+    column: &str,
+    ty: &str,
+) -> Result<(), ProjectError> {
     let exists = tx
         .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
         .exists(params![table, column])?;
@@ -373,6 +379,9 @@ pub fn migrate(conn: &Connection) -> Result<(), ProjectError> {
         for column in ["settings_before", "settings_after"] {
             add_column(&tx, "edit_log", column, "TEXT")?;
         }
+    }
+    if version < 17 {
+        crate::casting_progress::migrate_v17(&tx)?;
     }
     tx.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION])?;
     tx.commit()?;

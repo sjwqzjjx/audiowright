@@ -3,7 +3,7 @@
 
 //! 引号切分：把一段文字切成旁白 / 对话片段。
 
-use crate::SegmentKind;
+use crate::{SegmentKind, is_mention};
 
 /// 弯引号和直角引号的左右对。
 const PAIRS: &[(char, char)] = &[('“', '”'), ('「', '」'), ('『', '』'), ('‘', '’')];
@@ -11,7 +11,13 @@ const PAIRS: &[(char, char)] = &[('“', '”'), ('「', '」'), ('『', '』'),
 /// 对话片段之后紧跟、并进对话的句末标点。
 const TRAILING: &[char] = &['。', '！', '？', '!', '?', '…'];
 
+/// 判断加引号的词时，前后各看这么多字。
+const NEAR: usize = 24;
+/// 超过这么长的引号内容不可能只是一个词。
+const MAX_WORD: usize = 48;
+
 /// 把一段文字切成旁白 / 对话片段，片段去掉首尾空白，不含空片段。
+/// 旁白里加引号的词（见 [`is_mention`]）留在旁白里，不切开。
 /// 只认最外层引号；引号内的引号不再切。没闭合的引号算到段尾。
 /// 直引号 `'` 两侧都是字母或数字时是撇号（`don't`），不算引号。
 pub fn split_quotes(text: &str) -> Vec<(SegmentKind, String)> {
@@ -24,8 +30,16 @@ pub fn split_quotes(text: &str) -> Vec<(SegmentKind, String)> {
             i += 1;
             continue;
         };
-        push(&mut out, SegmentKind::Narration, &chars[start..i]);
         let mut end = find_close(&chars, i + 1, close).map_or(chars.len(), |c| c + 1);
+        // 前后各看一小截就够；超长段落里逐个引号整段复制会变成平方级
+        let near: String = chars[start.max(i.saturating_sub(NEAR))..i].iter().collect();
+        let quoted: String = chars[i..end.min(i + MAX_WORD)].iter().collect();
+        let after: String = chars[end..chars.len().min(end + NEAR)].iter().collect();
+        if end - i < MAX_WORD && is_mention(&near, &quoted, &after) {
+            i = end;
+            continue;
+        }
+        push(&mut out, SegmentKind::Narration, &chars[start..i]);
         while end < chars.len() && TRAILING.contains(&chars[end]) {
             end += 1;
         }
@@ -110,6 +124,18 @@ mod tests {
         assert_eq!(
             q("He said, \"Go now.\" Then he left."),
             v(&[(N, "He said,"), (D, "\"Go now.\""), (N, "Then he left.")])
+        );
+    }
+
+    #[test]
+    fn quoted_words_stay_in_narration() {
+        assert_eq!(
+            q("既然这是一场“演出”，他就要“演”好。“走吧。”他说。"),
+            v(&[
+                (N, "既然这是一场“演出”，他就要“演”好。"),
+                (D, "“走吧。”"),
+                (N, "他说。")
+            ])
         );
     }
 

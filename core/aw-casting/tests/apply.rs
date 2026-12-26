@@ -264,6 +264,7 @@ fn merge_chain_keeps_every_name_and_alias_at_the_final_target() {
     let characters =
         [("小林", "林哥"), ("林先生", "林总"), ("林舟", "阿舟")].map(|(name, alias)| {
             aw_project::DraftCharacter {
+                person_id: None,
                 name: name.into(),
                 aliases: vec![alias.into()],
                 gender: aw_project::Gender::Unknown,
@@ -276,6 +277,7 @@ fn merge_chain_keeps_every_name_and_alias_at_the_final_target() {
     p.create_casting_job("fake", r#""Book""#).unwrap();
     p.save_casting_batch(
         &[aw_project::DraftLine {
+            person_id: None,
             segment_id: id,
             speaker_name: Some("小林".into()),
             emotion: aw_project::Emotion::Neutral,

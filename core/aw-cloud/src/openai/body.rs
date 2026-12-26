@@ -99,6 +99,7 @@ pub fn request_body(
                 content: &req.user,
             },
         ],
+        // `quick` 只是请求关闭思考，接口可能不理会，仍留出余量
         max_tokens: if cfg.disable_thinking {
             req.max_tokens
         } else {
@@ -108,7 +109,7 @@ pub fn request_body(
         seed: req.seed,
         response_format,
         reasoning_effort: cfg.reasoning_effort.as_deref(),
-        chat_template_kwargs: cfg.disable_thinking.then_some(TemplateKwargs {
+        chat_template_kwargs: (cfg.disable_thinking || req.quick).then_some(TemplateKwargs {
             enable_thinking: false,
         }),
     };
@@ -179,6 +180,7 @@ mod tests {
             max_tokens,
             temperature: 0.0,
             seed: None,
+            quick: false,
         }
     }
 

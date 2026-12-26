@@ -60,3 +60,25 @@ fn group_units() {
     assert_eq!(lines[2].segment_ids, vec![6]);
     assert_eq!(lines[3].para, 2);
 }
+
+/// 旧项目里被切成台词的加引号的词按旁白处理；用户指定过说话人的保持台词。
+#[test]
+fn quoted_words_inside_narration_are_not_dialogue_unless_locked() {
+    let dialogue = |speaker_locked| {
+        let segs = [
+            seg(1, 0, SegmentKind::Narration, "他在门上写了一个"),
+            SegmentInfo {
+                speaker_locked,
+                ..seg(2, 0, SegmentKind::Dialogue, "“武”")
+            },
+            seg(3, 0, SegmentKind::Narration, "字，转身离开。"),
+        ];
+        let lines = lines_from_segments(&segs);
+        lines
+            .iter()
+            .filter(|l| l.kind == LineKind::Dialogue)
+            .count()
+    };
+    assert_eq!(dialogue(false), 0);
+    assert_eq!(dialogue(true), 1);
+}

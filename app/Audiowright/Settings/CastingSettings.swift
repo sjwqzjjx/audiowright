@@ -25,6 +25,11 @@ struct CastingSettings: View {
             SettingsRow(title: "低推理强度", detail: "默认使用 low，与评测一致。接口明确拒绝该参数时自动回退。关闭后使用服务端默认值") {
                 CastingEffortToggle().defaultAppStorage(settings.defaults)
             }
+            SettingsRow(title: "同时判几章", detail: "自动为 \(CastingEndpoint.defaultParallel) 章。被限流时自动降为 1 章；下次开始或继续选角时生效") {
+                SegmentPicker(options: [nil] + CastingEndpoint.parallelOptions.map(Optional.some),
+                              selection: $settings.castingParallel,
+                              label: { $0.map { "\($0)" } ?? "自动" })
+            }
             SettingsRow(title: "API Key", detail: model.credentials.isStoredInFile(name: CredentialName.openAIKey)
                         ? "存在本机文件里，只有你的账户能读；不需要时可以留空" : "只存在钥匙串里；本机服务不需要时可以留空") {
                 SecretField(name: CredentialName.openAIKey, store: model.credentials, width: 190)

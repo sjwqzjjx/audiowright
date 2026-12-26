@@ -26,23 +26,90 @@ pub(crate) fn valid_name(name: &str) -> bool {
     valid_field(name, MAX_NAME) && !crate::normalize_name(name).is_empty()
 }
 
+/// 角色表里的一项。
+fn character_schema() -> String {
+    format!(
+        concat!(
+            r#"{{"type":"object","additionalProperties":false,"required":["name","aliases","gender","age","description"],"#,
+            r#""properties":{{"name":{{"type":"string","minLength":1,"maxLength":{name}}},"aliases":{{"type":"array","maxItems":{aliases},"items":{{"type":"string","minLength":1,"maxLength":{name}}}}},"#,
+            r#""gender":{{"enum":{genders}}},"age":{{"enum":{ages}}},"description":{{"type":"string","maxLength":{description}}}}}}}"#
+        ),
+        name = MAX_NAME,
+        aliases = MAX_ALIASES,
+        description = MAX_DESCRIPTION,
+        genders = enum_list(Gender::ALL.iter().map(|g| g.as_str())),
+        ages = enum_list(AgeGroup::ALL.iter().map(|a| a.as_str())),
+    )
+}
+
+/// 一次判定：每句的说话人以台词编号为键（按位置对应的数组会整批错位），再登记名单外
+/// 开口的人（至多 `max_new` 个），最后只列拿不准的和语气明显的句子。
+/// 新人的名字事先不知道，说话人只能限定为字符串，由 [`parse_open_lines`] 核对。
+pub(crate) fn open_lines_schema(n: usize, max_new: usize) -> String {
+    format!(
+        concat!(
+            r#"{{"type":"object","additionalProperties":false,"required":["who","new","doubt","mood"],"#,
+            r#""properties":{{"who":{who},"#,
+            r#""new":{{"type":"array","maxItems":{max_new},"items":{item}}},"#,
+            r#""doubt":{{"type":"array","maxItems":{n},"items":{{"type":"integer","minimum":1,"maximum":{n}}}}},"#,
+            r#""mood":{{"type":"array","maxItems":{n},"items":{{"type":"object","additionalProperties":false,"#,
+            r#""required":["d","e","i"],"properties":{{"d":{{"type":"integer","minimum":1,"maximum":{n}}},"#,
+            r#""e":{{"enum":{emotions}}},"i":{{"type":"number","minimum":0,"maximum":1}}}}}}}}}}}}"#
+        ),
+        who = who_schema(1..=n),
+        max_new = max_new,
+        item = character_schema(),
+        n = n,
+        emotions = enum_list(
+            Emotion::ALL
+                .iter()
+                .filter(|e| **e != Emotion::Neutral)
+                .map(|e| e.as_str())
+        ),
+    )
+}
+
+/// 复核：只为 `open` 里的台词编号写说话人。
+pub(crate) fn settle_schema(open: &[usize]) -> String {
+    format!(
+        concat!(
+            r#"{{"type":"object","additionalProperties":false,"required":["who","doubt"],"#,
+            r#""properties":{{"who":{who},"doubt":{{"type":"array","maxItems":{n},"items":{{"enum":{open:?}}}}}}}}}"#
+        ),
+        who = who_schema(open.iter().copied()),
+        n = open.len(),
+        open = open,
+    )
+}
+
+/// `{"D1":"名字",…}`。
+fn who_schema(lines: impl Iterator<Item = usize>) -> String {
+    let keys: Vec<String> = lines.map(line_key).collect();
+    let fields: Vec<String> = keys
+        .iter()
+        .map(|k| format!(r#""{k}":{{"type":"string","minLength":1,"maxLength":{MAX_NAME}}}"#))
+        .collect();
+    format!(
+        r#"{{"type":"object","additionalProperties":false,"required":{},"properties":{{{}}}}}"#,
+        enum_list(keys.iter().map(String::as_str)),
+        fields.join(",")
+    )
+}
+
+fn line_key(n: usize) -> String {
+    format!("D{n}")
+}
+
 /// 第 1 步：本批开口说话的角色，最多 `max_characters` 个（本批台词句数：说话的角色不会更多）。
 /// 数组设上限，小模型反复列同一批角色时也会停下，不会一直写到 maxTokens。
 pub fn roster_schema(max_characters: usize) -> String {
     format!(
         concat!(
             r#"{{"type":"object","additionalProperties":false,"required":["characters"],"#,
-            r#""properties":{{"characters":{{"type":"array","maxItems":{max},"items":{{"type":"object","#,
-            r#""additionalProperties":false,"required":["name","aliases","gender","age","description"],"#,
-            r#""properties":{{"name":{{"type":"string","minLength":1,"maxLength":{name}}},"aliases":{{"type":"array","maxItems":{aliases},"items":{{"type":"string","minLength":1,"maxLength":{name}}}}},"#,
-            r#""gender":{{"enum":{genders}}},"age":{{"enum":{ages}}},"description":{{"type":"string","maxLength":{description}}}}}}}}}}}}}"#
+            r#""properties":{{"characters":{{"type":"array","maxItems":{max},"items":{item}}}}}}}"#
         ),
         max = max_characters.min(MAX_NAMES),
-        name = MAX_NAME,
-        aliases = MAX_ALIASES,
-        description = MAX_DESCRIPTION,
-        genders = enum_list(Gender::ALL.iter().map(|g| g.as_str())),
-        ages = enum_list(AgeGroup::ALL.iter().map(|a| a.as_str())),
+        item = character_schema(),
     )
 }
 
@@ -137,7 +204,138 @@ struct Character {
 }
 
 pub fn parse_roster(json: &str) -> Result<Vec<RosterEntry>, String> {
-    let root: Characters = parse_output(json)?;
+    entries(parse_output::<Characters>(json)?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Open {
+    who: Who,
+    new: Vec<Object<Character>>,
+    doubt: Vec<usize>,
+    mood: Vec<Object<Mood>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mood {
+    d: usize,
+    e: String,
+    i: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settled {
+    who: Who,
+    doubt: Vec<usize>,
+}
+
+/// 按书写顺序保留每个键，重复或多余的编号查得出来。
+struct Who(Vec<(String, String)>);
+
+impl<'de> Deserialize<'de> for Who {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Pairs;
+        impl<'de> serde::de::Visitor<'de> for Pairs {
+            type Value = Who;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON 对象")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Who, A::Error> {
+                let mut out = Vec::new();
+                while let Some(pair) = map.next_entry()? {
+                    out.push(pair);
+                }
+                Ok(Who(out))
+            }
+        }
+        d.deserialize_map(Pairs)
+    }
+}
+
+impl Who {
+    /// 恰好是 `lines` 这些编号，每个一次；返回与 `lines` 同序的名字。
+    fn names(self, lines: impl Iterator<Item = usize>) -> Result<Vec<String>, String> {
+        let mut left: std::collections::HashMap<String, String> = Default::default();
+        for (k, v) in self.0 {
+            if left.insert(k, v).is_some() {
+                return Err("who 里有重复的台词编号".into());
+            }
+        }
+        let names = lines
+            .map(|n| {
+                left.remove(&line_key(n))
+                    .ok_or_else(|| format!("who 里缺少 D{n}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if !left.is_empty() {
+            return Err("who 里有多余的台词编号".into());
+        }
+        Ok(names)
+    }
+}
+
+/// 一次判定里模型没有标为拿不准的句子。
+pub(crate) const SURE: f32 = 0.9;
+/// 拿不准的句子：低于审核阈值。
+pub(crate) const DOUBTFUL: f32 = 0.5;
+const DEFAULT_INTENSITY: f32 = 0.5;
+
+/// 一次判定的应答：新人与逐句结果。说话人要是登记过的，或者 `accepts` 认可的名字。
+/// 语气只是附带信息，写错的一项按平静处理，不影响说话人。
+pub(crate) fn parse_open_lines(
+    json: &str,
+    n: usize,
+    max_new: usize,
+    accepts: impl Fn(&str) -> bool,
+) -> Result<(Vec<RosterEntry>, Vec<Verdict>), String> {
+    let Open {
+        who,
+        new,
+        doubt,
+        mood,
+    } = parse_output(json)?;
+    if new.len() > max_new {
+        return Err("新登记的人超出上限".into());
+    }
+    let new = entries(Characters { characters: new })?;
+    if new.iter().any(|e| crate::prompt::is_reserved_name(&e.name)) {
+        return Err("新登记的人不能用保留名".into());
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, speaker) in who.names(1..=n)?.into_iter().enumerate() {
+        let d = i + 1;
+        if !valid_name(&speaker) || !(new.iter().any(|e| e.name == speaker) || accepts(&speaker)) {
+            return Err(format!("D{d} 的说话人不在说话人列表里，也没有登记"));
+        }
+        let (emotion, intensity) = mood
+            .iter()
+            .find(|Object(m)| m.d == d && (0.0..=1.0).contains(&m.i))
+            .and_then(|Object(m)| Some((Emotion::parse(&m.e).ok()?, m.i as f32)))
+            .unwrap_or((Emotion::Neutral, DEFAULT_INTENSITY));
+        out.push(Verdict {
+            speaker,
+            emotion,
+            intensity,
+            confidence: if doubt.contains(&d) { DOUBTFUL } else { SURE },
+        });
+    }
+    Ok((new, out))
+}
+
+/// 复核的应答：与 `open` 同序的（名字，是否仍拿不准）。名字由调用方核对。
+pub(crate) fn parse_settled(json: &str, open: &[usize]) -> Result<Vec<(String, bool)>, String> {
+    let Settled { who, doubt } = parse_output(json)?;
+    let names = who.names(open.iter().copied())?;
+    Ok(names
+        .into_iter()
+        .zip(open)
+        .map(|(name, d)| (name, doubt.contains(d)))
+        .collect())
+}
+
+fn entries(root: Characters) -> Result<Vec<RosterEntry>, String> {
     if root.characters.len() > MAX_NAMES {
         return Err("角色数量超出上限".into());
     }
@@ -165,6 +363,7 @@ pub fn parse_roster(json: &str) -> Result<Vec<RosterEntry>, String> {
                 .map(|s| s.trim().to_owned())
                 .collect();
             Ok(RosterEntry {
+                person_id: None,
                 name,
                 aliases,
                 gender: Gender::parse(&item.gender).map_err(|_| format!("{at}的 gender 不合法"))?,
@@ -210,6 +409,17 @@ struct ShortRow {
     c: f64,
 }
 
+impl From<ShortRow> for Row {
+    fn from(v: ShortRow) -> Self {
+        Self {
+            speaker: v.s,
+            emotion: v.e,
+            intensity: v.i,
+            confidence: v.c,
+        }
+    }
+}
+
 pub fn parse_lines(json: &str, n: usize, speakers: &[String]) -> Result<Vec<Verdict>, String> {
     parse_lines_with_keys(json, n, speakers, false)
 }
@@ -224,12 +434,7 @@ pub(crate) fn parse_lines_with_keys(
         parse_output::<Rows<Object<ShortRow>>>(json)?
             .lines
             .into_iter()
-            .map(|Object(v)| Row {
-                speaker: v.s,
-                emotion: v.e,
-                intensity: v.i,
-                confidence: v.c,
-            })
+            .map(|Object(v)| v.into())
             .collect()
     } else {
         parse_output::<Rows<Object<Row>>>(json)?
@@ -238,6 +443,14 @@ pub(crate) fn parse_lines_with_keys(
             .map(|v| v.0)
             .collect()
     };
+    verdicts(items, n, |s| speakers.iter().any(|v| v == s))
+}
+
+fn verdicts(
+    items: Vec<Row>,
+    n: usize,
+    accepts: impl Fn(&str) -> bool,
+) -> Result<Vec<Verdict>, String> {
     if items.len() != n {
         return Err(format!(
             "lines 有 {} 项，必须恰好 {n} 项（与台词一一对应）",
@@ -249,7 +462,7 @@ pub(crate) fn parse_lines_with_keys(
         .enumerate()
         .map(|(i, item)| {
             let at = format!("lines 第 {} 项（D{}）", i + 1, i + 1);
-            if !valid_name(&item.speaker) || !speakers.contains(&item.speaker) {
+            if !valid_name(&item.speaker) || !accepts(&item.speaker) {
                 return Err(format!("{at}的 speaker 不在说话人列表里，请勿使用其他称呼"));
             }
             if !(0.0..=1.0).contains(&item.intensity) || !(0.0..=1.0).contains(&item.confidence) {

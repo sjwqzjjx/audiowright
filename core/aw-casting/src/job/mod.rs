@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use events::{CastingEvent, CastingListener, RecentLine};
-pub(crate) use review::project_roster;
 pub use review::{CastingReview, ReviewCharacter, review};
 pub use risks::{ReviewRisk, review_risks};
 
@@ -133,7 +132,7 @@ impl SavedPlan {
         plan.version = VERSION;
         let encoded = plan.encode()?;
         if encoded != job.scope_json {
-            project.replace_casting_plan(&job.scope_json, &encoded, rerun.is_some())?;
+            project.replace_casting_plan(&job.scope_json, &encoded, rerun)?;
         } else {
             project.update_casting_job(CastingState::Running, None, None)?;
         }

@@ -26,6 +26,7 @@ fn config(base_url: &str) -> OpenAiConfig {
         backoff_base: Duration::from_millis(5),
         reasoning_effort: None,
         disable_thinking: false,
+        parallel: 1,
     }
 }
 
@@ -47,6 +48,7 @@ fn request() -> LlmJsonRequest {
         max_tokens: 100,
         temperature: 0.3,
         seed: Some(7),
+        quick: false,
     }
 }
 
@@ -88,6 +90,61 @@ async fn thinking_params_are_sent_when_configured() {
     let body = &server.bodies()[0];
     assert_eq!(body["reasoning_effort"], "low");
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+}
+
+fn quick() -> LlmJsonRequest {
+    LlmJsonRequest {
+        quick: true,
+        ..request()
+    }
+}
+
+#[tokio::test]
+async fn only_quick_requests_switch_thinking_off() {
+    let ok = || Reply::content(r#"{"b":"x","a":1}"#);
+    let server = FakeServer::start(vec![ok(), ok()]).await;
+    let e = engine(&server);
+    e.complete_json(quick()).await.unwrap();
+    e.complete_json(request()).await.unwrap();
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["chat_template_kwargs"]["enable_thinking"], false);
+    assert!(bodies[1].get("chat_template_kwargs").is_none());
+}
+
+#[tokio::test]
+async fn a_refused_thinking_switch_is_dropped_and_remembered() {
+    let refuse = || {
+        Reply::json(
+            400,
+            r#"{"error":{"message":"Unrecognized request argument supplied: chat_template_kwargs"}}"#,
+        )
+    };
+    let ok = || Reply::content(r#"{"b":"x","a":1}"#);
+    let server = FakeServer::start(vec![refuse(), ok(), ok()]).await;
+    let e = engine(&server);
+    e.complete_json(quick()).await.unwrap();
+    e.complete_json(quick()).await.unwrap();
+    let sent: Vec<bool> = server
+        .bodies()
+        .iter()
+        .map(|b| b.get("chat_template_kwargs").is_some())
+        .collect();
+    assert_eq!(sent, [true, false, false]);
+    assert_eq!(e.mode(), JsonMode::JsonSchema, "不影响输出格式的档位");
+
+    // 报错没说是哪个参数，也先去掉再试
+    let vague = Reply::json(400, r#"{"error":"Invalid request body"}"#);
+    let server = FakeServer::start(vec![vague, ok()]).await;
+    engine(&server).complete_json(quick()).await.unwrap();
+    assert_eq!(server.requests().len(), 2);
+
+    // 用户自己要求关闭思考时如实报错
+    let server = FakeServer::start(vec![refuse()]).await;
+    let mut cfg = config(&server.base_url);
+    cfg.disable_thinking = true;
+    let failed = engine_with(cfg).complete_json(quick()).await;
+    assert!(matches!(failed, Err(LlmError::Other(_))), "{failed:?}");
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]

@@ -26,7 +26,11 @@ pub(super) fn pipeline_version() -> &'static str {
             include_str!("../prompt.rs"),
             include_str!("../schema.rs"),
             include_str!("../step.rs"),
+            include_str!("../step/open.rs"),
+            include_str!("../step/settle.rs"),
             include_str!("../scene.rs"),
+            include_str!("../dossier/cast.rs"),
+            include_str!("../roster/generic.rs"),
             include_str!("../roster/identity.rs"),
             include_str!("../retelling.rs"),
             include_str!("../scene/review.rs"),
@@ -37,6 +41,7 @@ pub(super) fn pipeline_version() -> &'static str {
             include_str!("../rules/mod.rs"),
             include_str!("../rules/en.rs"),
             include_str!("../rules/zh.rs"),
+            include_str!("../rules/zh_words.rs"),
         ])
     })
 }
@@ -57,6 +62,7 @@ impl BatchCache<'_> {
             req.max_tokens,
             req.temperature.to_bits(),
             req.seed,
+            req.quick,
         ))
     }
     pub fn read(&self, stage: &str, key: &str) -> Result<Option<String>, ProjectError> {

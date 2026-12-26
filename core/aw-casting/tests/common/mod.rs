@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+pub mod reader;
+
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -15,7 +17,34 @@ pub type Responder = Box<dyn Fn(&LlmJsonRequest) -> Result<String, LlmError> + S
 pub struct FakeLlm {
     script: Mutex<VecDeque<Responder>>,
     fallback: Option<Responder>,
+    /// 判台词的请求。整理档案的请求单独记，免得影响按次数断言的测试。
     pub requests: Mutex<Vec<LlmJsonRequest>>,
+    pub dossier: Mutex<Vec<LlmJsonRequest>>,
+    dossier_reply: Option<Responder>,
+}
+
+/// schema 里要求的项数。
+pub fn items_wanted(req: &LlmJsonRequest) -> usize {
+    req.schema_json
+        .split("\"minItems\":")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+/// 整理档案的默认回应：都不是角色，等于没有档案。
+pub fn empty_dossier(req: &LlmJsonRequest) -> String {
+    let n = items_wanted(req);
+    let (key, item) = match req.schema_name.as_str() {
+        "dossier_people" => (
+            "people",
+            r#"{"kind":"other","name":"无","aliases":[],"gender":"unknown","age":"unknown","description":""}"#,
+        ),
+        "dossier_links" => ("links", r#""different""#),
+        _ => ("reveals", "[]"),
+    };
+    format!(r#"{{"{key}":[{}]}}"#, vec![item; n].join(","))
 }
 
 impl FakeLlm {
@@ -28,7 +57,19 @@ impl FakeLlm {
             script: Mutex::new(script),
             fallback: None,
             requests: Mutex::new(Vec::new()),
+            dossier: Mutex::new(Vec::new()),
+            dossier_reply: None,
         }
+    }
+
+    /// 自己回应整理档案的请求。
+    pub fn with_dossier(mut self, f: Responder) -> Self {
+        self.dossier_reply = Some(f);
+        self
+    }
+
+    pub fn dossier_requests(&self) -> Vec<LlmJsonRequest> {
+        self.dossier.lock().unwrap().clone()
     }
 
     /// 脚本用完后用 `f` 回应。
@@ -45,6 +86,13 @@ impl FakeLlm {
 #[async_trait::async_trait]
 impl LlmEngine for FakeLlm {
     async fn complete_json(&self, req: LlmJsonRequest) -> Result<String, LlmError> {
+        if req.schema_name.starts_with("dossier_") {
+            self.dossier.lock().unwrap().push(req.clone());
+            return match &self.dossier_reply {
+                Some(f) => f(&req),
+                None => Ok(empty_dossier(&req)),
+            };
+        }
         self.requests.lock().unwrap().push(req.clone());
         let next = self.script.lock().unwrap().pop_front();
         match (next, &self.fallback) {
@@ -145,14 +193,17 @@ pub fn events() -> (std::sync::Arc<Events>, mpsc::Receiver<CastingEvent>) {
     (std::sync::Arc::new(Events(Mutex::new(tx))), rx)
 }
 
-/// 等到第一个非 Progress 事件（结束、暂停、取消）；返回途中收到的全部事件。
+/// 等到第一个终态事件（结束、暂停、取消）；返回途中收到的全部事件。
 pub fn wait_terminal(rx: &mpsc::Receiver<CastingEvent>) -> Vec<CastingEvent> {
     let mut out = Vec::new();
     loop {
         let e = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("等事件超时");
-        let done = !matches!(e, CastingEvent::Progress { .. });
+        let done = !matches!(
+            e,
+            CastingEvent::Progress { .. } | CastingEvent::Dossier { .. }
+        );
         out.push(e);
         if done {
             return out;

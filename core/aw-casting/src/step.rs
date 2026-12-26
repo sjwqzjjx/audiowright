@@ -43,6 +43,9 @@ pub struct BatchOutcome {
     pub found: Vec<RosterEntry>,
 }
 
+mod open;
+mod settle;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StepError {
     #[error(transparent)]
@@ -95,7 +98,7 @@ pub async fn cast_prepared(
 }
 
 /// 前两步（快速路径、角色表、逐句判定及其拆分）共用同一个时间窗和调用计数。
-const CALL_LIMIT: u32 = 6;
+const CALL_LIMIT: u32 = 7;
 /// 局部复核是可选步骤：单独计次、单独限时，失败只转人工，不占前两步的预算。
 const REVIEW_CALL_LIMIT: u32 = 1;
 const OUTPUT_LIMIT: u32 = 8192;
@@ -308,24 +311,18 @@ async fn cast_inner(
     let mut work = roster.clone();
     let mut found = Vec::new();
     let mut result = None;
-    if fast {
-        // 快速判定若出现新人、未知、低把握、规则冲突或格式不兼容，整批回退到原有两步。
-        match attribute(run, lang, &batch, hints, &work, &[], true).await {
-            Ok(lines)
-                if lines.iter().zip(hints).all(|(v, h)| {
-                    v.as_ref().is_none_or(|v| {
-                        v.confidence >= 0.8
-                            && v.speaker
-                                .as_deref()
-                                .is_some_and(|s| !crate::scene::conflict(&work, s, h))
-                    })
-                }) =>
-            {
-                result = Some(lines);
+    if roster.informed {
+        if let Some(mut opened) = open::at_once(run, lang, &batch, hints, roster).await? {
+            settle::settle(run, lang, &batch, hints, &mut opened).await?;
+            if !opened.raw.is_empty() {
+                // 续跑时与角色表应答一样重放
+                run.extracted.lock().unwrap().push(roster_json(&opened.raw));
             }
-            Ok(_) | Err(StepError::Invalid(_)) => {}
-            Err(e) => return Err(e),
+            (work, found) = (opened.work, opened.found);
+            result = Some(opened.lines);
         }
+    } else if fast {
+        result = known_only(run, lang, &batch, hints, roster).await?;
     }
     let lines = if let Some(lines) = result {
         lines
@@ -384,6 +381,42 @@ async fn cast_inner(
     }))
 }
 
+/// 没有档案、但同场的人都认识时只判一次。出现新人、低把握、规则冲突或格式不兼容时
+/// 返回 None，整批退回两步。
+async fn known_only(
+    run: &StepRun<'_, impl AsyncFn(LlmJsonRequest) -> Result<String, StepError>>,
+    lang: Lang,
+    batch: &Batch,
+    hints: &[Option<RuleHint>],
+    roster: &Roster,
+) -> Result<Option<Vec<Option<LineCast>>>, StepError> {
+    let lines = match attribute(run, lang, batch, hints, roster, &[], true).await {
+        Ok(lines) => lines,
+        Err(StepError::Invalid(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let sure = lines.iter().zip(hints).all(|(v, h)| {
+        let Some(v) = v else { return true };
+        let known = v.speaker.as_deref();
+        known.is_some_and(|s| v.confidence >= 0.8 && !crate::scene::conflict(roster, s, h))
+    });
+    Ok(sure.then_some(lines))
+}
+
+/// 与角色表应答同一格式。
+fn roster_json(entries: &[RosterEntry]) -> String {
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "name": e.name, "aliases": e.aliases, "gender": e.gender.as_str(),
+                "age": e.age.as_str(), "description": e.description,
+            })
+        })
+        .collect();
+    serde_json::json!({ "characters": rows }).to_string()
+}
+
 /// 同一批的提取顺序不是身份或优先级。稳定同分候选的次序，避免等价名单使后章请求失效。
 pub(crate) fn merge_extracted(
     roster: &mut Roster,
@@ -405,19 +438,7 @@ async fn attribute(
     fast: bool,
 ) -> Result<Vec<Option<LineCast>>, StepError> {
     let n = batch.dialogue_count();
-    let mut speakers: Vec<&RosterEntry> = Vec::new();
-    for e in found
-        .iter()
-        .filter_map(|f| roster.resolve(&f.name))
-        .chain(crate::scene::candidates(roster, batch, hints))
-    {
-        if !crate::prompt::is_reserved_name(&e.name) && !speakers.iter().any(|v| v.name == e.name) {
-            speakers.push(e);
-            if speakers.len() == MAX_KNOWN_CHARACTERS {
-                break;
-            }
-        }
-    }
+    let speakers = speakers(roster, batch, hints, found);
     let mut names: Vec<String> = speakers.iter().map(|e| e.name.clone()).collect();
     names.push(unknown_speaker(lang).into());
     let (mut system, mut user) = lines_prompt(lang, batch, hints, &speakers);
@@ -444,18 +465,55 @@ async fn attribute(
         crate::schema::parse_lines_with_keys(raw, n, &names, fast)
     })
     .await?;
+    let newcomer = |v: &crate::schema::Verdict| fast && names.last() == Some(&v.speaker);
+    if verdicts.iter().any(newcomer) {
+        return Err(StepError::Invalid("有名单外的人".into()));
+    }
+    Ok(to_casts(batch, roster, verdicts, |v| {
+        Some(v.speaker.clone())
+    }))
+}
+
+/// 可选的说话人：本批找到的人在前，再按相关程度取角色表里的人。
+fn speakers<'a>(
+    roster: &'a Roster,
+    batch: &Batch,
+    hints: &[Option<RuleHint>],
+    found: &[RosterEntry],
+) -> Vec<&'a RosterEntry> {
+    let mut out: Vec<&RosterEntry> = Vec::new();
+    for e in found
+        .iter()
+        .filter_map(|f| roster.resolve(&f.name))
+        .chain(crate::scene::candidates(roster, batch, hints))
+    {
+        if out.len() == MAX_KNOWN_CHARACTERS {
+            break;
+        }
+        if !crate::prompt::is_reserved_name(&e.name) && !out.iter().any(|v| v.name == e.name) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// 逐句结果按台词顺序放回各行。`who` 给出角色表里的名字。
+fn to_casts(
+    batch: &Batch,
+    roster: &Roster,
+    verdicts: Vec<crate::schema::Verdict>,
+    mut who: impl FnMut(&crate::schema::Verdict) -> Option<String>,
+) -> Vec<Option<LineCast>> {
     let mut it = verdicts.into_iter();
-    Ok(batch
+    batch
         .lines
         .iter()
         .map(|l| match l.kind {
             LineKind::Narration => None,
             LineKind::Dialogue => it.next().map(|v| {
-                let speaker = if crate::prompt::is_reserved_name(&v.speaker) {
-                    None
-                } else {
-                    roster.resolve(&v.speaker).map(|e| e.name.clone())
-                };
+                let speaker = who(&v)
+                    .filter(|n| !crate::prompt::is_reserved_name(n))
+                    .and_then(|n| roster.resolve(&n).map(|e| e.name.clone()));
                 LineCast {
                     confidence: if speaker.is_some() { v.confidence } else { 0.0 },
                     speaker,
@@ -464,7 +522,7 @@ async fn attribute(
                 }
             }),
         })
-        .collect())
+        .collect()
 }
 
 fn request(
@@ -482,6 +540,7 @@ fn request(
         max_tokens,
         temperature: TEMPERATURE,
         seed: None,
+        quick: false,
     }
 }
 
@@ -539,6 +598,9 @@ async fn extract(
     .await
 }
 
+/// 这一批的一次判定输出不合格，已改走两步。
+const TWO_STEPS: &str = "two-steps-v1";
+
 /// 缓存以初次请求为键。重试提示不包含未经校验的模型输出；命中仍须通过本轮解析器。
 async fn ask<T>(
     run: &StepRun<'_, impl AsyncFn(LlmJsonRequest) -> Result<String, StepError>>,
@@ -575,6 +637,12 @@ async fn ask<T>(
         // 已验证过的拆分计划直接走相同的对白边界，不再次发送已知会截断的整批。
         return Err(StepError::Invalid(aw_cloud::TRUNCATED_MESSAGE.into()));
     }
+    if attempts == 1
+        && let Some((cache, key)) = &entry
+        && cache.read("casting_split", key)?.as_deref() == Some(TWO_STEPS)
+    {
+        return Err(StepError::Invalid("一次判定的输出不合格".into()));
+    }
     let original = req.user.clone();
     let mut last = String::new();
     for i in 0..attempts {
@@ -607,6 +675,11 @@ async fn ask<T>(
             }
             _ => format!("{original}\n\n上一次的输出不合格：{last}\n请重新输出。"),
         };
+    }
+    if attempts == 1
+        && let Some((_, key)) = &entry
+    {
+        run.store("casting_split", key, TWO_STEPS)?;
     }
     if attempts > 1 && last == aw_cloud::TRUNCATED_MESSAGE {
         *run.split_key.lock().unwrap() = entry.map(|(_, key)| key);

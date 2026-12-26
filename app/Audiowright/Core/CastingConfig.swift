@@ -12,14 +12,17 @@ struct CastingEndpoint: Equatable, Sendable {
     let baseURL: String
     let model: String
     let lowEffort: Bool
+    /// 用户选的“最多同时判几章”；nil 为自动。
+    let chosenParallel: Int?
 
     /// 每批大约耗时（秒），用来在第一批完成前给出粗略的预计用时。
     static let secondsPerBatch: Double = 15
 
-    init(baseURL: String, model: String, lowEffort: Bool = true) {
+    init(baseURL: String, model: String, lowEffort: Bool = true, parallel: Int? = nil) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.lowEffort = lowEffort
+        chosenParallel = parallel
     }
 
     /// 地址是 http/https 且能解析出主机、模型 id 不为空（Key 可以没有，例如本机 Ollama）。
@@ -52,6 +55,17 @@ struct CastingEndpoint: Equatable, Sendable {
         let own = Set(machineNames.flatMap(LocalMachineNames.variants))
         return !own.isDisjoint(with: LocalMachineNames.variants(name))
     }
+
+    static let parallelOptions = 1...3
+
+    static let defaultParallel = 2
+
+    /// 最多同时判几章，没选时两章；被限流时核心会自动降为一章。
+    var parallel: Int {
+        guard let chosenParallel else { return Self.defaultParallel }
+        return min(max(chosenParallel, Self.parallelOptions.lowerBound), Self.parallelOptions.upperBound)
+    }
+
     var label: String { "OpenAI 兼容 · \(host ?? "未配置") · \(model.isEmpty ? "未填模型" : model)" }
 
     /// 引擎标签也用于选角计划签名。只附加摘要，避免把接口路径或查询参数写入工程。
@@ -133,7 +147,8 @@ extension AppSettings {
 
     var castingEndpoint: CastingEndpoint {
         CastingEndpoint(baseURL: openAIBaseURL, model: openAIModel,
-                        lowEffort: defaults.object(forKey: Self.castingLowEffortKey) as? Bool ?? true)
+                        lowEffort: defaults.object(forKey: Self.castingLowEffortKey) as? Bool ?? true,
+                        parallel: castingParallel)
     }
 
     /// OpenAI 兼容接口填好了地址和模型。
@@ -156,7 +171,8 @@ enum CastingEngineFactory {
         let hasKey = secrets.getSecret(name: CredentialName.openAIKey) != nil
         let config = OpenAiCompatConfig(baseUrl: endpoint.baseURL, model: endpoint.model,
                                         apiKeyName: hasKey ? CredentialName.openAIKey : nil,
-                                        timeoutMs: 0, reasoningEffort: endpoint.lowEffort ? "low" : nil, disableThinking: false)
+                                        timeoutMs: 0, reasoningEffort: endpoint.lowEffort ? "low" : nil, disableThinking: false,
+                                        parallel: UInt32(endpoint.parallel))
         return try openaiCompatibleEngine(config: config, secrets: secrets)
     }
 

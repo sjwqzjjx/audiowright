@@ -15,6 +15,7 @@ use std::cell::Cell;
 
 fn entry(name: &str) -> RosterEntry {
     RosterEntry {
+        person_id: None,
         name: name.into(),
         aliases: vec![],
         gender: Gender::Unknown,
@@ -502,11 +503,7 @@ fn worker_respects_saved_scene_and_review_corrects_only_the_conflicting_turn() {
     ] {
         assert!(risks[0].reason.contains(s), "{risks:?}");
     }
-    let raw = project
-        .casting_checkpoint(0, chapter, 0)
-        .unwrap()
-        .unwrap()
-        .1;
+    let raw = project.casting_checkpoint(chapter, 0).unwrap().unwrap().1;
     assert!(!raw.contains("开门") && !raw.contains("林舟说"));
     let source = segments
         .iter()
@@ -517,7 +514,7 @@ fn worker_respects_saved_scene_and_review_corrects_only_the_conflicting_turn() {
 }
 
 #[test]
-fn review_decisions_survive_resume_and_stale_prefix_invalidates_later_evidence() {
+fn review_decisions_survive_resume_and_lock_only_invalidates_its_own_chapter() {
     use aw_casting::{CastingConfig, CastingEvent, CastingRunner, CastingScope, review_risks};
     use aw_cloud::LlmError;
     use aw_project::Project;
@@ -561,7 +558,8 @@ fn review_decisions_survive_resume_and_stale_prefix_invalidates_later_evidence()
     assert_eq!(risks[0].speaker.as_deref(), Some("苏晴"));
     drop(p);
     let next = Arc::new(FakeLlm::scripted(vec![
-        Ok(roster_json(&[])),
+        // 各章的角色表互不依赖，第二章自己提取
+        Ok(roster_json(&["林舟", "苏晴"])),
         Ok(lines_json(&["苏晴", "苏晴"])),
         Ok(json!({"changes":[{"line":2,"speaker":"林舟","evidence":[1]}]}).to_string()),
     ]));
@@ -582,12 +580,13 @@ fn review_decisions_survive_resume_and_stale_prefix_invalidates_later_evidence()
     assert_ne!(both[0].chapter_id, both[1].chapter_id);
     p.set_segment_speaker(both[0].segment_ids[0], p.characters().unwrap()[0].id)
         .unwrap();
-    assert!(
-        review_risks(&p)
-            .unwrap()
-            .iter()
-            .all(|r| !r.reason.contains("自动复核"))
-    );
+    let left = review_risks(&p).unwrap();
+    let reviewed = |ch| {
+        left.iter()
+            .any(|r| r.chapter_id == ch && r.reason.contains("自动复核"))
+    };
+    assert!(!reviewed(both[0].chapter_id), "{left:?}");
+    assert!(reviewed(both[1].chapter_id), "{left:?}");
 }
 
 #[test]
@@ -620,7 +619,7 @@ fn default_job_keeps_two_calls_and_legacy_snapshot_for_conflicts() {
     assert_eq!(llm.requests().len(), 2);
     let p = Project::open(&path).unwrap();
     let ch = p.chapters().unwrap()[0].id;
-    let raw = p.casting_checkpoint(0, ch, 0).unwrap().unwrap().1;
+    let raw = p.casting_checkpoint(ch, 0).unwrap().unwrap().1;
     let _: (Vec<String>, Vec<(i64, String)>) = serde_json::from_str(&raw).unwrap();
     let risks = review_risks(&p).unwrap();
     assert_eq!(risks.len(), 1);
@@ -737,7 +736,7 @@ fn locked_context_is_citable_and_all_locked_batches_never_inherit_a_review() {
     assert!(risks[0].reason.contains("人工确认 林舟"), "{risks:?}");
     assert!(risks[0].reason.contains("稍等"));
     let raw = |n| {
-        serde_json::from_str::<Value>(&p.casting_checkpoint(n, ch, n).unwrap().unwrap().1).unwrap()
+        serde_json::from_str::<Value>(&p.casting_checkpoint(ch, n).unwrap().unwrap().1).unwrap()
     };
     assert_eq!(raw(0).as_array().unwrap().len(), 2);
     assert_eq!(raw(2).as_array().unwrap().len(), 2);

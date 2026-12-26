@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo run -p aw-casting --example eval --release -- --engine openai|rules
-//!     [--only en-01] [--runs 1] [--jobs 4] [--effort low|default] [--no-think] [--verbose]
+//!     [--only en-01] [--runs 1] [--jobs 4] [--effort low|default] [--no-think] [--verbose] [--at-once | --known]
 //!     [--fixtures DIR] [--long] [--metrics]
 //! ```
 //! `--long` 读 casting-long 下的书目录，每本书按文件名顺序逐章运行，自动打开
@@ -35,6 +35,8 @@ struct Args {
     fixtures: Option<PathBuf>,
     long: bool,
     metrics: bool,
+    at_once: bool,
+    known: bool,
     dump: Option<PathBuf>,
 }
 
@@ -74,6 +76,8 @@ fn parse_args() -> Result<Args, String> {
         fixtures: None,
         long: false,
         metrics: false,
+        at_once: false,
+        known: false,
         dump: None,
     };
     let mut it = std::env::args().skip(1);
@@ -90,6 +94,8 @@ fn parse_args() -> Result<Args, String> {
             }
             "--fixtures" => a.fixtures = Some(PathBuf::from(value()?)),
             "--long" => a.long = true,
+            "--at-once" => a.at_once = true,
+            "--known" => a.known = true,
             "--metrics" => a.metrics = true,
             "--dump" => a.dump = Some(PathBuf::from(value()?)),
             "--no-think" => a.no_think = true,
@@ -256,7 +262,14 @@ async fn main() {
         let results: Vec<_> = futures::stream::iter(fixtures.iter().enumerate())
             .map(|(i, book)| {
                 let engine = engine.clone();
-                async move { (i, book.predict(engine.as_deref()).await) }
+                async move {
+                    let pred = match engine.as_deref() {
+                        Some(e) if args.known => book.predict_known(e).await,
+                        Some(e) if args.at_once => book.predict_at_once(e).await,
+                        e => book.predict(e).await,
+                    };
+                    (i, pred)
+                }
             })
             .buffer_unordered(args.jobs.max(1))
             .collect()

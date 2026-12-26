@@ -11,6 +11,7 @@ use aw_project::{AgeGroup, Emotion, Gender};
 
 fn entry(name: &str, aliases: &[&str]) -> RosterEntry {
     RosterEntry {
+        person_id: None,
         name: name.into(),
         aliases: aliases.iter().map(|s| s.to_string()).collect(),
         gender: Gender::Unknown,

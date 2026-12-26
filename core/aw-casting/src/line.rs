@@ -91,9 +91,11 @@ pub(crate) fn lines_from_segments_with_boundaries(
 ) -> Vec<Line> {
     let boundaries: std::collections::HashSet<_> = boundaries.iter().copied().collect();
     let mut out: Vec<Line> = Vec::new();
-    for s in segs {
+    for (i, s) in segs.iter().enumerate() {
         let kind = match s.kind {
             SegmentKind::Narration => LineKind::Narration,
+            // 旧版导入时把旁白里加引号的词切成了台词
+            SegmentKind::Dialogue if quoted_word(segs, i) => LineKind::Narration,
             SegmentKind::Dialogue => LineKind::Dialogue,
             SegmentKind::Heading | SegmentKind::Pause => continue,
         };
@@ -118,6 +120,17 @@ pub(crate) fn lines_from_segments_with_boundaries(
         });
     }
     out
+}
+
+/// 夹在旁白里、只是加了引号的词。用户亲自指定过说话人的不算。
+fn quoted_word(segs: &[SegmentInfo], i: usize) -> bool {
+    let s = &segs[i];
+    let near = |j: Option<usize>| {
+        j.and_then(|j| segs.get(j))
+            .filter(|n| n.para_idx == s.para_idx)
+            .map_or("", |n| n.text_raw.as_str())
+    };
+    !s.speaker_locked && aw_text::is_mention(near(i.checked_sub(1)), &s.text_raw, near(Some(i + 1)))
 }
 
 fn continues(last: &Line, kind: LineKind, para: u32, text: &str) -> bool {

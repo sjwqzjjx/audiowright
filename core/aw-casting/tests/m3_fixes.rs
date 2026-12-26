@@ -593,6 +593,7 @@ fn english_single_line_batch_keeps_the_written_tag() {
     tag.para = 0;
     let b = make_batches(1, &[line(0, LineKind::Dialogue, "“Go home.”"), tag], 4, 0).remove(0);
     let entry = aw_casting::RosterEntry {
+        person_id: None,
         name: "Arthur Wilson".into(),
         aliases: vec![],
         gender: Gender::Male,

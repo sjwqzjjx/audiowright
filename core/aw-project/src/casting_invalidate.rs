@@ -84,12 +84,15 @@ pub(crate) fn note_chapter_change(
         Some(false) => return Ok(()),
         Some(true) => {}
     }
+    let judged: bool = tx.query_row(
+        // 几章同时判时游标可能停在靠前的章，存过批的章也算判过
+        "SELECT EXISTS (SELECT 1 FROM casting_chapter_done WHERE chapter_id = ?1)
+            OR EXISTS (SELECT 1 FROM casting_batch_plan WHERE chapter_id = ?1)",
+        [chapter],
+        |r| r.get(0),
+    )?;
     if change != ChapterChange::NarrateOn {
-        tx.execute(
-            "DELETE FROM casting_draft WHERE segment_id IN \
-             (SELECT id FROM segment WHERE chapter_id = ?1)",
-            [chapter],
-        )?;
+        crate::casting_progress::clear_chapter(tx, chapter)?;
         // 整份草稿已空时，旧角色和合并建议也没有剩余依据。
         tx.execute(
             "DELETE FROM casting_draft_character WHERE NOT EXISTS (SELECT 1 FROM casting_draft)",
@@ -105,7 +108,7 @@ pub(crate) fn note_chapter_change(
             false
         }
         ChapterChange::NarrateOn => true,
-        ChapterChange::Text => state == "PendingReview" || reached(tx, chapter, cursor)?,
+        ChapterChange::Text => judged || state == "PendingReview" || reached(tx, chapter, cursor)?,
     };
     if redo {
         tx.execute(

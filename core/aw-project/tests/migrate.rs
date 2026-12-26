@@ -48,7 +48,7 @@ fn version(path: &std::path::Path) -> u32 {
 fn fresh_project_is_current_with_seed() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = common::create(dir.path(), common::SAMPLE);
-    assert_eq!(SCHEMA_VERSION, 16);
+    assert_eq!(SCHEMA_VERSION, 17);
     assert_eq!(version(&path), SCHEMA_VERSION);
     let p = Project::open(&path).unwrap();
     assert_ne!(p.book_seed().unwrap(), 0);

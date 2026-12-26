@@ -88,6 +88,7 @@ fn many_local_titles_scale_with_chapter_not_book() {
         "师父", "大王", "掌柜", "夫人", "老爷", "师兄", "先生", "大人",
     ];
     let entry = |name: &str| RosterEntry {
+        person_id: None,
         name: name.into(),
         aliases: vec![],
         gender: Gender::Unknown,

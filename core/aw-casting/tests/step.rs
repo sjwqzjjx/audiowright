@@ -40,6 +40,7 @@ fn sample() -> (Batch, Vec<Line>) {
 
 fn known(name: &str) -> RosterEntry {
     RosterEntry {
+        person_id: None,
         name: name.into(),
         aliases: vec![],
         gender: Gender::Female,
@@ -406,7 +407,8 @@ async fn split_shares_attempt_budget_and_rolls_back_partial_roster() {
         truncated(),
         Ok(roster_json(&["柳三娘"])),
         Ok(roster_json(&["萧寒"])),
-        Ok(lines_json(&["萧寒"])),
+        truncated(),
+        truncated(),
         Ok(lines_json(&["柳三娘", "萧寒"])),
     ]);
     let mut roster = Roster::default();
@@ -420,7 +422,7 @@ async fn split_shares_attempt_budget_and_rolls_back_partial_roster() {
     .await;
     assert!(matches!(result, Err(StepError::Budget)), "{result:?}");
     assert!(roster.entries().is_empty());
-    assert_eq!(llm.requests().len(), 6);
+    assert_eq!(llm.requests().len(), 7);
     assert!(llm.requests().iter().all(|r| r.max_tokens <= 8192));
 }
 

@@ -6,6 +6,7 @@
 mod detect;
 mod lang;
 mod markup;
+mod mention;
 mod normalize;
 mod quote;
 mod scene;
@@ -16,6 +17,7 @@ pub mod sys_error;
 pub use detect::detect_lang;
 pub use lang::Lang;
 pub use markup::{PAUSE_MAX_MS, PAUSE_MIN_MS, Piece, parse_pauses};
+pub use mention::is_mention;
 pub use normalize::{Lexicon, NORMALIZER_VERSION, normalize};
 pub use quote::split_quotes;
 pub use scene::is_scene_break;

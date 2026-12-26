@@ -71,6 +71,8 @@ pub struct CastingJobRow {
 pub struct DraftLine {
     pub segment_id: i64,
     pub speaker_name: Option<String>,
+    /// 档案条目编号。改名、合并后仍跟着这个人；章内新发现的人为空，按名字对应。
+    pub person_id: Option<i64>,
     pub emotion: Emotion,
     pub intensity: f32,
     pub confidence: f32,
@@ -89,6 +91,8 @@ pub struct DraftCharacter {
     pub first_seen_segment: Option<i64>,
     /// LLM 给出的“互为别名”：建议把这个角色并进这些角色（名字）。
     pub merge_into: Vec<String>,
+    /// 档案里的人在这一章多了别名时，指回原条目。
+    pub person_id: Option<i64>,
 }
 
 pub(crate) fn aliases_to_json(aliases: &[String]) -> String {
@@ -124,14 +128,15 @@ fn job_from_row(r: &Row<'_>) -> rusqlite::Result<(CastingJobRow, String)> {
     Ok((job, r.get(0)?))
 }
 
-fn write_characters(
+pub(crate) fn write_characters(
     tx: &Transaction<'_>,
+    chapter: i64,
     characters: &[DraftCharacter],
 ) -> Result<(), ProjectError> {
     let mut ch = tx.prepare_cached(
         "INSERT OR REPLACE INTO casting_draft_character \
                  (name, aliases_json, gender, age, description, first_seen_segment, \
-                 merge_into_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 merge_into_json, person_id, chapter_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for c in characters {
         ch.execute(params![
@@ -141,7 +146,9 @@ fn write_characters(
             c.age.as_str(),
             c.description,
             c.first_seen_segment,
-            aliases_to_json(&c.merge_into)
+            aliases_to_json(&c.merge_into),
+            c.person_id,
+            chapter
         ])?;
     }
     Ok(())
@@ -196,10 +203,7 @@ impl Project {
     pub fn casting_locks(&self, chapter: i64) -> Result<String, ProjectError> {
         Ok(self
             .conn
-            .prepare_cached(
-                "SELECT json_group_array(json_array(id,character_id) ORDER BY idx)
-            FROM segment WHERE chapter_id=?1 AND kind='Dialogue' AND speaker_locked=1",
-            )?
+            .prepare_cached(crate::casting_progress::LOCKS)?
             .query_row([chapter], |r| r.get(0))?)
     }
 
@@ -213,89 +217,6 @@ impl Project {
         Ok(stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?)
-    }
-
-    pub fn casting_plan_len(&self) -> Result<u32, ProjectError> {
-        Ok(self.conn.query_row(
-            "SELECT coalesce(max(ordinal)+1,0) FROM casting_batch_plan",
-            [],
-            |r| r.get(0),
-        )?)
-    }
-
-    pub fn casting_checkpoint(
-        &self,
-        ordinal: u32,
-        chapter: i64,
-        batch: u32,
-    ) -> Result<Option<(String, String)>, ProjectError> {
-        Ok(self
-            .conn
-            .prepare_cached(
-                "SELECT signature,resume_json FROM casting_batch_plan
-            WHERE ordinal=?1 AND chapter_id=?2 AND batch_no=?3",
-            )?
-            .query_row(params![ordinal, chapter, batch], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?)
-    }
-
-    /// 首个不匹配处一次撤下后缀，保留两步内容缓存。游标始终指向已经核验的连续前缀。
-    pub fn rewind_casting(
-        &self,
-        scope: &str,
-        keep: u32,
-        characters: &[DraftCharacter],
-    ) -> Result<(), ProjectError> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM casting_batch_plan WHERE ordinal>=?1", [keep])?;
-        tx.execute(
-            "DELETE FROM casting_draft AS d WHERE NOT EXISTS (
-            SELECT 1 FROM segment s JOIN casting_batch_plan b ON b.chapter_id=s.chapter_id
-            AND b.batch_no=d.batch_no WHERE s.id=d.segment_id)",
-            [],
-        )?;
-        tx.execute("DELETE FROM casting_draft_character", [])?;
-        write_characters(&tx, characters)?;
-        let n=tx.execute("UPDATE casting_job SET
-            cursor_chapter=(SELECT chapter_id FROM casting_batch_plan ORDER BY ordinal DESC LIMIT 1),
-            cursor_batch=coalesce((SELECT batch_no+1 FROM casting_batch_plan ORDER BY ordinal DESC LIMIT 1),0),
-            updated_at=?1 WHERE book_id=?2 AND plan_version=?3 AND state='Running' AND scope=?4",
-            params![now_secs(),self.book_id,PLAN_VERSION,scope])?;
-        if n != 1 {
-            return Err(ProjectError::Invalid(EXPIRED.into()));
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// 整体换参数时同步撤下旧进度。局部重跑保留清单，由任务逐批核验到首个变化处。
-    pub fn replace_casting_plan(
-        &self,
-        old_scope: &str,
-        new_scope: &str,
-        local_rerun: bool,
-    ) -> Result<(), ProjectError> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let n = tx.execute(
-            "UPDATE casting_job SET scope=?1,
-            cursor_chapter=CASE WHEN ?6 THEN cursor_chapter END,
-            cursor_batch=CASE WHEN ?6 THEN cursor_batch ELSE 0 END,
-            state='Running',error=NULL,updated_at=?2 WHERE book_id=?3 AND scope=?4 AND plan_version=?5
-            AND state IN ('Running','Paused','PendingReview')",
-            params![new_scope, now_secs(), self.book_id, old_scope, PLAN_VERSION, local_rerun],
-        )?;
-        if n != 1 {
-            return Err(ProjectError::Invalid(EXPIRED.into()));
-        }
-        if !local_rerun {
-            tx.execute("DELETE FROM casting_batch_plan", [])?;
-            tx.execute("DELETE FROM casting_draft", [])?;
-            tx.execute("DELETE FROM casting_draft_character", [])?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     pub fn casting_job(&self) -> Result<Option<CastingJobRow>, ProjectError> {
@@ -332,6 +253,7 @@ impl Project {
         tx.execute("DELETE FROM casting_draft_character", [])?;
         tx.execute("DELETE FROM casting_redo_chapter", [])?;
         tx.execute("DELETE FROM casting_batch_plan", [])?;
+        tx.execute("DELETE FROM casting_chapter_done", [])?;
         let now = now_secs();
         tx.execute(
             "DELETE FROM casting_result_cache WHERE saved_at < ?1 OR saved_at > ?2",
@@ -464,18 +386,19 @@ impl Project {
             .ok_or_else(|| ProjectError::Invalid(CORRUPT_EXPIRED.into()))
     }
 
-    /// 只有本轮范围仍有效、没有任何待补跑章时才转入待审核。检查和状态切换共用写锁。
+    /// 只有本轮范围仍有效、每章都判完、没有待补跑章时才转入待审核。检查和状态切换共用写锁。
     pub fn finish_casting_if_current(
         &self,
         scope_json: &str,
-        book_chapters: Option<&[i64]>,
+        chapters: &[i64],
+        whole_book: bool,
     ) -> Result<bool, ProjectError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        if let Some(expected) = book_chapters {
+        if whole_book {
             let mut stmt =
                 tx.prepare("SELECT id FROM chapter WHERE book_id = ?1 AND narrate ORDER BY idx")?;
             let current = stmt.query_map([self.book_id], |r| r.get::<_, i64>(0))?;
-            if current.collect::<Result<Vec<_>, _>>()? != expected {
+            if current.collect::<Result<Vec<_>, _>>()? != chapters {
                 return Ok(false);
             }
         }
@@ -485,6 +408,11 @@ impl Project {
             |r| r.get(0),
         )? {
             return Ok(false);
+        }
+        for &id in chapters {
+            if !self.casting_chapter_finished(id)? {
+                return Ok(false);
+            }
         }
         let changed = tx.execute(
             "UPDATE casting_job SET state = 'PendingReview', error = NULL, updated_at = ?1 \
@@ -510,13 +438,13 @@ impl Project {
         self.save_signed_casting_batch(lines, characters, at, None)
     }
 
-    /// 清单、草稿、增量角色与游标共用一个事务。签名参数依次为计划、锁定版本、序号、摘要、恢复数据。
+    /// 清单、草稿、增量角色与游标共用一个事务。签名参数依次为计划、锁定版本、摘要、恢复数据。
     pub fn save_signed_casting_batch(
         &self,
         lines: &[DraftLine],
         characters: &[DraftCharacter],
         at: BatchTarget,
-        checkpoint: Option<(&str, &str, u32, &str, &str)>,
+        checkpoint: Option<(&str, &str, &str, &str)>,
     ) -> Result<bool, ProjectError> {
         // 先取得写锁再核对计划和章版本，避免编辑与在飞请求在检查和落库之间交错。
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -532,7 +460,7 @@ impl Project {
         if !epoch_matches(&tx, at.chapter_id, at.epoch)? {
             return Ok(false);
         }
-        if let Some((scope, locks, ordinal, signature, resume)) = checkpoint {
+        if let Some((scope, locks, signature, resume)) = checkpoint {
             let batch = at
                 .next_batch
                 .and_then(|n| n.checked_sub(1))
@@ -543,14 +471,14 @@ impl Project {
             if !tx
                 .prepare_cached("SELECT 1 FROM casting_job WHERE book_id=?1 AND scope=?2")?
                 .exists(params![self.book_id, scope])?
-                || self.casting_plan_len()? != ordinal
+                || self.casting_chapter_plan_len(at.chapter_id)? != batch
             {
                 return Err(ProjectError::Invalid(EXPIRED.into()));
             }
             tx.execute(
-                "INSERT INTO casting_batch_plan(ordinal,chapter_id,batch_no,signature,resume_json)
-                VALUES(?1,?2,?3,?4,?5)",
-                params![ordinal, at.chapter_id, batch, signature, resume],
+                "INSERT INTO casting_batch_plan(chapter_id,batch_no,signature,resume_json)
+                VALUES(?1,?2,?3,?4)",
+                params![at.chapter_id, batch, signature, resume],
             )?;
         }
         if let Some(next) = at.next_batch {
@@ -564,8 +492,8 @@ impl Project {
             // 只写这一章里仍未锁定的台词
             let mut ins = tx.prepare_cached(
                 "INSERT OR REPLACE INTO casting_draft (segment_id, speaker_name, emotion, intensity, \
-                 confidence, rule_candidate, batch_no) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS \
+                 confidence, rule_candidate, batch_no, person_id) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9 WHERE EXISTS \
                  (SELECT 1 FROM segment WHERE id = ?1 AND chapter_id = ?8 AND speaker_locked = 0 \
                  AND kind = 'Dialogue')",
             )?;
@@ -578,13 +506,14 @@ impl Project {
                     f64::from(l.confidence),
                     l.rule_candidate,
                     l.batch_no,
-                    at.chapter_id
+                    at.chapter_id,
+                    l.person_id
                 ])?;
                 if checkpoint.is_some() && written != 1 {
                     return Ok(false);
                 }
             }
-            write_characters(&tx, characters)?;
+            write_characters(&tx, at.chapter_id, characters)?;
         }
         tx.commit()?;
         Ok(true)
@@ -613,20 +542,6 @@ impl Project {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 一章补跑完：版本号仍是开跑时的才清掉补跑标记。返回是否清掉；`false` 表示期间又改过，需要再跑。
-    pub fn finish_casting_redo(&self, chapter_id: i64, epoch: i64) -> Result<bool, ProjectError> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        if !epoch_matches(&tx, chapter_id, epoch)? {
-            return Ok(false);
-        }
-        tx.execute(
-            "DELETE FROM casting_redo_chapter WHERE chapter_id = ?1",
-            [chapter_id],
-        )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
     /// 放弃选角：删任务行、草稿、草稿角色和补跑标记。
     pub fn discard_casting(&self) -> Result<(), ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
@@ -640,6 +555,7 @@ impl Project {
 pub(crate) fn clear_casting(tx: &Transaction<'_>, book_id: i64) -> Result<(), ProjectError> {
     tx.execute("DELETE FROM casting_job WHERE book_id = ?1", [book_id])?;
     tx.execute("DELETE FROM casting_batch_plan", [])?;
+    tx.execute("DELETE FROM casting_chapter_done", [])?;
     tx.execute("DELETE FROM casting_draft", [])?;
     tx.execute("DELETE FROM casting_draft_character", [])?;
     tx.execute("DELETE FROM casting_redo_chapter", [])?;

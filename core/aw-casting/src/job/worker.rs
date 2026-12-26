@@ -3,22 +3,23 @@
 
 //! 选角任务线程：读章 → 分批 → 逐批两步调用 → 存草稿、推进游标、推进度；
 //! 批失败 / 暂停 → Paused（游标停在这一批）；取消 → 清空；全部完成 → PendingReview。
+//! 同时判几章见 `schedule`。先建全书角色档案（见 `dossier`），再逐章判定；每章只依赖档案和本章正文，进度各自独立。
 //! 正文改动只让所在章失效：在飞批写回被拒后重读正文，按批核验连续前缀，受影响的请求重新选角。
 
 use super::cache::{BatchCache, BatchMetrics, digest, pipeline_version};
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use aw_cloud::LlmEngine;
-use aw_project::{
-    BatchTarget, CastingState, ChapterInfo, DraftCharacter, DraftLine, Project, ProjectError,
-};
+use aw_cloud::{LlmEngine, LlmError};
+use aw_project::{BatchTarget, CastingState, DraftCharacter, DraftLine, Project, ProjectError};
 use aw_text::Lang;
 use tokio::sync::mpsc;
 
-use super::{CastingEvent, CastingListener, CastingScope, Command, RecentLine, SavedPlan};
+use super::{CastingEvent, CastingListener, Command, RecentLine, SavedPlan};
+use crate::dossier::cast::Cast;
 use crate::lock::CastingLock;
 use crate::step::{StepError, StepRun, cast_batch_with};
 use crate::{Batch, LineKind, Roster, RuleHint, unknown_speaker};
@@ -29,6 +30,10 @@ const RECENT_CHARS: usize = 30;
 const MAX_SEGMENTS_PER_CHAPTER: u32 = u32::MAX;
 
 pub(super) mod evidence;
+mod people;
+mod schedule;
+
+use schedule::{Pass, Run};
 
 /// 生成批次和审核证据时共用同一份未过滤的正文。已锁句也可以作为证据。
 pub(super) struct ChapterText {
@@ -74,7 +79,8 @@ pub(crate) struct Worker {
     listener: Arc<dyn CastingListener>,
     pub(super) metrics: Arc<Mutex<Vec<BatchMetrics>>>,
     pub(super) review_ms: Arc<AtomicU64>,
-    queued: Mutex<Instant>,
+    /// 最多同时判几章。被限流后降为 1，本次任务不再升回。
+    limit: Cell<usize>,
 }
 
 /// 一批之后循环怎么走。`Continue` 带上本批最近几句（进度事件用）；
@@ -83,35 +89,28 @@ enum Flow {
     Continue(Vec<RecentLine>),
     Restored,
     Stale,
+    /// 被服务商限流。
+    Limited(String),
+    Failed(String),
     Stop,
 }
 
-/// 一遍跑下来的结果。
-enum Pass {
-    Done,
-    /// 有章在请求途中被改：重读任务与正文再跑。
-    Restart,
-    /// 已暂停、取消或停止。
-    Stopped,
-}
-
-/// 一遍里跨章共用的状态。
-struct Run<'a> {
-    rx: &'a mut mpsc::UnboundedReceiver<Command>,
-    scope_json: &'a str,
-    lang: Lang,
+/// 正在判的一章。角色表从档案的干净副本开始，章内新发现的人只留在本章。
+struct Chapter {
+    id: i64,
+    epoch: i64,
+    locks: String,
     roster: Roster,
+    /// 已核对过或存下的批数。
     done: usize,
-    total: usize,
+    /// 开始时库里已有的批数。
     saved: usize,
+    /// 角色表的起点，以及已写进草稿的内容。
     written: HashMap<String, DraftCharacter>,
-    inputs: Inputs,
-}
-
-struct Inputs {
-    names: HashMap<i64, String>,
+    base: HashMap<String, DraftCharacter>,
     prefix: String,
-    namespace: String,
+    /// 上一批存下的时刻，用来算两批之间等了多久。
+    queued: Instant,
 }
 
 impl Worker {
@@ -122,7 +121,9 @@ impl Worker {
         engine: Arc<dyn LlmEngine>,
         listener: Arc<dyn CastingListener>,
     ) -> Self {
+        let limit = engine.parallel().clamp(1, aw_cloud::MAX_PARALLEL);
         Self {
+            limit: Cell::new(limit),
             project,
             lock: Mutex::new(Some(lock)),
             plan,
@@ -130,7 +131,6 @@ impl Worker {
             listener,
             metrics: Default::default(),
             review_ms: Default::default(),
-            queued: Mutex::new(Instant::now()),
         }
     }
 
@@ -170,153 +170,109 @@ impl Worker {
         Ok(())
     }
 
-    fn finish(&self, scope_json: &str, chapters: &[i64]) -> Result<Pass, ProjectError> {
-        // 先统计审核内容，避免在状态切换与发布事件之间再扫描整书草稿。
-        let start = Instant::now();
-        let review = super::review::review(&self.project)?;
-        self.review_ms
-            .fetch_add(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-        let new = review
-            .characters
-            .iter()
-            .filter(|c| c.existing_id.is_none())
-            .count();
-        // 旧列表看不到本轮新打开的章。范围变化或又有补跑时，放弃本轮统计。
-        let book = matches!(self.plan.scope, CastingScope::Book).then_some(chapters);
-        if !self.project.finish_casting_if_current(scope_json, book)? {
+    async fn chapter(
+        &self,
+        run: &Run<'_>,
+        cast: &Cast,
+        order: usize,
+        id: i64,
+    ) -> Result<Pass, ProjectError> {
+        let epoch = self.project.chapter_casting_epoch(id)?;
+        let locks = self.project.casting_locks(id)?;
+        let text = ChapterText::load(&self.project, id)?;
+        let plan = self
+            .plan
+            .chapter(&self.project, &text, run.lang, &run.names)?;
+        let total = plan.batches.len();
+        let body: String = text.lines.iter().map(|l| l.text.as_str()).collect();
+        let roster = cast.chapter(id, &body);
+        let base = by_name(draft_characters(&roster));
+        let mut ch = Chapter {
+            id,
+            epoch,
+            locks,
+            done: 0,
+            saved: self.project.casting_chapter_plan_len(id)? as usize,
+            written: by_name(self.project.casting_draft_characters_in(id)?),
+            base,
+            queued: Instant::now(),
+            // 档案内容变了，没判完的章从头核对；请求内容没变的批直接用缓存
+            prefix: digest((
+                pipeline_version(),
+                self.plan.review,
+                &run.namespace,
+                &cast.digest,
+            )),
+            roster,
+        };
+        run.note(id, ch.saved, total);
+        let mut prior: HashMap<u32, Vec<DraftLine>> = HashMap::new();
+        for row in self.project.casting_drafts_in(Some(id))? {
+            prior.entry(row.batch_no).or_default().push(row);
+        }
+        if ch.saved == 0 && !(prior.is_empty() && ch.written.is_empty()) {
+            self.rewind(run, &mut ch)?;
+        }
+        for item in &plan.batches {
+            // 让别的章和命令有机会先走
+            tokio::task::yield_now().await;
+            if run.stopped() {
+                return Ok(Pass::Stopped);
+            }
+            if run.must_yield(order, self.limit.get()) {
+                return Ok(Pass::Yield);
+            }
+            let batch = &item.batch;
+            let hints = &plan.hints[batch.start..batch.start + batch.lines.len()];
+            let old = prior.remove(&batch.no).unwrap_or_default();
+            // 按发请求时的章数判断：一起被限流的几章都要在单独一章时再试一次
+            let crowded = self.limit.get() > 1;
+            match self.one_batch(run, &mut ch, item, hints, &old).await? {
+                Flow::Stop => return Ok(Pass::Stopped),
+                Flow::Stale => return Ok(Pass::Restart),
+                Flow::Limited(_) if crowded => {
+                    self.limit.set(1);
+                    return Ok(Pass::Yield);
+                }
+                Flow::Limited(reason) | Flow::Failed(reason) => return Ok(Pass::Failed(reason)),
+                Flow::Restored => {
+                    ch.done += 1;
+                    // 角色表是跨批汇总，重放完整个成功前缀后才能核对。
+                    if ch.done == ch.saved && by_name(ch.changes()) != ch.written {
+                        self.rewind(run, &mut ch)?;
+                    }
+                }
+                Flow::Continue(recent) => {
+                    ch.done += 1;
+                    run.note(id, ch.done, total);
+                    let (done, all) = run.totals();
+                    self.listener.on_event(CastingEvent::Progress {
+                        done_batches: count(done),
+                        total_batches: count(all),
+                        recent,
+                    });
+                }
+            }
+        }
+        if ch.done < ch.saved {
+            self.rewind(run, &mut ch)?;
+        }
+        if !self
+            .project
+            .finish_casting_chapter(id, ch.epoch, &ch.locks)?
+        {
             return Ok(Pass::Restart);
         }
-        self.release_lock();
-        self.listener.on_event(CastingEvent::ReadyForReview {
-            new_characters: count(new),
-            merge_suggestions: count(review.merge_suggestions.len()),
-        });
         Ok(Pass::Done)
     }
 
-    /// 从已有永久身份开始，按书中顺序验证成功前缀。只在进入某章时读取这一章的正文。
-    async fn pass(&self, rx: &mut mpsc::UnboundedReceiver<Command>) -> Result<Pass, ProjectError> {
-        let lang = self.project.book()?.language;
-        let chapters = self.chapter_ids(&self.project.chapters()?);
-        let job = self
-            .project
-            .casting_job()?
-            .ok_or_else(|| ProjectError::Invalid("选角任务不见了".into()))?;
-        if job.state != CastingState::Running
-            || super::saved_scope(&job).as_ref() != Some(&self.plan.scope)
-        {
-            return Err(ProjectError::Invalid("选角任务已失效或范围已变更".into()));
-        }
-        let counts = self.project.casting_dialogue_counts()?;
-        let estimate = |id: &i64| {
-            (counts.get(id).copied().unwrap_or_default() as usize)
-                .div_ceil(self.plan.config.batch_dialogue.max(1))
-        };
-        let (roster, inputs) = self.plan.initial(&self.project, lang)?;
-        let mut run = Run {
-            rx,
-            scope_json: &job.scope_json,
-            lang,
-            roster,
-            done: 0,
-            total: chapters.iter().map(estimate).sum(),
-            saved: self.project.casting_plan_len()? as usize,
-            written: self
-                .project
-                .casting_draft_characters()?
-                .into_iter()
-                .map(|c| (c.name.clone(), c))
-                .collect(),
-            inputs,
-        };
-        if run.saved == 0 && (job.cursor_chapter.is_some() || !run.written.is_empty()) {
-            self.rewind(&mut run)?;
-        }
-        let redo = self.project.casting_redo_chapters()?;
-        for &id in &chapters {
-            if let Ok(cmd) = run.rx.try_recv() {
-                self.command(Some(cmd))?;
-                return Ok(Pass::Stopped);
-            }
-            let epoch = self.project.chapter_casting_epoch(id)?;
-            let locks = self.project.casting_locks(id)?;
-            let text = ChapterText::load(&self.project, id)?;
-            let plan = self
-                .plan
-                .chapter(&self.project, &text, lang, &run.inputs.names)?;
-            run.total = run.total.saturating_sub(estimate(&id)) + plan.batches.len();
-            let mut prior: HashMap<u32, Vec<DraftLine>> = HashMap::new();
-            if run.done < run.saved {
-                for row in self.project.casting_drafts_in(Some(id))? {
-                    prior.entry(row.batch_no).or_default().push(row);
-                }
-            }
-            for item in &plan.batches {
-                if let Ok(cmd) = run.rx.try_recv() {
-                    self.command(Some(cmd))?;
-                    return Ok(Pass::Stopped);
-                }
-                let batch = &item.batch;
-                let hints = &plan.hints[batch.start..batch.start + batch.lines.len()];
-                let at = BatchTarget {
-                    chapter_id: id,
-                    epoch,
-                    next_batch: Some(batch.no + 1),
-                };
-                let old = prior.remove(&batch.no).unwrap_or_default();
-                match self
-                    .one_batch(&mut run, item, hints, at, &locks, &old)
-                    .await?
-                {
-                    Flow::Stop => return Ok(Pass::Stopped),
-                    Flow::Stale => return Ok(Pass::Restart),
-                    Flow::Restored => {
-                        run.done += 1;
-                        // 角色表是跨批汇总，只有重建完整个成功前缀后才能核对。
-                        if run.done == run.saved {
-                            let chars = draft_characters(&run.roster);
-                            if job.cursor_chapter != Some(id)
-                                || job.cursor_batch != batch.no + 1
-                                || chars.len() != run.written.len()
-                                || chars.iter().any(|c| run.written.get(&c.name) != Some(c))
-                            {
-                                self.rewind(&mut run)?;
-                            }
-                        }
-                    }
-                    Flow::Continue(recent) => {
-                        run.done += 1;
-                        self.listener.on_event(CastingEvent::Progress {
-                            done_batches: count(run.done),
-                            total_batches: count(run.total.max(run.done)),
-                            recent,
-                        });
-                    }
-                }
-            }
-            if self.project.chapter_casting_epoch(id)? != epoch
-                || self.project.casting_locks(id)? != locks
-                || (redo.contains(&id) && !self.project.finish_casting_redo(id, epoch)?)
-            {
-                return Ok(Pass::Restart);
-            }
-        }
-        if run.done < run.saved {
-            self.rewind(&mut run)?;
-        }
-        self.finish(&job.scope_json, &chapters)
-    }
-
-    fn rewind(&self, run: &mut Run<'_>) -> Result<(), ProjectError> {
-        let chars = if run.done == 0 {
-            Vec::new()
-        } else {
-            draft_characters(&run.roster)
-        };
+    /// 这一章只留已核对的批，其余撤下重判。
+    fn rewind(&self, run: &Run<'_>, ch: &mut Chapter) -> Result<(), ProjectError> {
+        let chars = ch.changes();
         self.project
-            .rewind_casting(run.scope_json, count(run.done), &chars)?;
-        run.written = chars.into_iter().map(|c| (c.name.clone(), c)).collect();
-        run.saved = run.done;
+            .rewind_casting_chapter(run.scope_json, ch.id, count(ch.done), &chars)?;
+        ch.written = by_name(chars);
+        ch.saved = ch.done;
         Ok(())
     }
 
@@ -329,14 +285,19 @@ impl Worker {
 
     async fn one_batch(
         &self,
-        run: &mut Run<'_>,
+        run: &Run<'_>,
+        ch: &mut Chapter,
         item: &PlannedBatch<'_>,
         hints: &[Option<RuleHint>],
-        at: BatchTarget,
-        locks: &str,
         old: &[DraftLine],
     ) -> Result<Flow, ProjectError> {
         let batch = &item.batch;
+        let locks = ch.locks.clone();
+        let at = BatchTarget {
+            chapter_id: ch.id,
+            epoch: ch.epoch,
+            next_batch: Some(batch.no + 1),
+        };
         let current = || {
             Ok::<_, ProjectError>(
                 self.project.casting_batch_is_current(at, run.scope_json)?
@@ -344,15 +305,16 @@ impl Worker {
             )
         };
         // 纯恢复只读清单，章末统一核对版本。发送和落库仍分别检查在飞编辑。
-        let (key, input) = self.plan.batch_keys(&run.inputs, item, hints);
-        if run.done < run.saved {
+        let (key, input) = self
+            .plan
+            .batch_keys(&run.namespace, &ch.prefix, item, hints);
+        if ch.done < ch.saved {
             if let Some((signature, raw)) =
-                self.project
-                    .casting_checkpoint(count(run.done), at.chapter_id, batch.no)?
+                self.project.casting_checkpoint(at.chapter_id, batch.no)?
                 && checkpoint(&input, old, &raw) == signature
-                && restore(&mut run.roster, batch, &raw, at.epoch, run.lang)
+                && restore(&mut ch.roster, batch, &raw, at.epoch, run.lang)
             {
-                run.inputs.prefix = signature;
+                ch.prefix = signature;
                 self.record(BatchMetrics {
                     chapter_id: batch.chapter_id,
                     batch_no: batch.no,
@@ -365,7 +327,7 @@ impl Worker {
             if !current()? {
                 return Ok(Flow::Stale);
             }
-            self.rewind(run)?;
+            self.rewind(run, ch)?;
         }
         let send = async |req| {
             if !current()? {
@@ -382,12 +344,12 @@ impl Worker {
             input: &key,
         };
         let steps = StepRun::new(send, Some(cache), &item.following, self.plan.review);
-        let queued = self.queued.lock().unwrap().elapsed().as_millis() as u64;
+        let queued = ch.queued.elapsed().as_millis() as u64;
         let (result, service) = aw_cloud::measure_llm(async {
             tokio::select! {
                 biased;
-                cmd=run.rx.recv()=>Err(cmd),
-                result=cast_batch_with(&steps,run.lang,batch,hints,&mut run.roster)=>Ok(result),
+                ()=run.until_stopped()=>None,
+                result=cast_batch_with(&steps,run.lang,batch,hints,&mut ch.roster)=>Some(result),
             }
         })
         .await;
@@ -397,33 +359,32 @@ impl Worker {
         stats.queue_ms = queued;
         stats.service = service;
         let outcome = match result {
-            Ok(Ok(o)) => o,
+            Some(Ok(o)) => o,
             other => {
                 self.record(stats);
-                match other {
-                    Err(cmd) => return self.command(cmd),
-                    Ok(Err(StepError::Stale)) => return Ok(Flow::Stale),
-                    Ok(Err(e)) => {
-                        self.pause_with(&e.to_string());
-                        return Ok(Flow::Stop);
+                return Ok(match other {
+                    Some(Err(StepError::Stale)) => Flow::Stale,
+                    Some(Err(e @ StepError::Llm(LlmError::RateLimited { .. }))) => {
+                        Flow::Limited(e.to_string())
                     }
-                    _ => unreachable!(),
-                }
+                    Some(Err(e)) => Flow::Failed(e.to_string()),
+                    _ => Flow::Stop,
+                });
             }
         };
-        let mut lines = draft_lines(batch, hints, &outcome.lines);
+        let mut lines = draft_lines(batch, hints, &outcome.lines, &ch.roster);
         lines.sort_by_key(|l| l.segment_id);
         let chars: Vec<_> = if outcome.found.is_empty() {
             Vec::new()
         } else {
-            draft_characters(&run.roster)
+            ch.changes()
                 .into_iter()
-                .filter(|c| run.written.get(&c.name) != Some(c))
+                .filter(|c| ch.written.get(&c.name) != Some(c))
                 .collect()
         };
         let raw = evidence::snapshot(
             steps.extracted.into_inner().unwrap(),
-            &run.roster,
+            &ch.roster,
             item,
             &outcome.lines,
             at.epoch,
@@ -434,7 +395,7 @@ impl Worker {
             &lines,
             &chars,
             at,
-            Some((run.scope_json, locks, count(run.done), &signature, &raw)),
+            Some((run.scope_json, &locks, &signature, &raw)),
         );
         stats.write_ms += start.elapsed().as_millis() as u64;
         stats.completed = matches!(saved, Ok(true));
@@ -445,108 +406,51 @@ impl Worker {
         if !saved? {
             return Ok(Flow::Stale);
         }
-        run.inputs.prefix = signature;
+        ch.prefix = signature;
         for c in chars {
-            run.written.insert(c.name.clone(), c);
+            ch.written.insert(c.name.clone(), c);
         }
-        *self.queued.lock().unwrap() = Instant::now();
-        match run.rx.try_recv() {
-            Ok(cmd) => self.command(Some(cmd)),
-            Err(_) => Ok(Flow::Continue(recent(run.lang, batch, &outcome.lines))),
-        }
-    }
-
-    fn command(&self, cmd: Option<Command>) -> Result<Flow, ProjectError> {
-        match cmd {
-            Some(Command::Cancel) => {
-                self.project.discard_casting()?;
-                self.release_lock();
-                self.listener.on_event(CastingEvent::Cancelled);
-            }
-            Some(Command::Pause) => self.pause_with("已暂停"),
-            Some(Command::Shutdown(reply)) => {
-                self.pause_with("已停止");
-                if let Some(r) = reply {
-                    let _ = r.send(());
-                }
-            }
-            None => self.pause_with("已停止"),
-        }
-        Ok(Flow::Stop)
-    }
-
-    fn chapter_ids(&self, chapters: &[ChapterInfo]) -> Vec<i64> {
-        match &self.plan.scope {
-            // 整书只取朗读章：前置 / 后置页（默认不朗读）不发给 LLM，与导入时的台词统计同口径
-            CastingScope::Book => chapters
-                .iter()
-                .filter(|c| c.narrate)
-                .map(|c| c.id)
-                .collect(),
-            CastingScope::Chapters(ids) => chapters
-                .iter()
-                .map(|c| c.id)
-                .filter(|id| ids.contains(id))
-                .collect(),
-        }
+        ch.queued = Instant::now();
+        Ok(Flow::Continue(recent(run.lang, batch, &outcome.lines)))
     }
 }
 
 impl SavedPlan {
-    fn initial(&self, project: &Project, lang: Lang) -> Result<(Roster, Inputs), ProjectError> {
-        let people = project.characters()?;
-        let names = people.iter().map(|c| (c.id, c.name.clone())).collect();
-        let roster = Roster::new(
-            people
-                .into_iter()
-                .filter(|c| !c.is_narrator)
-                .map(|c| crate::RosterEntry {
-                    name: c.name,
-                    aliases: c.aliases,
-                    gender: c.gender,
-                    age: c.age,
-                    description: c.description,
-                    existing_id: Some(c.id),
-                    first_seen_segment: None,
-                })
-                .collect(),
-        );
-        let namespace = digest((
+    /// 人工确认标记里用的角色名。
+    fn names(&self, project: &Project) -> Result<HashMap<i64, String>, ProjectError> {
+        let all = project.characters()?;
+        Ok(all.into_iter().map(|c| (c.id, c.name)).collect())
+    }
+
+    /// 应答缓存的前缀。不含范围和角色表：同一章单独选和全书选可以共用，
+    /// 相关的人写在请求内容里，改一个人不会让全书重发。
+    fn namespace(&self, lang: Lang) -> String {
+        digest((
             self.version,
             &self.model,
-            format!("{:?}", self.scope),
             self.config.batch_dialogue,
             self.config.context_lines,
             format!("{lang:?}"),
-            format!("{:?}", roster.entries()),
-        ));
-        let prefix = digest((pipeline_version(), self.review, &namespace));
-        Ok((
-            roster,
-            Inputs {
-                names,
-                namespace,
-                prefix,
-            },
         ))
     }
 
     fn batch_keys(
         &self,
-        inputs: &Inputs,
+        namespace: &str,
+        prefix: &str,
         item: &PlannedBatch<'_>,
         hints: &[Option<RuleHint>],
     ) -> (String, String) {
         let batch = &item.batch;
         let key = digest((
-            &inputs.namespace,
+            namespace,
             batch.chapter_id,
             self.reruns.get(&batch.chapter_id),
             &item.content,
             &item.following,
             format!("{hints:?}"),
         ));
-        let input = digest((&inputs.prefix, &key, &item.identity, batch.no));
+        let input = digest((prefix, &key, &item.identity, batch.no));
         (key, input)
     }
 
@@ -614,8 +518,30 @@ impl SavedPlan {
     }
 }
 
+/// “输入:结果”。续跑两半都核对；判完的章只核对结果那一半。
 fn checkpoint(input: &str, lines: &[DraftLine], raw: &str) -> String {
-    digest((input, format!("{lines:?}"), raw))
+    format!("{input}:{}", body_digest(lines, raw))
+}
+
+fn body_digest(lines: &[DraftLine], raw: &str) -> String {
+    digest((format!("{lines:?}"), raw))
+}
+
+fn by_name(characters: Vec<DraftCharacter>) -> HashMap<String, DraftCharacter> {
+    characters
+        .into_iter()
+        .map(|c| (c.name.clone(), c))
+        .collect()
+}
+
+impl Chapter {
+    /// 章内新发现的人，以及档案里的人多出来的别名。
+    fn changes(&self) -> Vec<DraftCharacter> {
+        draft_characters(&self.roster)
+            .into_iter()
+            .filter(|c| self.base.get(&c.name) != Some(c))
+            .collect()
+    }
 }
 
 /// 原始提取应答经本轮校验后按原顺序重放，恢复跨批别名证据与上一轮可信发言。
@@ -649,13 +575,20 @@ fn draft_lines(
     batch: &Batch,
     hints: &[Option<RuleHint>],
     casts: &[Option<crate::LineCast>],
+    roster: &Roster,
 ) -> Vec<DraftLine> {
     let mut out = Vec::new();
     for ((line, hint), cast) in batch.lines.iter().zip(hints).zip(casts) {
         let Some(cast) = cast else { continue };
         let rule = hint.as_ref().and_then(|h| h.candidate.clone());
+        let person_id = cast
+            .speaker
+            .as_deref()
+            .and_then(|n| roster.entries().iter().find(|e| e.name == n))
+            .and_then(|e| e.person_id);
         for &segment_id in &line.segment_ids {
             out.push(DraftLine {
+                person_id,
                 segment_id,
                 speaker_name: cast.speaker.clone(),
                 emotion: cast.emotion,
@@ -669,14 +602,21 @@ fn draft_lines(
     out
 }
 
-/// 全部角色（含已有角色：它们可能多了别名）都存进草稿角色表。
+/// 角色表的内容，写草稿时只存与起点不同的部分。
 fn draft_characters(roster: &Roster) -> Vec<DraftCharacter> {
     roster
         .entries()
         .iter()
         .map(|e| DraftCharacter {
+            person_id: e.person_id,
             name: e.name.clone(),
-            aliases: e.aliases.clone(),
+            // 限定在本章的称呼不存成别名
+            aliases: e
+                .aliases
+                .iter()
+                .filter(|a| !roster.is_local(a))
+                .cloned()
+                .collect(),
             gender: e.gender,
             age: e.age,
             description: e.description.clone(),

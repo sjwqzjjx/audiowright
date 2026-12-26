@@ -23,6 +23,7 @@ mod mix;
 pub use mix::{
     DialogueClip, MixClip, MixIssue, MixIssueKind, MixPosition, MixSettings, StemExport,
 };
+mod people;
 mod preview;
 mod project;
 mod project_voice;
@@ -71,6 +72,7 @@ pub use import::{
 pub use llm::{
     LlmEngine, LlmError, LlmJsonRequest, OpenAiCompatConfig, SecretStore, openai_compatible_engine,
 };
+pub use people::{CastingDossier, CastingPerson, MergedPerson, PersonHint, PersonRename};
 pub use preview::PreviewChapter;
 pub use project::{
     ChapterInfo, LexiconEntry, Project, ProjectCreateOptions, ProjectStructure, ProjectSummary,

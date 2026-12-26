@@ -16,6 +16,7 @@ use serde_json::json;
 
 fn entry(name: &str) -> RosterEntry {
     RosterEntry {
+        person_id: None,
         name: name.into(),
         aliases: vec![],
         gender: Gender::Unknown,
