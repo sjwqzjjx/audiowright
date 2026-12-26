@@ -8,6 +8,9 @@
 
 mod en;
 mod zh;
+mod zh_words;
+
+pub(crate) use zh_words::only_manner;
 
 use aw_project::Gender;
 use aw_text::Lang;
@@ -35,7 +38,7 @@ pub struct RuleHint {
     pub strength: f32,
 }
 
-const TAG_STRENGTH: f32 = 0.9;
+pub(crate) const TAG_STRENGTH: f32 = 0.9;
 const INHERIT_STRENGTH: f32 = 0.7;
 
 /// 说话标签的识别结果。
@@ -74,6 +77,12 @@ pub(crate) fn rule_hints_with_boundaries(
 }
 
 pub(crate) fn addresses(text: &str, name: &str) -> bool {
+    let first = opening(text);
+    !first.is_empty() && crate::normalize_name(first) == crate::normalize_name(name)
+}
+
+/// 台词开头到第一个标点为止的几个字，可能是在叫人（“大师兄！！”）。
+pub(crate) fn opening(text: &str) -> &str {
     let bare = text
         .trim_start()
         .trim_start_matches(['“', '「', '『', '‘', '"', '\''])
@@ -82,8 +91,7 @@ pub(crate) fn addresses(text: &str, name: &str) -> bool {
         .split([',', '，', '!', '！', '?', '？', '。', '”', '」', '"'])
         .next()
         .unwrap_or("");
-    let first = first.trim().strip_prefix("My dear ").unwrap_or(first);
-    !first.is_empty() && crate::normalize_name(first) == crate::normalize_name(name)
+    first.trim().strip_prefix("My dear ").unwrap_or(first)
 }
 
 pub(crate) fn cast_change(text: &str) -> bool {
@@ -184,18 +192,33 @@ fn paragraph(lines: &[Line], lang: Lang, out: &mut Vec<Option<RuleHint>>) {
             .checked_sub(1)
             .and_then(|j| lines.get(j))
             .filter(|l| l.kind == LineKind::Narration);
-        for (neighbor, source) in [
-            (after, HintSource::TagAfter),
-            (before, HintSource::TagBefore),
-        ] {
-            let Some(n) = neighbor else { continue };
-            match pick(&n.text, lang, source == HintSource::TagAfter) {
+        let tag = |n: Option<&Line>, after| n.map_or(Tag::None, |n| pick(&n.text, lang, after));
+        let mut tags = [
+            (tag(after, true), HintSource::TagAfter),
+            (tag(before, false), HintSource::TagBefore),
+        ];
+        // “张三问：‘……’李四笑道，‘……’”：后一个标签引向下一句，不是这句的
+        let leads_on = after.is_some_and(|n| n.text.trim_end().ends_with(['，', ',']))
+            && lines
+                .get(i + 2)
+                .is_some_and(|l| l.kind == LineKind::Dialogue);
+        if leads_on && tags[1].0 != Tag::None {
+            tags.reverse();
+        }
+        let disputed = matches!((&tags[0].0, &tags[1].0), (Tag::Name(a), Tag::Name(b)) if a != b)
+            && !before.is_some_and(|n| n.text.trim_end().ends_with(['：', ':']));
+        for (tag, source) in tags {
+            match tag {
                 Tag::Name(name)
                     if !addresses(&line.text, &name) && !crate::roster::is_contextual(&name) =>
                 {
                     hint.candidate = Some(name);
                     hint.source = Some(source);
-                    hint.strength = TAG_STRENGTH;
+                    hint.strength = if disputed {
+                        INHERIT_STRENGTH
+                    } else {
+                        TAG_STRENGTH
+                    };
                     break;
                 }
                 Tag::Pronoun(g) => {

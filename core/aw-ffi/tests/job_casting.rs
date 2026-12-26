@@ -64,6 +64,7 @@ async fn metering_and_corrupt_layers_through_ffi() {
         timeout_ms: 2000,
         reasoning_effort: None,
         disable_thinking: false,
+        parallel: 1,
     };
     let engine = openai_compatible_engine(cfg, Arc::new(NoKey)).unwrap();
     let run = || {

@@ -51,6 +51,27 @@ impl Project {
         crate::write::touch(&tx, self.book_id)?;
         tx.commit()
     }
+
+    /// 改性别和年龄，一步可撤销。已分配的声音不变。
+    pub fn set_character_traits(
+        &self,
+        id: i64,
+        gender: Gender,
+        age: AgeGroup,
+    ) -> Result<(), ProjectError> {
+        let tx = self.edit("修改角色资料")?;
+        self.ensure_casting_idle()?;
+        let old = self.editable_character(id)?;
+        if (old.gender, old.age) == (gender, age) {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE character SET gender = ?1, age = ?2 WHERE id = ?3",
+            params![gender.as_str(), age.as_str(), id],
+        )?;
+        crate::write::touch(&tx, self.book_id)?;
+        tx.commit()
+    }
 }
 
 /// 别名并集，保持顺序，去掉重复的和主名。

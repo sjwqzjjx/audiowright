@@ -18,6 +18,7 @@ final class CastingStore {
     }
 
     let store: ProjectStore
+    let dossier: DossierStore
     private(set) var phase: Phase = .idle
     private(set) var done: UInt32 = 0
     private(set) var total: UInt32 = 0
@@ -188,7 +189,10 @@ final class CastingStore {
 
     init(store: ProjectStore) {
         self.store = store
+        dossier = DossierStore(store: store)
         store.onChapterReady = { [weak self] chapter in self?.chapterReady(chapter) }
+        dossier.onEdited = { [weak self] in await self?.refreshAfterDossierEdit() }
+        dossier.onRenamed = { [weak self] old, new in self?.carryDecisions(from: old, to: new) }
     }
 
     var isRunning: Bool { phase == .running }
@@ -206,9 +210,30 @@ final class CastingStore {
         return total > 0 ? .seconds(secondsPerBatch * left) : nil
     }
 
+    /// 审核里的决定按名字记，在“全书人物”里改名后跟着换成新名字。
+    private func carryDecisions(from old: String, to new: String) {
+        let name = { (n: String) in n == old ? new : n }
+        let merges = { (set: Set<MergeSuggestion>) in
+            Set(set.map { MergeSuggestion(from: name($0.from), into: name($0.into)) })
+        }
+        rejected = Set(rejected.map(name))
+        acceptedMerges = merges(acceptedMerges)
+        prohibited = merges(prohibited)
+        corrections = corrections.mapValues(name)
+        heard = Dictionary(heard.map { (name($0.key), $0.value) }) { $1 }
+        previousSwap = nil
+    }
+
+    /// 档案里改名、合并后，审核列表和正文预览跟着换。
+    private func refreshAfterDossierEdit() async {
+        if phase == .review { await loadReview() }
+        await refreshPreview()
+    }
+
     /// 打开书时读任务状态：待审核 / 暂停时读审核内容（App 崩溃遗留的“进行中”读成暂停）。
     func load() async {
         let project = store.project
+        await dossier.load()
         do {
             let job = try await Task.detached { try project.castingJob() }.value
             guard let job else {
@@ -236,7 +261,7 @@ final class CastingStore {
         guard phase == .idle, !closed else { return }
         taskScope = scope
         let review = reviewConflicts
-        await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
+        await launch(label: label, secondsPerBatch: secondsPerBatch / Double(max(1, engine.parallel()))) { project, listener in
             try CastingRunner.startWithReview(project: project, scope: scope, engine: engine, engineLabel: label,
                                               listener: listener, review: review)
         }
@@ -246,7 +271,7 @@ final class CastingStore {
     func resume(engine: any LlmEngine, label: String, secondsPerBatch: Double) async {
         guard canResume else { return }
         guard let taskScope else { error = "无法读取任务范围，请放弃并重新选角"; return }
-        await launch(label: label, secondsPerBatch: secondsPerBatch) { project, listener in
+        await launch(label: label, secondsPerBatch: secondsPerBatch / Double(max(1, engine.parallel()))) { project, listener in
             try CastingRunner.resumeLabeled(project: project, engine: engine, engineLabel: label,
                                             listener: listener, expected: taskScope)
         }
@@ -361,6 +386,7 @@ final class CastingStore {
         do {
             try await Task.detached { try project.discardCasting() }.value
             reset()
+            await dossier.settle()
             // 暂停 / 待审核时放弃：告诉外面选角结束了（多人导入在等它，要照常合成）
             onActiveChanged?(false)
         } catch {
@@ -370,15 +396,22 @@ final class CastingStore {
 
     func handle(_ event: CastingEvent) {
         switch event {
+        case let .dossier(d, t, people):
+            dossier.progress(done: d, total: t, people: people)
+            // 判台词的剩余时间从第一步结束时算起
+            startedAt = .now
         case let .progress(d, t, lines):
+            dossier.endStep()
             done = d
             total = t
             recent = Array(lines.suffix(5))
         case let .paused(reason):
             phase = .paused(reason)
+            dossier.endStep()
             finishRunner()
             Task { await refreshRedoChapters() }
         case .readyForReview:
+            dossier.endStep()
             let run = generation
             Task {
                 guard run == generation, !closed else { return }
@@ -389,7 +422,9 @@ final class CastingStore {
             }
         case .cancelled:
             reset()
+            dossier.endStep()
             finishRunner()
+            Task { await dossier.settle() }
         }
     }
 
@@ -478,7 +513,8 @@ final class CastingStore {
             dropUnusedAdded()
             rejected = rejected.intersection(names)
             prohibited = prohibited.intersection(fresh.mergeSuggestions)
-            acceptedMerges = acceptedMerges.intersection(fresh.mergeSuggestions).subtracting(prohibited)
+            let shared = TemporaryRoles.merges(fresh.characters)
+            acceptedMerges = acceptedMerges.intersection(shared.union(fresh.mergeSuggestions)).subtracting(prohibited)
         } catch {
             guard read == reviewRead, run == generation, !closed else { return }
             self.error = CoreErrorText.message(error)
@@ -601,9 +637,37 @@ final class CastingStore {
         acceptedMerges.insert(m)
     }
 
-    /// 一键应用跳过多个目标及成环的建议，避免集合遍历顺序决定去向。
+    /// 同名的临时称呼已合用一个角色。
+    var sharesTitles: Bool {
+        let shared = TemporaryRoles.merges(review?.characters ?? [])
+        return !shared.isEmpty && shared.isSubset(of: acceptedMerges)
+    }
+
+    /// 一键让同名的临时称呼合用一个角色，或恢复每场各算一个。
+    func toggleSharedTitles() {
+        guard !applying else { return }
+        previousSwap = nil
+        mergeNotice = nil
+        let shared = TemporaryRoles.merges(review?.characters ?? [])
+        if sharesTitles {
+            acceptedMerges.subtract(shared)
+        } else {
+            acceptedMerges = sharing(acceptedMerges)
+        }
+    }
+
+    /// 在 `merges` 上加入同名称呼的合并；同一个 from 只留一个去向，并避免成环。
+    private func sharing(_ merges: Set<MergeSuggestion>) -> Set<MergeSuggestion> {
+        let fixed = Set(corrections.values).union(rejected)
+        let shared = TemporaryRoles.merges(review?.characters ?? []).filter { !fixed.contains($0.from) && !rejected.contains($0.into) }
+        let moved = Set(shared.map(\.from)), kept = Set(shared.map(\.into))
+        return merges.filter { !moved.contains($0.from) && !(kept.contains($0.from) && moved.contains($0.into)) }.union(shared)
+    }
+
+    /// 一键应用跳过多个目标、成环、证据不足（化名、双重身份等）的建议，避免集合遍历顺序决定去向。
     var safeMerges: Set<MergeSuggestion> {
-        let groups = Dictionary(grouping: review?.mergeSuggestions ?? [], by: \.from)
+        let doubtful = Set(review?.doubtfulMerges ?? [])
+        let groups = Dictionary(grouping: (review?.mergeSuggestions ?? []).filter { !doubtful.contains($0) }, by: \.from)
         let protected = Set(corrections.values)
         let unique = groups.filter { !protected.contains($0.key) }
             .compactMapValues { $0.count == 1 ? $0.first : nil }
@@ -626,8 +690,13 @@ final class CastingStore {
 
     func acceptAll() {
         previousSwap = nil
+        let share = sharesTitles
+        // 证据不足的建议只保留用户自己勾选的
+        let chosen = acceptedMerges.intersection(review?.doubtfulMerges ?? [])
         rejected = []
-        acceptedMerges = safeMerges
+        let targets = Set(chosen.map(\.from))
+        acceptedMerges = safeMerges.filter { !targets.contains($0.from) }.union(chosen)
+        if share { acceptedMerges = sharing(acceptedMerges) }
     }
 
     /// 应用审核结果：建角色、改说话人与情绪、给没有声音的角色配声音；书切到多人模式。
@@ -656,7 +725,7 @@ final class CastingStore {
             } else { previewChapter = chapters.first?.id }
             reset()
             metrics = finished
-            await store.reloadVoiceAndCharacters()
+            await dossier.settle()
             return true
         } catch {
             self.error = CoreErrorText.message(error)

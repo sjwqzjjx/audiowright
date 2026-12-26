@@ -4,7 +4,8 @@
 //! 复核按引号单元聚合，纠正时只返回本次草稿里仍然可写的句子。
 
 use super::worker::{ChapterText, evidence::Reader};
-use super::{CastingScope, project_roster, saved_scope};
+use super::{CastingScope, saved_scope};
+use crate::dossier::cast::ReviewCast;
 use crate::{LineKind, normalize_name, starts_scene};
 use aw_project::{Project, ProjectError};
 use std::collections::HashMap;
@@ -31,8 +32,38 @@ fn addresses_self(text: &str, name: &str) -> bool {
     first.is_some_and(|(s, _)| normalize_name(s) == normalize_name(name))
 }
 
+/// 本章里“少年”按后文认作某人的，在真名出现之前判给他的第一句标为疑点。
+struct LocalNames<'a>(Vec<(&'a str, &'a str, bool)>);
+
+impl<'a> LocalNames<'a> {
+    fn new(locals: &'a [(String, String)]) -> Self {
+        Self(
+            locals
+                .iter()
+                .map(|(word, name)| (word.as_str(), name.as_str(), false))
+                .collect(),
+        )
+    }
+
+    fn read(&mut self, text: &str) {
+        for (_, name, settled) in &mut self.0 {
+            *settled |= text.contains(*name);
+        }
+    }
+
+    fn doubt(&mut self, speaker: &str) -> Option<&'a str> {
+        let (word, _, settled) = self
+            .0
+            .iter_mut()
+            .find(|(_, name, settled)| *name == speaker && !settled)?;
+        *settled = true;
+        Some(word)
+    }
+}
+
 pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> {
-    let roster = project_roster(project)?;
+    let cast = ReviewCast::load(project)?;
+    let roster = &cast.roster;
     let drafts: HashMap<_, _> = project
         .casting_drafts()?
         .into_iter()
@@ -48,13 +79,19 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
             .map_or_else(|| normalize_name(name), |e| normalize_name(&e.name))
     };
     let mut counts = HashMap::new();
-    for name in drafts.values().filter_map(|d| d.speaker_name.as_deref()) {
-        *counts.entry(canon(name)).or_insert(0usize) += 1;
+    // 展示和比较都用这个人现在的名字
+    let now = |d: &aw_project::DraftLine| {
+        cast.speaker(d)
+            .map(|e| e.name.clone())
+            .or_else(|| d.speaker_name.clone())
+    };
+    for name in drafts.values().filter_map(now) {
+        *counts.entry(canon(&name)).or_insert(0usize) += 1;
     }
     let mut risks = Vec::new();
     let job = project.casting_job()?;
     let scope = job.as_ref().and_then(saved_scope);
-    let mut reader = Reader::new(project, job.as_ref())?;
+    let reader = Reader::new(project, job.as_ref())?;
     for ch in project.chapters()? {
         if matches!(&scope,Some(CastingScope::Chapters(ids)) if !ids.contains(&ch.id))
             || matches!(&scope,Some(CastingScope::Book) if !ch.narrate)
@@ -64,7 +101,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
         let chapter_epoch = project.chapter_casting_epoch(ch.id)?;
         let text = ChapterText::load(project, ch.id)?;
         // 全锁章没有草稿，也须计入批序号和签名前缀。
-        let mut notes = match &mut reader {
+        let mut notes = match &reader {
             Some(reader) => reader.chapter(project, &text, chapter_epoch, &drafts)?,
             None => HashMap::new(),
         };
@@ -75,6 +112,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
             .map(|s| (s.id, s.character_id))
             .collect();
         let lines = &text.lines;
+        let mut local = LocalNames::new(cast.locals_in(ch.id));
         let mut last = None;
         for (i, l) in lines.iter().enumerate() {
             if starts_scene(l)
@@ -84,6 +122,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
             {
                 last = None;
             }
+            local.read(&l.text);
             if l.kind != LineKind::Dialogue {
                 continue;
             }
@@ -97,7 +136,8 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                 last = None;
                 continue;
             };
-            let speaker = d.speaker_name.as_deref();
+            let speaker = now(d);
+            let speaker = speaker.as_deref();
             let who = speaker.map(canon);
             let rule = d.rule_candidate.as_deref();
             let suggestion = rule
@@ -147,6 +187,13 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                 {
                     (3, "同段换人，缺少说话标签".into())
                 }
+                Some(n) if let Some(word) = local.doubt(n) => (
+                    4,
+                    format!(
+                        "按后文把本章的“{word}”认作{}，请核对",
+                        crate::display_name(n)
+                    ),
+                ),
                 _ if d.confidence < 0.8 => (4, format!("把握较低 · {:.0}%", d.confidence * 100.0)),
                 Some(_)
                     if who.as_ref().and_then(|w| counts.get(w)) == Some(&ids.len())

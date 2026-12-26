@@ -37,6 +37,8 @@ pub fn is_reserved_name(name: &str) -> bool {
 struct Texts {
     roster_system: &'static str,
     lines_system: &'static str,
+    /// 怎样判断说话人，各种问法共用。
+    speaker_rules: &'static str,
     context: &'static str,
     batch: &'static str,
     narration: &'static str,
@@ -53,15 +55,15 @@ const ZH: Texts = Texts {
     roster_system: "你是有声书的选角助手。阅读下面的小说片段，列出【本批】里开口说话的角色（已知角色也要列出）。\n\
 要求：\n\
 1. name 照抄文中出现过的人名写法，人名优先；文中有全名就用全名；文中只用“姓+称谓”称呼他（如“史密斯先生”）时保留称谓，不要截短，也不要自己补全书里没用过的姓或名。有名字的人不要用“他”“她”“我”“老板”这类代称当 name。已知角色必须沿用已知角色表里的 name。\n\
-2. 每个开口的人都要列出，包括文中没提名字的人：没有姓名时用稳定且可区分的短称呼（如“老道士”），不同的人用不同称呼，不得根据原著记忆补名。开口说话的第一人称叙述者列为“我（叙述者）”。\n\
+2. 每个开口的人都要列出，包括文中没提名字的人：没有姓名时照抄文中最具体的称呼（编号“8号”、代号、牌名、外号、职务都算名字），只有笼统说法时才用稳定且可区分的短称呼（如“老道士”），不同的人用不同称呼，不得根据原著记忆补名。开口说话的第一人称叙述者列为“我（叙述者）”。\n\
 3. aliases 列出文中对这个角色的其他称呼（昵称、头衔、亲属称谓、外文名等）。\n\
 4. 只被提到、没有开口的人不要列。\n\
 5. gender 取 male / female / unknown；age 取 child / young / adult / elder / unknown；description 用一句话（20 字以内）说明身份。",
     lines_system: "你是有声书的选角助手。下面文本里的台词按 D1、D2…… 编号。请按顺序为每一句台词给出：\n\
 - speaker：说这句话的人，必须从【说话人列表】里原样选一个名字；实在无法判断时选“未知”。\n\
 - emotion：这句话的情绪（无明确证据用 neutral，问句不一定惊讶）；intensity：情绪强度（0–1）；confidence：你对 speaker 判断的把握（0–1）。\n\
-输出 {\"lines\":[...]}，lines 的第 k 项对应 Dk，项数与台词数完全相同，不要写编号。\n\
-判断说话人的要点：\n\
+输出 {\"lines\":[...]}，lines 的第 k 项对应 Dk，项数与台词数完全相同，不要写编号。",
+    speaker_rules: "判断说话人的要点：\n\
 1. 引号前后紧挨着的“某某说 / 道 / 问”直接指明说话人；“他 / 她”要根据上下文落到具体的人；“我说 / 我问”是第一人称叙述者在说话。\n\
 2. 结合前后动作、问答、交易双方的关系和第三人插话判断。不能机械地轮流分配，动作后的台词也可能延续上句。\n\
 3. 台词里被称呼的人（如“妈，……”“老李！”）一般不是说话人自己。\n\
@@ -84,15 +86,15 @@ const EN: Texts = Texts {
     roster_system: "You are the casting assistant for an audiobook. Read the novel excerpt and list every character who SPEAKS in the [Batch] section (include known characters who speak).\n\
 Rules:\n\
 1. name: copy a proper name exactly as the text writes it, keeping any title the text uses with it (\"Mr. Wilson\", \"Monsieur Defarge\", \"Mrs. Heathcliff\"); if the text uses both a short and a fuller form, use the fuller one; never add surnames, first names or titles the text does not use (\"Jo\", not \"Jo March\"). If a speaker has a proper name in the text, never use pronouns or descriptions (he, she, I, the man, his wife) as their name. Known characters must keep the name from the known-character list.\n\
-2. Every speaker must be listed, even one the excerpt never names. Use a stable, distinctive short label for an unnamed speaker; different people get different labels. Do not guess names from memory. A speaking first-person narrator is listed as \"I (narrator)\".\n\
+2. Every speaker must be listed, even one the excerpt never names. Without a proper name, copy the most specific label the text uses (a number such as \"Number Six\", a code name, a nickname, a rank); only when the text is vague use a stable, distinctive short label; different people get different labels. Do not guess names from memory. A speaking first-person narrator is listed as \"I (narrator)\".\n\
 3. aliases: other ways the text refers to this character (nicknames, titles, relations).\n\
 4. Do not list people who are only mentioned and never speak.\n\
 5. gender: male / female / unknown; age: child / young / adult / elder / unknown; description: one short phrase about who they are.",
     lines_system: "You are the casting assistant for an audiobook. The dialogue lines below are numbered D1, D2, ... For each dialogue line, in order, give:\n\
 - speaker: who says it, copied exactly from the [Speakers] list; choose \"Unknown\" only if it truly cannot be determined.\n\
 - emotion (default neutral unless supported by context, questions alone do not imply surprise); intensity (0-1); confidence: how sure you are about the speaker (0-1).\n\
-Output {\"lines\":[...]} where item k corresponds to Dk; the number of items must equal the number of dialogue lines; do not write the numbers.\n\
-How to decide the speaker:\n\
+Output {\"lines\":[...]} where item k corresponds to Dk; the number of items must equal the number of dialogue lines; do not write the numbers.",
+    speaker_rules: "How to decide the speaker:\n\
 1. A speech tag right next to the quote (\"said X\", \"X asked\") names the speaker; resolve he/she to the specific person from context. A first-person tag (\"I said\", \"I answered\") means the first-person narrator is speaking.\n\
 2. Check the following narration, turns, interruptions and paragraph continuity. A speaker can continue after an action. Do not force alternation.\n\
 3. A person addressed inside the quote (\"My dear Mr. Bennet, ...\") is usually NOT the speaker.\n\
@@ -211,6 +213,16 @@ pub(crate) fn marked_line(line: &Line, lang: Lang) -> String {
 
 /// 前文 + 本批，台词编号 D1…Dn。`hints` 与 `batch.lines` 等长。
 pub fn render_batch(lang: Lang, batch: &Batch, hints: &[Option<RuleHint>]) -> String {
+    render_marked(lang, batch, hints, &[])
+}
+
+/// 同 [`render_batch`]，另在第 k 句的编号后写上 `marks[k]`（已判的说话人）。
+pub(crate) fn render_marked(
+    lang: Lang,
+    batch: &Batch,
+    hints: &[Option<RuleHint>],
+    marks: &[String],
+) -> String {
     let t = texts(lang);
     let mut out = String::new();
     if !batch.context.is_empty() {
@@ -243,7 +255,11 @@ pub fn render_batch(lang: Lang, batch: &Batch, hints: &[Option<RuleHint>]) -> St
                     .and_then(|h| h.as_ref())
                     .and_then(|h| hint_text(h, t))
                     .unwrap_or_default();
-                out.push_str(&format!("D{d}: {}{hint}\n", marked_line(l, lang)));
+                let mark = marks
+                    .get(d - 1)
+                    .map(|m| format!(" <{}>", data_line(m)))
+                    .unwrap_or_default();
+                out.push_str(&format!("D{d}{mark}: {}{hint}\n", marked_line(l, lang)));
             }
         }
     }
@@ -279,13 +295,29 @@ pub fn lines_prompt(
     speakers: &[&RosterEntry],
 ) -> (String, String) {
     let t = texts(lang);
+    let system = format!("{}\n{}", t.lines_system, t.speaker_rules);
+    (
+        with_context_rules(&system, lang),
+        lines_user(lang, batch, hints, speakers, &[]),
+    )
+}
+
+/// 说话人列表 + 正文。`marks` 见 [`render_marked`]。
+pub(crate) fn lines_user(
+    lang: Lang,
+    batch: &Batch,
+    hints: &[Option<RuleHint>],
+    speakers: &[&RosterEntry],
+    marks: &[String],
+) -> String {
+    let t = texts(lang);
     let mut list: Vec<String> = descriptions(speakers, t);
     list.push(serde_json::json!({"name": unknown_speaker(lang)}).to_string());
-    let user = format!(
+    format!(
         "{}\n{}\n\n{}\n{}",
         t.speakers,
         list.join("\n"),
-        render_batch(lang, batch, hints),
+        render_marked(lang, batch, hints, marks),
         match lang {
             Lang::En => format!(
                 "There are {} dialogue lines (D1-D{}).",
@@ -298,8 +330,13 @@ pub fn lines_prompt(
                 batch.dialogue_count()
             ),
         }
-    );
-    (with_context_rules(t.lines_system, lang), user)
+    )
+}
+
+/// 自带开头 `intro` 与输出格式 `output` 的问法，判断要点与 [`lines_prompt`] 相同。
+pub(crate) fn speaker_system(lang: Lang, intro: &str, output: &str) -> String {
+    let rules = with_context_rules(texts(lang).speaker_rules, lang);
+    format!("{intro}\n{rules}\n{output}")
 }
 
 fn with_context_rules(system: &str, lang: Lang) -> String {

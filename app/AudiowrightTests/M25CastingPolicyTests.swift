@@ -61,6 +61,38 @@ final class M25CastingPolicyTests: XCTestCase {
         XCTAssertNil(CastingEndpoint.origin(of: "https://example.org@wrong.example.org/v1"))
     }
 
+    /// 没选时一律两章，本机和局域网也一样；用户选了就按用户的。
+    func testParallelChapters() {
+        func parallel(_ host: String, _ chosen: Int? = nil) -> Int {
+            CastingEndpoint(baseURL: "http://\(host):8080/v1", model: "m", parallel: chosen).parallel
+        }
+        for host in ["localhost", "127.0.0.1", "other-mac.local", "192.168.1.20", "[fd00::5]", "llm.example.org"] {
+            XCTAssertEqual(parallel(host), 2, host)
+        }
+        XCTAssertEqual(parallel("localhost", 1), 1)
+        XCTAssertEqual(parallel("localhost", 3), 3)
+        XCTAssertEqual(parallel("llm.example.org", 1), 1)
+        XCTAssertEqual(parallel("llm.example.org", 99), 3)
+        // 换并行数不影响进度和缓存
+        XCTAssertEqual(CastingEndpoint(baseURL: "https://a.example.org", model: "m", parallel: 3).planLabel,
+                       CastingEndpoint(baseURL: "https://a.example.org", model: "m").planLabel)
+    }
+
+    func testParallelSettingReachesTheEngine() throws {
+        let suite = "aw.parallel.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.openAIBaseURL = "https://llm.example.org/v1"
+        settings.openAIModel = "m"
+        let secrets = MemoryCredentialStore()
+        XCTAssertEqual(try CastingEngineFactory.make(settings.castingEndpoint, secrets: secrets).parallel(), 2)
+        settings.castingParallel = 3
+        XCTAssertEqual(AppSettings(defaults: defaults).castingParallel, 3)
+        XCTAssertEqual(try CastingEngineFactory.make(settings.castingEndpoint, secrets: secrets).parallel(), 3)
+        XCTAssertEqual(ScriptedCastingLlm().parallel(), 1)
+    }
+
     /// `.local` 是局域网 mDNS 主机，常常是另一台机器；只有本机自己的名字才算本机。
     func testMdnsAndSingleLabelHostsAreRemoteUnlessItIsThisMac() {
         let own: Set<String> = ["this-mac.local", "this-mac"]

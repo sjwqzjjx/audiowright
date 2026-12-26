@@ -6,7 +6,9 @@
 
 use aw_project::{AgeGroup, Gender};
 
+mod generic;
 mod identity;
+pub(crate) use generic::{is_contextual, traits_of, unnamed_words};
 pub use identity::IdentityEvidence;
 
 /// 一个角色。`existing_id` 是项目里已有角色的 id（新发现的为空）。
@@ -19,6 +21,8 @@ pub struct RosterEntry {
     pub description: String,
     pub existing_id: Option<i64>,
     pub first_seen_segment: Option<i64>,
+    /// 档案条目编号（章内新发现的为空）。
+    pub person_id: Option<i64>,
 }
 
 impl RosterEntry {
@@ -28,6 +32,32 @@ impl RosterEntry {
             .map(|s| normalize_name(s))
             .filter(|k| !k.is_empty())
     }
+}
+
+/// 字母、数字连着的写法只认整个：“18号”里没有“8号”，“十三号”里没有“三号”。
+pub(crate) fn whole_word(text: &str, start: usize, end: usize) -> bool {
+    let ascii = |c: char| c.is_ascii_alphanumeric();
+    let number = |c: char| "零〇一二三四五六七八九十百".contains(c);
+    let joined = |at: usize| {
+        let (Some(a), Some(b)) = (text[..at].chars().next_back(), text[at..].chars().next()) else {
+            return false;
+        };
+        ascii(a) && ascii(b)
+    };
+    let head = &text[start..end];
+    // 只有“三号”这样以数开头的编号才看前面的数，“一心”“百里”不算
+    let numbered = head.contains(['号', '號']) && head.starts_with(number);
+    !(joined(start)
+        || joined(end)
+        || numbered && text[..start].ends_with(|c| number(c) || c == '第'))
+}
+
+/// `name` 作为完整的写法出现在 `text` 里。
+pub(crate) fn occurs(text: &str, name: &str) -> bool {
+    !name.is_empty()
+        && text
+            .match_indices(name)
+            .any(|(i, _)| whole_word(text, i, i + name.len()))
 }
 
 /// 规范化：全角转半角、去空白和句点、小写。
@@ -56,6 +86,14 @@ pub struct Roster {
     pub(crate) previous: Vec<(i64, String)>,
     /// LLM 给出的互为别名（from, into）。
     mutual: Vec<(String, String)>,
+    /// 档案判为称谓或一类人的词（规范化），与内置泛称同样处理。
+    groups: std::sync::Arc<std::collections::HashSet<String>>,
+    /// 只在本章指某人的称呼：（规范化的称呼，角色名）。
+    locals: Vec<(String, String)>,
+    /// 名单来自整理过的全书档案：默认一次判定，不必每批先找新角色。
+    pub(crate) informed: bool,
+    /// 本章提到每个角色的次数，挑相关的人时用。
+    pub(crate) here: std::collections::HashMap<String, usize>,
 }
 
 impl Roster {
@@ -67,6 +105,106 @@ impl Roster {
         }
         r.mutual.clear();
         r
+    }
+
+    /// 档案判为一类人的词也只在当场有效。
+    pub(crate) fn with_groups(mut self, groups: std::collections::HashSet<String>) -> Self {
+        self.groups = std::sync::Arc::new(groups);
+        self
+    }
+
+    pub(crate) fn groups(&self) -> impl Iterator<Item = &String> {
+        self.groups.iter()
+    }
+
+    /// 某一章的角色表：限定在本章的称呼记作那个人的别名，但不会存成全书别名。
+    pub(crate) fn for_chapter(&self, locals: &[(String, String)], text: &str) -> Self {
+        let mut roster = self.clone();
+        for (surface, name) in locals {
+            if let Some(e) = roster.entries.iter_mut().find(|e| e.name == *name) {
+                e.aliases.push(surface.clone());
+                roster.locals.push((normalize_name(surface), name.clone()));
+            }
+        }
+        let text = crate::scene::recall_key(text);
+        roster.here = roster
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let n = std::iter::once(&e.name)
+                    .chain(&e.aliases)
+                    .map(|n| text.matches(&crate::scene::recall_key(n)).count())
+                    .max()?;
+                (n > 0).then(|| (e.name.clone(), n))
+            })
+            .collect();
+        roster
+    }
+
+    /// 只在当场有效的称呼：内置泛称，或档案判为一类人的词。
+    pub(crate) fn is_local(&self, name: &str) -> bool {
+        let key = normalize_name(name);
+        let (label, stem) = generic::stem(&key);
+        is_contextual(name) || self.groups.contains(label) || self.groups.contains(stem)
+    }
+
+    /// 限定在本章的称呼指谁。
+    pub(crate) fn local_owner(&self, surface: &str) -> Option<&str> {
+        let key = normalize_name(surface);
+        self.locals
+            .iter()
+            .find(|(s, _)| *s == key)
+            .map(|(_, name)| name.as_str())
+    }
+
+    /// 审核时按书中顺序并入各章新发现的人：同名即同一人；写法是前 `settled` 个（档案和工程里的人）
+    /// 的别名时归那个人；其余相似的只给合并建议。
+    pub(crate) fn absorb(&mut self, mut e: RosterEntry, settled: usize) {
+        let key = normalize_name(&e.name);
+        let named = |r: &Self, k: &str| {
+            let mut hits =
+                (0..r.entries.len()).filter(|&i| normalize_name(&r.entries[i].name) == k);
+            hits.next().filter(|_| hits.next().is_none())
+        };
+        let target = named(self, &key).or_else(|| {
+            let mut hits = (0..settled).filter(|&i| self.entries[i].keys().any(|k| k == key));
+            hits.next().filter(|_| hits.next().is_none())
+        });
+        let mut aliases = Vec::new();
+        for alias in std::mem::take(&mut e.aliases) {
+            let k = normalize_name(&alias);
+            if self.is_local(&alias) || k == key {
+                continue;
+            }
+            let other = (0..self.entries.len())
+                .filter(|i| Some(*i) != target)
+                .find(|&i| self.entries[i].keys().any(|x| x == k));
+            match other {
+                Some(i) => {
+                    let into = self.entries[i].name.clone();
+                    let from = target.map_or(&e.name, |t| &self.entries[t].name).clone();
+                    if !self.mutual.contains(&(into.clone(), from.clone())) {
+                        self.suggest(&from, &into);
+                    }
+                }
+                None => aliases.push(alias),
+            }
+        }
+        e.aliases = aliases;
+        match target {
+            Some(i) => self.fill(i, e, &[]),
+            None => {
+                let other = self
+                    .entries
+                    .iter()
+                    .find(|o| !self.is_local(&e.name) && o.keys().any(|k| k == key))
+                    .map(|o| o.name.clone());
+                if let Some(into) = other {
+                    self.suggest(&e.name, &into);
+                }
+                self.entries.push(e);
+            }
+        }
     }
 
     /// LLM 给出的互为别名 (from, into)。
@@ -112,11 +250,11 @@ impl Roster {
         // 亲属称呼和职务随场景改变，不能作为跨场自动合并的证据。
         let recall = crate::scene::recall_key(&f.name);
         f.aliases
-            .retain(|a| !is_contextual(a) && crate::scene::recall_key(a) != recall);
+            .retain(|a| !self.is_local(a) && crate::scene::recall_key(a) != recall);
         let keys: Vec<String> = f.keys().collect();
         let fname = normalize_name(&f.name);
         // 局部称呼指向已有本名时仅保留人工合并建议，不把称呼写进任一身份。
-        if is_contextual(&f.name) {
+        if self.is_local(&f.name) {
             for e in &self.entries {
                 if keys.iter().skip(1).any(|k| *k == normalize_name(&e.name)) {
                     let pair = (f.name.clone(), e.name.clone());
@@ -135,8 +273,8 @@ impl Roster {
                 }
                 let ename = normalize_name(&e.name);
                 ename == fname
-                    || (!is_contextual(&f.name)
-                        && !is_contextual(&e.name)
+                    || (!self.is_local(&f.name)
+                        && !self.is_local(&e.name)
                         && (e.keys().any(|k| k == fname) || keys.contains(&ename)))
             })
             .collect();
@@ -187,6 +325,11 @@ impl Roster {
             .filter(|&&i| i != target)
             .flat_map(|&i| self.entries[i].keys().collect::<Vec<_>>())
             .collect();
+        self.fill(target, f, &taken);
+    }
+
+    /// 把 `f` 的名字、别名并进第 `target` 条，性别、年龄、描述只补空。
+    fn fill(&mut self, target: usize, f: RosterEntry, taken: &[String]) {
         let t = &mut self.entries[target];
         for alias in std::iter::once(f.name).chain(f.aliases) {
             let k = normalize_name(&alias);
@@ -215,6 +358,9 @@ impl Roster {
         if k.is_empty() {
             return None;
         }
+        if let Some(owner) = self.local_owner(name) {
+            return self.entries.iter().find(|e| e.name == owner);
+        }
         let mut exact = self.entries.iter().filter(|e| normalize_name(&e.name) == k);
         if let Some(e) = exact.next() {
             return exact.next().is_none().then_some(e);
@@ -235,14 +381,20 @@ impl Roster {
     /// 合并建议 (from, into)：一个名字是另一个的子串（至少 2 个字符），或 LLM 给出互为别名。
     pub fn merge_suggestions(&self) -> Vec<(String, String)> {
         let mut out = self.mutual.clone();
-        for a in &self.entries {
-            for b in &self.entries {
-                let (ka, kb) = (normalize_name(&a.name), normalize_name(&b.name));
-                if ka != kb
-                    && ka.chars().count() >= 2
-                    && kb.contains(&ka)
-                    && !is_contextual(&a.name)
-                    && !is_contextual(&b.name)
+        // 先规范化一次，避免几百人两两比较时反复分配
+        let keys: Vec<Option<String>> = self
+            .entries
+            .iter()
+            .map(|e| (!self.is_local(&e.name)).then(|| normalize_name(&e.name)))
+            .collect();
+        for (a, ka) in self.entries.iter().zip(&keys) {
+            let Some(ka) = ka.as_ref().filter(|k| k.chars().count() >= 2) else {
+                continue;
+            };
+            for (b, kb) in self.entries.iter().zip(&keys) {
+                if kb
+                    .as_ref()
+                    .is_some_and(|kb| ka != kb && kb.contains(ka.as_str()))
                 {
                     let pair = (a.name.clone(), b.name.clone());
                     if !out.contains(&pair) {
@@ -257,97 +409,16 @@ impl Roster {
 
 /// 局部称谓的内部区分键带“〔章-批〕”后缀；界面和工程里只显示称谓本身。
 pub fn display_name(key: &str) -> &str {
+    let numbered = |s: &str| {
+        s.strip_suffix('〕')
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(a, b)| {
+                [a, b]
+                    .iter()
+                    .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+            })
+    };
     key.split_once('〔')
-        .filter(|(name, rest)| rest.ends_with('〕') && is_contextual(name))
+        .filter(|(_, rest)| numbered(rest))
         .map_or(key, |(name, _)| name)
-}
-
-pub(crate) fn is_contextual(s: &str) -> bool {
-    let key = normalize_name(s);
-    let label = key.split_once("〔").map_or(key.as_str(), |(name, _)| name);
-    let stem = label.trim_end_matches(|c: char| {
-        c.is_ascii_digit() || "#一二三四五六七八九十甲乙丙丁".contains(c)
-    });
-    if [
-        "匿名",
-        "无名",
-        "無名",
-        "陌生人",
-        "匿名者",
-        "说话人",
-        "說話人",
-        "speaker",
-        "anonymous",
-        "stranger",
-        "unnamed",
-    ]
-    .contains(&stem)
-    {
-        return true;
-    }
-    matches!(
-        label,
-        "他" | "她"
-            | "我"
-            | "你"
-            | "师父"
-            | "師父"
-            | "老师"
-            | "老師"
-            | "大王"
-            | "老板"
-            | "老闆"
-            | "夫人"
-            | "大人"
-            | "先生"
-            | "父亲"
-            | "父親"
-            | "母亲"
-            | "母親"
-            | "哥哥"
-            | "姐姐"
-            | "妹妹"
-            | "弟弟"
-            | "老爷"
-            | "老爺"
-            | "he"
-            | "she"
-            | "i"
-            | "you"
-            | "hiswife"
-            | "herhusband"
-            | "hermother"
-            | "herfather"
-            | "hisfather"
-            | "hismother"
-            | "mydear"
-            | "theman"
-            | "thewoman"
-            | "sister"
-            | "brother"
-            | "sir"
-            | "师傅"
-            | "師傅"
-            | "父王"
-            | "师兄"
-            | "師兄"
-            | "师弟"
-            | "師弟"
-            | "师姐"
-            | "師姐"
-            | "掌柜"
-            | "掌櫃"
-            | "爸"
-            | "妈"
-            | "媽"
-            | "妈妈"
-            | "媽媽"
-            | "爸爸"
-            | "husband"
-            | "wife"
-            | "mywife"
-            | "myhusband"
-            | "theking"
-            | "master"
-    )
 }

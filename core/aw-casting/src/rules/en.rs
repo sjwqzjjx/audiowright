@@ -86,6 +86,8 @@ const NOT_NAMES: &[&str] = &[
 const NAME_ADJECTIVES: &str = r"(?:little|old|young|poor|dear|good|big|tall|kind)";
 /// 小写的冠词、物主词开头的描述性主语：`returned the nephew`、`cried a cheerful voice`。
 const DESCRIPTOR: &str = r"(?:the|a|an|his|her|their|my|our|your)(?:\s+[a-zA-Z'’\-]+){1,2}";
+/// 后面可以直接跟听话的人的说话动词。
+const TRANSITIVE: &str = "asked|asks|answered|told|interrupted|begged|urged|warned|assured";
 /// 出现在候选短语里就说明匹配跨过了主语（`her and said`）。
 const CONJUNCTIONS: &[&str] = &["and", "or", "but", "then", "as", "to", "that"];
 /// 句首连接词：去掉后再看（Then Meg said → Meg）。
@@ -102,7 +104,8 @@ fn verbs() -> String {
 }
 
 fn name_pattern() -> String {
-    let word = r"[A-Z][a-zA-Z'’\-]+";
+    // 后面可以带编号（Agent 47、P5092），单个字母也可以是名字（K said）
+    let word = r"(?:[A-Z][a-zA-Z'’\-]+(?:\s+\d{1,4})?|[A-Z]{1,3}-?\d{1,5}|[B-HJ-Z])";
     format!(
         r"(?:[\p{{Han}}]{{2,5}}|{TITLES}\s+{word}(?:\s+{word})?|{word}(?:\s+{word}){{0,2}}|{DESCRIPTOR}|he|she|He|She|I)"
     )
@@ -113,6 +116,24 @@ static AFTER: LazyLock<Regex> = LazyLock::new(|| {
     let (v, n) = (verbs(), name_pattern());
     Regex::new(&format!(
         r"^(?:(?:{v})\s+(?:{NAME_ADJECTIVES}\s+)?(?P<x1>{n})\b|(?P<x2>{n})\s+(?:(?:turned|nodded|paused|smiled) and )?(?:{v})\b)"
+    ))
+    .expect("英文标签正则")
+});
+
+/// `She asked Miles Reed,`：动词后面的人是听话的人，前面的才是说话人。
+static TO_LISTENER: LazyLock<Regex> = LazyLock::new(|| {
+    let n = name_pattern();
+    Regex::new(&format!(
+        r"(?:^|[\s,;.])(?P<x1>{n})\s+(?:[a-z]+ly\s+)?(?:{TRANSITIVE})\s+(?:{NAME_ADJECTIVES}\s+)?(?:{n}|him|her|them|me|us)\s*[,:]?\s*$"
+    ))
+    .expect("英文标签正则")
+});
+
+/// `He turned to the window and asked Mary,`：主语离得远，动词后面的仍是听话的人。
+static AND_ASKED: LazyLock<Regex> = LazyLock::new(|| {
+    let n = name_pattern();
+    Regex::new(&format!(
+        r"\s(?:and|then|but)\s+(?:[a-z]+ly\s+)?(?:{TRANSITIVE})\s+(?:{NAME_ADJECTIVES}\s+)?(?:{n}|him|her|them|me|us)\s*[,:]?\s*$"
     ))
     .expect("英文标签正则")
 });
@@ -132,7 +153,22 @@ pub fn tag_after(text: &str) -> Tag {
 }
 
 pub fn tag_before(text: &str) -> Tag {
-    capture(&BEFORE, text.trim())
+    let text = text.trim();
+    if let Some(caps) = TO_LISTENER.captures(text) {
+        match capture(&TO_LISTENER, text) {
+            // I asked Holmes：没有名字可提，但也不能把听话的人当成说话人
+            Tag::None if caps["x1"].split_whitespace().any(|w| w == "I") => {
+                return Tag::Described;
+            }
+            // Then asked Holmes：是倒装，往下找
+            Tag::None => {}
+            tag => return tag,
+        }
+    }
+    if AND_ASKED.is_match(text) {
+        return Tag::Described;
+    }
+    capture(&BEFORE, text)
 }
 
 fn capture(re: &Regex, text: &str) -> Tag {
@@ -204,6 +240,29 @@ mod tests {
             Tag::Name("Meg".into())
         );
         assert_eq!(tag_before("He looked at her and said,"), Tag::None);
+        // 动词后面的人在听，不在说
+        assert_eq!(
+            tag_before("Nora stood at the window. She asked Miles Reed,"),
+            Tag::Pronoun(Gender::Female)
+        );
+        for (text, name) in [
+            ("said Number Six.", "Number Six"),
+            ("said Agent 47.", "Agent 47"),
+            ("K said quietly.", "K"),
+            ("P5092 answered.", "P5092"),
+        ] {
+            assert_eq!(tag_after(text), Tag::Name(name.into()), "{text}");
+        }
+        assert_eq!(tag_before("I asked Holmes,"), Tag::Described);
+        assert_eq!(
+            tag_before("He turned to the window and asked Mary,"),
+            Tag::Described
+        );
+        assert_eq!(
+            tag_before("At last Nora told her,"),
+            Tag::Name("Nora".into())
+        );
+        assert_eq!(tag_before("Then asked Holmes,"), Tag::Name("Holmes".into()));
         assert_eq!(
             tag_after("Mr. Bennet replied that he had not."),
             Tag::Name("Mr. Bennet".into())

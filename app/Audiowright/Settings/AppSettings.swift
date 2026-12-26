@@ -20,6 +20,7 @@ final class AppSettings {
     static let exportKey = "aw.exportDirectory"
     static let openAIBaseURLKey = "aw.casting.openai.baseURL"
     static let openAIModelKey = "aw.casting.openai.model"
+    static let castingParallelKey = "aw.casting.openai.parallel"
     static let volcEndpointKey = "aw.volc.endpoint"
     static let volcClusterKey = "aw.volc.cluster"
     static let volcPriceKey = "aw.volc.priceMicroPer10k"
@@ -47,6 +48,8 @@ final class AppSettings {
     /// 选角用的 OpenAI 兼容接口地址（不含 /chat/completions）与模型 id；API Key 由 CredentialStore 保存。
     var openAIBaseURL: String { didSet { save(openAIBaseURL, Self.openAIBaseURLKey) } }
     var openAIModel: String { didSet { save(openAIModel, Self.openAIModelKey) } }
+    /// 选角最多同时判几章；nil 为自动。
+    var castingParallel: Int? { didSet { save(castingParallel, Self.castingParallelKey) } }
     /// 火山引擎接口地址与集群；appid、access token 在钥匙串。
     var volcEndpoint: String { didSet { save(volcEndpoint, Self.volcEndpointKey) } }
     var volcCluster: String { didSet { save(volcCluster, Self.volcClusterKey) } }
@@ -80,6 +83,7 @@ final class AppSettings {
             ?? Self.defaultExportDirectory
         openAIBaseURL = defaults.string(forKey: Self.openAIBaseURLKey) ?? ""
         openAIModel = defaults.string(forKey: Self.openAIModelKey) ?? ""
+        castingParallel = defaults.object(forKey: Self.castingParallelKey) as? Int
         volcEndpoint = defaults.string(forKey: Self.volcEndpointKey) ?? ""
         volcCluster = defaults.string(forKey: Self.volcClusterKey) ?? "volcano_tts"
         volcPriceMicro = (defaults.object(forKey: Self.volcPriceKey) as? Int).map { UInt64(max($0, 0)) }

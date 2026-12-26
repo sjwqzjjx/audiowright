@@ -37,6 +37,8 @@ pub struct RecentLine {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CastingEvent {
+    /// 判台词之前在认识全书人物；`total` 为 0 表示正在本机扫描。`people` 是已认出的人数。
+    Dossier { done: u32, total: u32, people: u32 },
     /// 每完成一批一次；`recent` 是本批最后至多 5 句台词。
     Progress {
         done_batches: u32,
@@ -66,6 +68,15 @@ impl aw_casting::CastingListener for ListenerAdapter {
     fn on_event(&self, e: aw_casting::CastingEvent) {
         use aw_casting::CastingEvent as E;
         self.0.on_event(match e {
+            E::Dossier {
+                done,
+                total,
+                people,
+            } => CastingEvent::Dossier {
+                done,
+                total,
+                people,
+            },
             E::Progress {
                 done_batches,
                 total_batches,
@@ -480,6 +491,9 @@ pub struct CastingReview {
     /// 新角色在前（按台词数降序），已有角色在后。
     pub characters: Vec<ReviewCharacter>,
     pub merge_suggestions: Vec<MergeSuggestion>,
+    /// 其中证据不足、要用户逐条决定的（化名、双重身份、没有同时出现过），一键应用时不带上。
+    #[uniffi(default = [])]
+    pub doubtful_merges: Vec<MergeSuggestion>,
     /// 判为“未知”的句数（应用后说话人不变）。
     pub unknown_lines: u32,
 }
@@ -555,6 +569,12 @@ impl Project {
     /// 待审核的内容（任务暂停时也能看已识别的部分）。
     pub fn casting_review(&self) -> Result<CastingReview, ProjectError> {
         let r = aw_casting::review(&*self.lock()?)?;
+        let merges = |pairs: Vec<(String, String)>| {
+            pairs
+                .into_iter()
+                .map(|(from, into)| MergeSuggestion { from, into })
+                .collect()
+        };
         Ok(CastingReview {
             characters: r
                 .characters
@@ -571,11 +591,8 @@ impl Project {
                     sample_segment_id: c.sample_segment_id,
                 })
                 .collect(),
-            merge_suggestions: r
-                .merge_suggestions
-                .into_iter()
-                .map(|(from, into)| MergeSuggestion { from, into })
-                .collect(),
+            merge_suggestions: merges(r.merge_suggestions),
+            doubtful_merges: merges(r.doubtful_merges),
             unknown_lines: r.unknown_lines,
         })
     }

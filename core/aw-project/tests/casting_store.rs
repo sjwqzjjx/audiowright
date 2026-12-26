@@ -31,6 +31,7 @@ fn dialogue_ids(p: &Project) -> Vec<i64> {
 
 fn line(segment_id: i64, speaker: &str) -> DraftLine {
     DraftLine {
+        person_id: None,
         segment_id,
         speaker_name: Some(speaker.into()),
         emotion: Emotion::Happy,
@@ -43,6 +44,7 @@ fn line(segment_id: i64, speaker: &str) -> DraftLine {
 
 fn character(name: &str) -> DraftCharacter {
     DraftCharacter {
+        person_id: None,
         name: name.into(),
         aliases: vec!["小林".into()],
         gender: Gender::Male,
@@ -405,9 +407,15 @@ fn paused_edit_marks_only_processed_chapters_for_redo() {
     let stale = at(&p, ch, None);
     p.update_segment_text(edited[0].id, "他说：“等一下。”")
         .unwrap();
-    assert!(!p.finish_casting_redo(ch, stale.epoch).unwrap());
+    assert!(
+        !p.finish_casting_chapter(ch, stale.epoch, &p.casting_locks(ch).unwrap())
+            .unwrap()
+    );
     assert_eq!(p.casting_redo_chapters().unwrap(), vec![ch]);
-    assert!(p.finish_casting_redo(ch, at(&p, ch, None).epoch).unwrap());
+    assert!(
+        p.finish_casting_chapter(ch, at(&p, ch, None).epoch, &p.casting_locks(ch).unwrap())
+            .unwrap()
+    );
     assert!(p.casting_redo_chapters().unwrap().is_empty());
 }
 

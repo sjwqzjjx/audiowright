@@ -49,6 +49,10 @@ impl LlmEngine for FakeEngine {
             .collect();
         Ok(format!(r#"{{"lines":[{}]}}"#, items.join(",")))
     }
+
+    fn parallel(&self) -> u32 {
+        2
+    }
 }
 
 struct Events(Mutex<mpsc::Sender<CastingEvent>>);
@@ -316,6 +320,7 @@ fn config(base_url: &str, model: &str) -> OpenAiCompatConfig {
         timeout_ms: 1_000,
         reasoning_effort: None,
         disable_thinking: false,
+        parallel: 1,
     }
 }
 
@@ -336,6 +341,7 @@ async fn openai_engine_constructs_and_maps_errors() {
         max_tokens: 16,
         temperature: 0.0,
         seed: None,
+        quick: false,
     };
     let err = engine.complete_json(req).await.expect_err("没有 key");
     assert!(matches!(err, LlmError::Auth { .. }), "{err:?}");

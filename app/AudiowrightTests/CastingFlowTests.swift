@@ -374,6 +374,7 @@ final class CastingFlowTests: XCTestCase {
         XCTAssertEqual(store.narrationMode, .single)
         await m.resumeCasting()
         try await waitUntil("只补选改过的章") { casting.phase == .review && casting.redoChapters.isEmpty }
+        // 只有这一章的一次判定和一次复核
         XCTAssertEqual(engine.callCount - before, 2)
         XCTAssertEqual(try store.project.castingJob()?.scope, .book)
         XCTAssertTrue(other.segmentIds.allSatisfy { casting.corrections[$0] == "林舟" })

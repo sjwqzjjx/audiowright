@@ -41,6 +41,7 @@ fn review_separates_minor_speakers_across_narration_and_reuses_other_chapters() 
     let roles: Vec<_> = names
         .iter()
         .map(|name| DraftCharacter {
+            person_id: None,
             name: name.to_string(),
             aliases: vec![],
             gender: Gender::Male,
@@ -58,6 +59,7 @@ fn review_separates_minor_speakers_across_narration_and_reuses_other_chapters() 
         .filter(|s| s.kind == SegmentKind::Dialogue)
         .zip(names)
         .map(|(s, name)| DraftLine {
+            person_id: None,
             segment_id: s.id,
             speaker_name: Some(name.into()),
             emotion: Emotion::Neutral,

@@ -15,6 +15,11 @@ struct CastingPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             CollapsibleSection(title: "选角任务", trailing: phaseText) { JobCard(store: store, casting: casting) }
+            if casting.dossier.ready {
+                CollapsibleSection(title: "全书人物", trailing: "\(casting.dossier.people.count)") {
+                    DossierPanel(store: store, casting: casting)
+                }
+            }
             if casting.phase == .review, let review = casting.review {
                 CollapsibleSection(title: "待审核", trailing: "\(review.characters.count) 个角色") {
                     ReviewPanel(store: store, casting: casting, review: review)
@@ -75,6 +80,7 @@ private struct JobCard: View {
                      ? "现在是单人模式：全书一个声音、不带情绪。选角识别每句台词是谁说的，应用后本书切到多人模式。"
                      : "选角会识别台词的说话人与情绪，保留已锁定的分配。")
                     .font(.system(size: 12)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                firstRunNote
                 Toggle("疑点自动复核（实验）", isOn: $casting.reviewConflicts)
                     .toggleStyle(.checkbox).help("每批至多追加一次复核请求，可能增加用量。不会覆盖已冻结台词。")
                 Toggle("仅选当前章", isOn: $casting.chapterOnly)
@@ -90,7 +96,7 @@ private struct JobCard: View {
                         .buttonStyle(GhostButtonStyle(height: 30))
                 }
             case .running:
-                progress
+                CastingSteps(dossier: casting.dossier) { progress }
                 if let notice = casting.notice {
                     Text(notice).font(.system(size: 11.5)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
                 }
@@ -102,6 +108,7 @@ private struct JobCard: View {
                     .buttonStyle(GhostButtonStyle(height: 28)).disabled(casting.runningElsewhere)
             case .paused(let reason):
                 progress
+                firstRunNote
                 if let reason { Text(reason).font(.system(size: 12)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true) }
                 HStack(spacing: 6) {
                     if endpoint.configured {
@@ -125,6 +132,14 @@ private struct JobCard: View {
             }
         }
         .task { await casting.refreshRedoChapters() }
+    }
+
+    /// 还没认识过全书人物时说明会多发哪些内容；续跑旧任务时也显示。
+    @ViewBuilder private var firstRunNote: some View {
+        if !casting.dossier.ready {
+            Text(DossierStore.firstRunNote).font(.system(size: 11.5)).foregroundStyle(p.text3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder private var progress: some View {
@@ -187,14 +202,15 @@ private struct ReviewPanel: View {
                 }
                 .help("应用后建进角色列表并自动配声音；撤销全部指向它的纠正后自动去掉")
             }
-            ForEach(review.characters, id: \.name) { c in row(c) }
+            ForEach(review.characters.filter { !TemporaryRoles.isTemporary($0) }, id: \.name) { c in row(c) }
+            TemporaryRolesSection(casting: casting, characters: review.characters.filter(TemporaryRoles.isTemporary)) { row($0) }
             if !review.mergeSuggestions.isEmpty {
                 Text("合并建议").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 4)
                 if let notice = casting.mergeNotice {
                     Text(notice).font(.system(size: 11.5)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
                 }
                 if casting.safeMerges.count < review.mergeSuggestions.count {
-                    Text("全部应用会跳过多目标、循环或影响人工纠正的建议。要指定去向，请逐项选择后点“应用所选”。")
+                    Text("全部应用会跳过多目标、循环、影响人工纠正，以及可能是化名或证据不足的建议。要指定去向，请逐项选择后点“应用所选”。")
                         .font(.system(size: 11.5)).foregroundStyle(p.amber)
                 }
                 let names = casting.reviewNames
@@ -396,8 +412,18 @@ private struct CharacterList: View {
             Text("还没有角色。选角之后这里列出识别出的角色和他们的声音。").font(.system(size: 12)).foregroundStyle(p.text3)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
+            let groups = TemporaryRoles.grouped(store.characters)
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(store.characters, id: \.id) { c in row(c) }
+                ForEach(groups.single, id: \.id) { c in row(c) }
+                ForEach(groups.shared, id: \.name) { group in
+                    DisclosureGroup("\(group.name) · \(group.members.count) 个同名角色") {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(group.members, id: \.id) { c in row(c) }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.system(size: 12.5))
+                }
             }
         }
     }

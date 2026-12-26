@@ -223,6 +223,7 @@ fn apply_creates_characters_and_stales() {
     let drafts: Vec<_> = d[..3]
         .iter()
         .map(|s| aw_project::DraftLine {
+            person_id: None,
             segment_id: s.id,
             speaker_name: None,
             emotion: Emotion::Neutral,

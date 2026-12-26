@@ -124,14 +124,17 @@ pub(crate) fn candidates<'a>(
             let in_text = |s: &str| {
                 std::iter::once(&e.name)
                     .chain(&e.aliases)
-                    .any(|name| !name.is_empty() && s.contains(&recall_key(name)))
+                    .any(|name| crate::roster::occurs(s, &recall_key(name)))
             };
             let (here, near) = (in_text(&body), in_text(&before));
             // 局部称谓只在同场复用；工程里已有的永久角色（如 M2 建的“师父”）原文提到时仍可选。
-            let usable = !crate::roster::is_contextual(&e.name)
+            let usable = !roster.is_local(&e.name)
                 || recent.contains(&e.name)
                 || local.contains(e.name.as_str())
-                || (e.existing_id.is_some() && (here || near));
+                || (e.existing_id.is_some()
+                    && (here || near)
+                    // 同名的有好几个时，按名字选不出是哪一个
+                    && roster.resolve(&e.name).is_some());
             if !usable {
                 return None;
             }
@@ -148,21 +151,115 @@ pub(crate) fn candidates<'a>(
             } else {
                 0
             };
-            Some((score, e))
+            Some((score, roster.here.get(&e.name).copied().unwrap_or(0), e))
         })
         .collect();
-    entries.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    // 同样相关时先看本章出现得多的，再看角色表的顺序（全书重要度）。
+    entries.sort_by_key(|&(score, here, _)| std::cmp::Reverse((score, here)));
     // 人物密集处保留全部显式命中者，平常只传小名单。
     entries
         .into_iter()
         .enumerate()
-        .take_while(|(i, (score, _))| *i < ACTIVE_LIMIT || *score >= 3)
+        .take_while(|(i, (score, ..))| *i < ACTIVE_LIMIT || *score >= 3)
         .take(crate::MAX_KNOWN_CHARACTERS)
-        .map(|(_, (_, e))| e)
+        .map(|(_, (.., e))| e)
         .collect()
 }
 
-/// 只有同场前文里确有两名可信说话人，且无未见标签或入场迹象时，才能省去角色发现。
+/// 名单最多带几个泛称。再多说明场面太乱，交给两步判定。
+const MAX_UNNAMED: usize = 6;
+/// 指的是谁全看语境，做成选项会把几个人的话归到一起。
+const VAGUE: &[&str] = &["有人", "众人", "眾人", "那人", "来人", "來人"];
+
+/// 本批原文里出现的泛称（“少年”、档案判为一类人的“执法者”），一次判定时也可以选。
+/// 名字里的字、长称呼里的短称呼（“中年男人”里的“男人”）不算；档案已指明是谁的不列。
+pub(crate) fn unnamed(
+    roster: &Roster,
+    batch: &Batch,
+    hints: &[Option<RuleHint>],
+    lang: aw_text::Lang,
+) -> Vec<RosterEntry> {
+    let mut text = String::new();
+    for l in &batch.lines {
+        if l.kind == LineKind::Narration {
+            text.push_str(&l.text.to_lowercase());
+            text.push('\n');
+        }
+    }
+    for h in hints.iter().flatten() {
+        text.push_str(&h.candidate.as_deref().unwrap_or_default().to_lowercase());
+        text.push('\n');
+    }
+    // “老头子”“青年会长”这样的角色名里也有泛称的字，先去掉
+    for e in roster
+        .entries()
+        .iter()
+        .filter(|e| !roster.is_local(&e.name))
+    {
+        let name = e.name.to_lowercase();
+        if name.chars().count() > 2 && text.contains(&name) {
+            text = text.replace(&name, "\n");
+        }
+    }
+    let mut words: Vec<String> = crate::roster::unnamed_words(lang)
+        .into_iter()
+        .filter(|w| !VAGUE.contains(w))
+        .map(str::to_owned)
+        .collect();
+    if lang != aw_text::Lang::En {
+        // 档案里的英文词去过空格，和原文对不上，留给两步判定
+        words.extend(roster.groups().cloned());
+    }
+    words.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    words.dedup();
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for word in words {
+        let n = count_words(&text, &word, lang);
+        if n == 0 {
+            continue;
+        }
+        text = text.replace(&word, "\n");
+        let known = roster.local_owner(&word).is_some() || roster.resolve(&word).is_some();
+        if !known {
+            found.push((n, word));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.truncate(MAX_UNNAMED);
+    let mut out: Vec<RosterEntry> = found
+        .into_iter()
+        .map(|(_, name)| {
+            let (gender, age) = crate::roster::traits_of(&name);
+            RosterEntry {
+                name,
+                aliases: Vec::new(),
+                gender,
+                age,
+                description: String::new(),
+                existing_id: None,
+                first_seen_segment: None,
+                person_id: None,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// 英文按整词数，“the man”不算在“the manager”里。
+fn count_words(text: &str, word: &str, lang: aw_text::Lang) -> usize {
+    text.match_indices(word)
+        .filter(|(i, w)| {
+            let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            lang != aw_text::Lang::En
+                || !(letter(text[..*i].chars().next_back())
+                    || letter(text[i + w.len()..].chars().next()))
+        })
+        .count()
+}
+
+/// 给前文标上已判的说话人，并看没有档案时能不能先试一次判定：同场前文里确有两名可信说话人，
+/// 且无未见标签或入场迹象时，才能省去角色发现。
 pub(crate) fn prepare(roster: &Roster, batch: &mut Batch, hints: &[Option<RuleHint>]) -> bool {
     let mut seen = HashSet::new();
     for l in &mut batch.context {
@@ -178,13 +275,12 @@ pub(crate) fn prepare(roster: &Roster, batch: &mut Batch, hints: &[Option<RuleHi
             l.note = Some(crate::SpeakerNote::Estimate(speaker.clone()));
         }
     }
-    if seen.len() < 2
-        || hints
-            .iter()
-            .flatten()
-            .filter_map(|h| h.candidate.as_ref())
-            .any(|n| roster.resolve(n).is_none())
-    {
+    let stranger = hints
+        .iter()
+        .flatten()
+        .filter_map(|h| h.candidate.as_ref())
+        .any(|n| roster.resolve(n).is_none());
+    if seen.len() < 2 || stranger {
         return false;
     }
     // 上批末尾的动作也可能引出本批第一句。

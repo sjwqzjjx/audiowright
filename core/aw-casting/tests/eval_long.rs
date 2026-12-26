@@ -126,9 +126,10 @@ async fn short_suite_is_unchanged_and_negated_quote_counts_as_false_positive() {
 
 #[tokio::test]
 async fn chapter_and_batch_share_roster_but_separate_runs_start_empty() {
-    for (id, first, next, last) in [
-        ("zh-tide", "林舟", "林遥", "守塔人"),
-        ("en-signal", "Nora Bell", "Iris Bell", "the porter"),
+    // 中文夹具里加引号的词按旁白处理；英文的“didn't say …”拿不准，仍当台词
+    for (id, first, next, last, false_quotes) in [
+        ("zh-tide", "林舟", "林遥", "守塔人", 0),
+        ("en-signal", "Nora Bell", "Iris Bell", "the porter", 1),
     ] {
         let book = book(id);
         // 每批只报一个新名字。前两批只判给同一人，避免触发双人快速通道。
@@ -140,7 +141,7 @@ async fn chapter_and_batch_share_roster_but_separate_runs_start_empty() {
                 Ok(roster_json(&[next])),
                 Ok(lines_json(&[first; 6])),
                 Ok(roster_json(&[last])),
-                Ok(lines_json(&[next; 10])),
+                Ok(lines_json(&vec![next; 9 + false_quotes])),
             ]);
             let pred = book.predict(Some(&llm)).await.unwrap();
             let requests = llm.requests();
@@ -152,8 +153,8 @@ async fn chapter_and_batch_share_roster_but_separate_runs_start_empty() {
             assert_eq!(pred.confidence.last(), Some(&Some(0.9)));
             let m = book.metrics(&pred, 0.8);
             assert_eq!(m.batches, 3);
-            assert_eq!(m.narration_assigned, (1, 8));
-            assert_eq!(m.quote_precision, (55, 56));
+            assert_eq!(m.narration_assigned, (false_quotes, 8));
+            assert_eq!(m.quote_precision, (55, 55 + false_quotes));
             assert_eq!(m.quote_recall, (55, 56));
             assert_eq!(m.missed_errors.1 + m.false_alarms.1, 55);
         }
@@ -245,8 +246,8 @@ fn reused_label_does_not_count_as_discovering_new_speaker() {
 }
 
 #[test]
-fn real_txt_import_exposes_both_false_quotes_and_missed_unquoted_speech() {
-    for id in ["zh-tide", "en-signal"] {
+fn real_txt_import_keeps_quoted_words_in_narration_but_misses_unquoted_speech() {
+    for (id, false_quotes) in [("zh-tide", 0), ("en-signal", 1)] {
         let chapters = load_fixtures(&Path::new(ROOT).join("casting-long").join(id)).unwrap();
         let mut f = chapters.into_iter().nth(1).unwrap();
         // 每一行对应一个独立原文段落。同段内有多个拆出的片段时，按原文行计一次。
@@ -270,7 +271,7 @@ fn real_txt_import_exposes_both_false_quotes_and_missed_unquoted_speech() {
             f.lines[(line.para - first) as usize].kind = LineKind::Dialogue;
         }
         let m = Book::single(f).metrics(&Predictions::default(), 0.8);
-        assert_eq!(m.quote_precision, (9, 10), "{id}");
+        assert_eq!(m.quote_precision, (9, 9 + false_quotes), "{id}");
         assert_eq!(m.quote_recall, (9, 10), "{id}");
     }
 }

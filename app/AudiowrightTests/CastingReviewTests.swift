@@ -221,6 +221,9 @@ final class CastingReviewTests: XCTestCase {
 /// 模拟 M2 的“师父”场景：第 1 步按本批正文列出“师父”或“徒弟”；第 2 步把本批台词判给本批的局部称谓或“徒弟”。
 private final class MasterTitleLlm: LlmEngine, @unchecked Sendable {
     func completeJson(request: LlmJsonRequest) async throws -> String {
+        if request.schemaName.hasPrefix("dossier_") {
+            return try await ScriptedCastingLlm(roles: []).completeJson(request: request)
+        }
         let batch = request.user.components(separatedBy: "【本批】").dropFirst().joined()
         let master = batch.contains("师父第")
         let schema = (try? JSONSerialization.jsonObject(with: Data(request.schemaJson.utf8))) as? [String: Any]

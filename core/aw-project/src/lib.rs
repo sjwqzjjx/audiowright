@@ -10,6 +10,7 @@ mod book_voice;
 mod casting_apply;
 mod casting_drafts;
 mod casting_invalidate;
+mod casting_progress;
 mod casting_store;
 mod character_identity;
 mod characters;
@@ -27,6 +28,7 @@ pub use refine::{Performance, ReadingRule};
 pub use scenes::{Anchor, Scene};
 mod mix;
 mod model;
+mod people;
 pub use mix::{MixAnchor, MixRow};
 mod preview;
 mod project;
@@ -57,6 +59,7 @@ pub use model::{
     AgeGroup, CastingState, ChapterKind, CreateOptions, Emotion, Gender, JobState, Progress,
     ProjectSummary, SegmentKind, SegmentStatus, Structure, intensity_tier,
 };
+pub use people::{DossierUpdate, Person, PersonHint, PersonKind, PersonLocal, PersonSource};
 pub use preview::PreviewChapter;
 pub use project::Project;
 pub use queue_page::QueuePage;

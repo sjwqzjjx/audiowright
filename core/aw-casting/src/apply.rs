@@ -6,11 +6,12 @@
 use std::collections::{HashMap, HashSet};
 
 use aw_project::{
-    AgeGroup, ApplyPlan, ApplyStats, CastingState, Gender, PlanCharacter, PlanLine, Project,
-    ProjectError,
+    AgeGroup, ApplyPlan, ApplyStats, CastingState, Gender, PersonSource, PlanCharacter, PlanLine,
+    Project, ProjectError,
 };
 
-use crate::job::{acquire, job_status, project_roster};
+use crate::dossier::{cast::ReviewCast, sync::sync};
+use crate::job::{acquire, job_status};
 use crate::{
     AssignContext, CastingError, LineKind, assign_voices_with_relations, lines_from_segments,
     normalize_name, rule_hints,
@@ -46,7 +47,7 @@ pub fn check_new_character(project: &Project, name: &str) -> Result<String, Proj
         .filter(|c| c.is_narrator)
         .map(|c| c.name)
         .collect();
-    check_new_name(&project_roster(project)?, &narrators, name)
+    check_new_name(&ReviewCast::load(project)?.roster, &narrators, name)
 }
 
 fn check_new_name(
@@ -69,7 +70,7 @@ fn check_new_name(
 }
 
 /// 名字或任一别名就是 `name`。
-fn goes_by(own: &String, aliases: &[String], name: &str) -> bool {
+pub(crate) fn goes_by(own: &String, aliases: &[String], name: &str) -> bool {
     let key = normalize_name(name);
     std::iter::once(own)
         .chain(aliases)
@@ -77,7 +78,10 @@ fn goes_by(own: &String, aliases: &[String], name: &str) -> bool {
 }
 
 /// 只核对名字本身，不看有没有重名。返回去掉首尾空白的名字。
-fn check_name_text<'a>(narrators: &[String], name: &'a str) -> Result<&'a str, ProjectError> {
+pub(crate) fn check_name_text<'a>(
+    narrators: &[String],
+    name: &'a str,
+) -> Result<&'a str, ProjectError> {
     let name = name.trim();
     let key = normalize_name(name);
     let invalid = |message: String| Err(ProjectError::Invalid(message));
@@ -200,7 +204,10 @@ pub fn apply_with_assignment(
     }
     let plan = build_plan(project, decision, corrections)?;
     let corrected = corrections.keys().copied().collect();
-    Ok(project.apply_checked_review(&plan, assign, preferred, &corrected, version)?)
+    let stats = project.apply_checked_review(&plan, assign, preferred, &corrected, version)?;
+    // 章内新发现的人写回档案，任务期间改的名字写进工程
+    sync(project, PersonSource::Chapter)?;
+    Ok(stats)
 }
 
 /// 用户同时接受了 A→B 和 B→A（或更长的环）：拒绝应用，否则这些角色都会从计划里消失。
@@ -228,7 +235,8 @@ fn build_plan(
     decision: &ReviewDecision,
     corrections: &HashMap<i64, String>,
 ) -> Result<ApplyPlan, ProjectError> {
-    let roster = project_roster(project)?;
+    let cast = ReviewCast::load(project)?;
+    let roster = &cast.roster;
     let mut added: Vec<PlanCharacter> = Vec::new();
     for new in &decision.added_characters {
         // 没有台词改给它的不建，也不用核对
@@ -310,9 +318,8 @@ fn build_plan(
             corrected += 1;
             Some(name)
         } else {
-            d.speaker_name
-                .as_deref()
-                .and_then(canon)
+            cast.speaker(&d)
+                .map(|e| e.name.clone())
                 .filter(|n| !rejected.contains(n))
         };
         let key = speaker.map(|name| targets.get(name.as_str()).map_or(name, |s| s.to_string()));
@@ -336,10 +343,13 @@ fn build_plan(
     let mut inherited: HashMap<&str, Vec<String>> = HashMap::new();
     for e in roster.entries() {
         if let Some(dest) = targets.get(e.name.as_str()) {
-            inherited
-                .entry(dest)
-                .or_default()
-                .extend(std::iter::once(e.name.clone()).chain(e.aliases.iter().cloned()));
+            inherited.entry(dest).or_default().extend(
+                std::iter::once(&e.name)
+                    .chain(&e.aliases)
+                    // 接受合并只说明这一处是他，泛称不能变成全书别名
+                    .filter(|n| !roster.is_local(n))
+                    .cloned(),
+            );
         }
     }
     let characters = roster
@@ -427,5 +437,6 @@ pub fn same_rule_pattern_segments(
 /// 放弃选角（清空任务与草稿）。有任务正在运行时返回 `Busy`（先取消或暂停它）。
 pub fn discard_casting(project: &Project) -> Result<(), CastingError> {
     let _lock = acquire(project.path())?;
-    Ok(project.discard_casting()?)
+    project.discard_casting()?;
+    Ok(sync(project, PersonSource::Project)?)
 }

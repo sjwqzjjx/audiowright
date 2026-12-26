@@ -11,8 +11,8 @@ use aw_cloud::LlmEngine;
 use super::matching::grouping;
 use super::{Fixture, Gold, load_fixtures};
 use crate::{
-    Batch, LineKind, Roster, RuleHint, StepError, cast_prepared, make_batches, normalize_name,
-    prepare_batch, rule_hints,
+    Batch, LineKind, Roster, RosterEntry, RuleHint, StepError, cast_prepared, make_batches,
+    normalize_name, prepare_batch, rule_hints,
 };
 
 /// 跑一段：复用 App 的分批和选角逻辑，返回每行的说话人（角色表规范名）。
@@ -163,8 +163,41 @@ impl Book {
         })
     }
 
+    /// 与 [`Self::predict`] 相同，但按有档案时的一次判定走（档案是空的，全靠当场登记）。
+    pub async fn predict_at_once(&self, engine: &dyn LlmEngine) -> Result<Predictions, StepError> {
+        let mut roster = Roster::new(Vec::new());
+        roster.informed = true;
+        self.predict_from(Some(engine), roster).await
+    }
+
+    /// 名单已经齐全的一次判定：取金标的人名和别名当档案，逐句答案不参与。
+    /// 是建好全书档案后的理想情形，档案本身的错漏不算在内。
+    pub async fn predict_known(&self, engine: &dyn LlmEngine) -> Result<Predictions, StepError> {
+        let people = self.fixture.gold.characters.iter().map(|c| RosterEntry {
+            name: c.name.clone(),
+            aliases: c.aliases.clone(),
+            gender: aw_project::Gender::Unknown,
+            age: aw_project::AgeGroup::Unknown,
+            description: String::new(),
+            existing_id: None,
+            first_seen_segment: None,
+            person_id: None,
+        });
+        let mut roster = Roster::new(people.collect());
+        roster.informed = true;
+        self.predict_from(Some(engine), roster).await
+    }
+
     /// 每轮从空角色表开始。跨章只共享角色，不把上一章的旁白当作当前章的规则线索。
     pub async fn predict(&self, engine: Option<&dyn LlmEngine>) -> Result<Predictions, StepError> {
+        self.predict_from(engine, Roster::new(Vec::new())).await
+    }
+
+    async fn predict_from(
+        &self,
+        engine: Option<&dyn LlmEngine>,
+        mut roster: Roster,
+    ) -> Result<Predictions, StepError> {
         let n = self.fixture.lines.len();
         let mut out = Predictions {
             speakers: vec![None; n],
@@ -176,7 +209,6 @@ impl Book {
             }
             return Ok(out);
         };
-        let mut roster = Roster::new(Vec::new());
         for (&(start, ref b), following) in self.batches.iter().zip(&self.following) {
             let slice = &self.hints[start..start + b.lines.len()];
             let lang = self.fixture.lang;

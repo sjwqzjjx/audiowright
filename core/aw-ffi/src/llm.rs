@@ -20,6 +20,9 @@ pub struct LlmJsonRequest {
     pub max_tokens: u32,
     pub temperature: f32,
     pub seed: Option<u64>,
+    /// 不需要思考、直接作答就够的请求。实现方可以忽略。
+    #[uniffi(default = false)]
+    pub quick: bool,
 }
 
 /// LLM 调用失败。文案是中文，可以直接显示；不含 API Key。
@@ -85,6 +88,7 @@ fn to_core(r: LlmJsonRequest) -> aw_cloud::LlmJsonRequest {
         max_tokens: r.max_tokens,
         temperature: r.temperature,
         seed: r.seed,
+        quick: r.quick,
     }
 }
 
@@ -97,6 +101,7 @@ fn from_core(r: aw_cloud::LlmJsonRequest) -> LlmJsonRequest {
         max_tokens: r.max_tokens,
         temperature: r.temperature,
         seed: r.seed,
+        quick: r.quick,
     }
 }
 
@@ -106,6 +111,9 @@ fn from_core(r: aw_cloud::LlmJsonRequest) -> LlmJsonRequest {
 pub trait LlmEngine: Send + Sync {
     /// 返回模型输出的 JSON 文本（去掉思考段和代码围栏）。是否符合 schema 由选角校验。
     async fn complete_json(&self, request: LlmJsonRequest) -> Result<String, LlmError>;
+
+    /// 最多同时发几个请求（1–3，超出的按边界算）。Swift 实现默认 1。
+    fn parallel(&self) -> u32;
 }
 
 /// 按名字取密钥（钥匙串）。取不到返回 nil。
@@ -125,6 +133,10 @@ impl aw_cloud::LlmEngine for ToCore {
     ) -> Result<String, aw_cloud::LlmError> {
         Ok(self.0.complete_json(from_core(req)).await?)
     }
+
+    fn parallel(&self) -> usize {
+        self.0.parallel() as usize
+    }
 }
 
 struct FromCore(Arc<dyn aw_cloud::LlmEngine>);
@@ -133,6 +145,10 @@ struct FromCore(Arc<dyn aw_cloud::LlmEngine>);
 impl LlmEngine for FromCore {
     async fn complete_json(&self, request: LlmJsonRequest) -> Result<String, LlmError> {
         Ok(self.0.complete_json(to_core(request)).await?)
+    }
+
+    fn parallel(&self) -> u32 {
+        u32::try_from(self.0.parallel()).unwrap_or(1)
     }
 }
 
@@ -158,6 +174,9 @@ pub struct OpenAiCompatConfig {
     pub reasoning_effort: Option<String>,
     /// 传 `chat_template_kwargs.enable_thinking = false`（Qwen 系列）。
     pub disable_thinking: bool,
+    /// 选角时最多同时判几章（1–3，超出的按边界算）。
+    #[uniffi(default = 1)]
+    pub parallel: u32,
 }
 
 /// OpenAI 兼容客户端（json_schema → json_object → 纯提示词降级、429/5xx 退避重试）。
@@ -174,6 +193,7 @@ pub fn openai_compatible_engine(
     }
     cfg.reasoning_effort = config.reasoning_effort;
     cfg.disable_thinking = config.disable_thinking;
+    cfg.parallel = (config.parallel as usize).clamp(1, aw_cloud::MAX_PARALLEL);
     let engine = aw_cloud::OpenAiCompatEngine::new(cfg, Arc::new(Secrets(secrets)))?;
     Ok(Arc::new(FromCore(Arc::new(engine))))
 }

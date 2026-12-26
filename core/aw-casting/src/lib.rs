@@ -36,8 +36,14 @@ pub use step::{
 
 pub mod eval;
 
+mod dossier;
 mod job;
 mod lock;
+
+pub use dossier::edit::{
+    DossierView, HintView, PersonRename, PersonView, dismiss_person_hint, dossier, mark_person,
+    merge_people, rename_person, set_person_traits, settle_people, split_person,
+};
 
 pub use job::{
     BatchMetrics, CastingConfig, CastingError, CastingEvent, CastingListener, CastingReview,

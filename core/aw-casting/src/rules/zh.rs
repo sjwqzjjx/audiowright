@@ -10,9 +10,55 @@ use aw_project::Gender;
 use regex::Regex;
 
 use super::Tag;
+use super::zh_words::{fold, only_manner, strip_manner};
 
 /// 说话动词（长的在前：正则按书写顺序取第一个能匹配的分支）。
 pub const ZH_SPEECH_VERBS: &[&str] = &[
+    "问曰",
+    "答应道",
+    "大喊",
+    "大叫",
+    "大吼",
+    "大骂",
+    "大笑",
+    "再问",
+    "低喝道",
+    "低吼道",
+    "微微一笑道",
+    "微微一笑",
+    "微笑道",
+    "轻笑道",
+    "轻笑一声道",
+    "大笑道",
+    "苦笑道",
+    "冷哼道",
+    "嗤笑道",
+    "哂笑道",
+    "讪笑道",
+    "反问道",
+    "反问",
+    "追问道",
+    "追问",
+    "质问道",
+    "质问",
+    "再问道",
+    "怒吼道",
+    "怒吼",
+    "怒骂道",
+    "怒喝道",
+    "大喊道",
+    "大吼道",
+    "大叫道",
+    "大骂道",
+    "惊呼道",
+    "惊叫道",
+    "惊叹道",
+    "感叹道",
+    "赞叹道",
+    "赞道",
+    "吼道",
+    "回应道",
+    "紧接着说道",
     "冷笑一声道",
     "冷笑一聲道",
     "低聲說道",
@@ -89,6 +135,8 @@ pub const ZH_SPEECH_VERBS: &[&str] = &[
 
 /// 动词前可以有的副词。
 const ADVERBS: &[&str] = &[
+    "紧接着",
+    "緊接著",
     "接着",
     "接著",
     "隨即",
@@ -162,7 +210,7 @@ static TAG: LazyLock<Regex> = LazyLock::new(|| {
             .join("|")
     };
     Regex::new(&format!(
-        r"^(?P<x>[\p{{Han}}A-Za-z·]{{1,6}}?)(?:{})?(?:{})(?:着|了一句|了)?$",
+        r"^(?P<x>[\p{{Han}}A-Za-z0-9０-９·]{{1,6}}?)(?:{})?(?:{})(?:着|了一句|了)?$",
         alt(ADVERBS),
         alt(ZH_SPEECH_VERBS)
     ))
@@ -198,14 +246,21 @@ fn classify(clause: &str) -> Tag {
         r"^((?:[\p{Han}]{2,4}|[A-Z][a-z]+))(?:抬起头|抬起頭|点点头|點點頭|摇摇头|搖搖頭|转身|轉身|回头|回頭|推了推眼镜|推了推眼鏡|头也不抬|頭也不抬)(?:地|又|笑着|低声|低聲|接着|接著)?(?:说|说话|说道|說|說道|道|问|問|答道)$"
     ).expect("动作接话标签正则")
     });
-    let clause = clause.strip_prefix("同桌").unwrap_or(clause);
+    let original = clause.strip_prefix("同桌").unwrap_or(clause);
+    let folded = fold(original);
+    let clause = folded.as_str();
+    // 主语总在分句开头：在折叠后的文字上定长度，名字从原文里取。
+    let named = |x: &str| subject(&original.chars().take(x.chars().count()).collect::<String>());
     if let Some(caps) = ACTION_TAG.captures(clause) {
-        return subject(&caps[1]);
+        return named(strip_manner(&caps[1]));
     }
     let Some(caps) = TAG.captures(clause) else {
         return Tag::None;
     };
-    let x = &caps["x"];
+    let x = strip_manner(&caps["x"]);
+    if only_manner(x) {
+        return Tag::Described;
+    }
     if [
         "对", "對", "向", "朝", "冲", "衝", "看着", "看著", "着", "著", "转身", "轉身", "离开",
         "離開", "走了", "听到", "聽到", "不是", "没有", "沒有", "没", "不肯", "知道", "打断",
@@ -217,7 +272,7 @@ fn classify(clause: &str) -> Tag {
     {
         return Tag::Described;
     }
-    subject(x)
+    named(x)
 }
 
 fn subject(x: &str) -> Tag {
@@ -251,6 +306,9 @@ mod tests {
             Tag::Name("苏晴".into())
         );
         assert_eq!(tag_after("赵老师问。"), Tag::Name("赵老师".into()));
+        assert_eq!(tag_after("8号低声说。"), Tag::Name("8号".into()));
+        assert_eq!(tag_before("梅花8冷笑道："), Tag::Name("梅花8".into()));
+        assert_eq!(tag_before("6号裁判问："), Tag::Name("6号裁判".into()));
         assert_eq!(tag_before("他说："), Tag::Pronoun(Gender::Male));
         assert_eq!(tag_after("转身就走。"), Tag::None);
     }

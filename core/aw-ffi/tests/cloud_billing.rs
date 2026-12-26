@@ -223,6 +223,7 @@ async fn llm_usage_survives_ffi_trait_forwarding() {
             timeout_ms: 3000,
             reasoning_effort: Some("low".into()),
             disable_thinking: false,
+            parallel: 1,
         },
         secrets(),
     )
@@ -235,6 +236,7 @@ async fn llm_usage_survives_ffi_trait_forwarding() {
         max_tokens: 32,
         temperature: 0.0,
         seed: None,
+        quick: false,
     };
     let (result, m) = aw_cloud::measure_llm(engine.complete_json(req)).await;
     result.unwrap();

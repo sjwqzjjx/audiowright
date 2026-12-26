@@ -38,6 +38,8 @@ pub struct OpenAiConfig {
     pub reasoning_effort: Option<String>,
     /// 传 `chat_template_kwargs.enable_thinking = false`（Qwen 系列等）。不认这个参数的接口可能报错，默认关。
     pub disable_thinking: bool,
+    /// 最多同时发几个请求（默认 1）。
+    pub parallel: usize,
 }
 
 impl std::fmt::Debug for OpenAiConfig {
@@ -57,6 +59,7 @@ impl OpenAiConfig {
             backoff_base: Duration::from_secs(1),
             reasoning_effort: None,
             disable_thinking: false,
+            parallel: 1,
         }
     }
 }
@@ -96,6 +99,8 @@ struct Inner {
     url: String,
     mode: AtomicU8,
     omit_effort: AtomicBool,
+    /// 接口不认“关闭思考”的参数，以后的快速请求不再带。
+    omit_quick: AtomicBool,
 }
 
 /// 一次 HTTP 往返（含重试）的失败。
@@ -103,6 +108,8 @@ enum SendError {
     /// 400 / 422 且正文明确说不认 response_format / json_schema：换下一档重发。
     Unsupported(u16),
     UnsupportedEffort(u16),
+    /// 其他 400 / 422。带着“关闭思考”的参数时先去掉它再试一次。
+    Rejected(LlmError),
     Llm(LlmError),
 }
 
@@ -131,6 +138,7 @@ impl OpenAiCompatEngine {
             client,
             url,
             omit_effort: AtomicBool::new(false),
+            omit_quick: AtomicBool::new(false),
             mode: AtomicU8::new(JsonMode::JsonSchema as u8),
         })))
     }
@@ -148,10 +156,14 @@ impl LlmEngine for OpenAiCompatEngine {
         meter.update(|m| m.logical_calls += 1);
         runtime::spawn(async move { inner.complete(req, meter).await })?.await?
     }
+
+    fn parallel(&self) -> usize {
+        self.0.cfg.parallel
+    }
 }
 
 impl Inner {
-    async fn complete(&self, req: LlmJsonRequest, meter: Meter) -> Result<String, LlmError> {
+    async fn complete(&self, mut req: LlmJsonRequest, meter: Meter) -> Result<String, LlmError> {
         let key = self.api_key()?;
         let start = JsonMode::from_u8(self.mode.load(Ordering::Relaxed));
         let mut mode = start;
@@ -159,6 +171,8 @@ impl Inner {
         if self.omit_effort.load(Ordering::Relaxed) {
             cfg.reasoning_effort = None;
         }
+        let asked_quick = req.quick;
+        req.quick &= !self.omit_quick.load(Ordering::Relaxed);
         loop {
             let body = body::request_body(&cfg, mode, &req)?;
             meter.update(|m| m.last_mode = Some(mode));
@@ -171,6 +185,9 @@ impl Inner {
                     if cfg.reasoning_effort.is_none() && self.cfg.reasoning_effort.is_some() {
                         self.omit_effort.store(true, Ordering::Relaxed);
                     }
+                    if asked_quick && !req.quick {
+                        self.omit_quick.store(true, Ordering::Relaxed);
+                    }
                     return body::parse_response(&text);
                 }
                 Err(SendError::UnsupportedEffort(status)) => {
@@ -180,6 +197,13 @@ impl Inner {
                         )));
                     }
                     meter.update(|m| m.effort_downgrades += 1);
+                }
+                Err(SendError::Rejected(e)) => {
+                    // 用户在设置里要求关闭思考时不擅自改变
+                    if !req.quick || cfg.disable_thinking {
+                        return Err(e);
+                    }
+                    req.quick = false;
                 }
                 Err(SendError::Unsupported(status)) => match mode.next() {
                     Some(next) => {
@@ -317,9 +341,19 @@ fn classify(status: StatusCode, after: Option<Duration>, text: String) -> Result
         400 | 422 if text.to_ascii_lowercase().contains("reasoning_effort") => {
             Attempt::Fatal(SendError::UnsupportedEffort(code))
         }
-        400 | 422 if mentions_json_mode(&text) => Attempt::Fatal(SendError::Unsupported(code)),
+        400 | 422 if !mentions_thinking_switch(&text) && mentions_json_mode(&text) => {
+            Attempt::Fatal(SendError::Unsupported(code))
+        }
+        400 | 422 => Attempt::Fatal(SendError::Rejected(LlmError::Other(client_error(
+            code, &text,
+        )))),
         _ => Attempt::Fatal(SendError::Llm(LlmError::Other(client_error(code, &text)))),
     })
+}
+
+fn mentions_thinking_switch(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("chat_template_kwargs") || t.contains("enable_thinking")
 }
 
 /// 正文是否在说“不认 response_format / json_schema”（只有这种 4xx 才降级）。

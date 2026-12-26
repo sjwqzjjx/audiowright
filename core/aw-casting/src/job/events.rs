@@ -12,7 +12,10 @@ pub struct RecentLine {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastingEvent {
-    /// 每完成一批推送一次；`recent` 是本批最后至多 5 句台词。
+    /// 第一步：认识全书人物。`total` 为 0 表示正在本机扫描，否则是整理请求的进度；
+    /// `people` 是目前认出的人数。
+    Dossier { done: u32, total: u32, people: u32 },
+    /// 第二步：判断台词。每完成一批推送一次；`recent` 是本批最后至多 5 句台词。
     Progress {
         done_batches: u32,
         total_batches: u32,

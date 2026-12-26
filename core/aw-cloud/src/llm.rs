@@ -18,6 +18,8 @@ pub struct LlmJsonRequest {
     pub max_tokens: u32,
     pub temperature: f32,
     pub seed: Option<u64>,
+    /// 不需要思考、直接作答就够的请求。接口不支持关闭思考时照常作答，只是慢一些。
+    pub quick: bool,
 }
 
 impl std::fmt::Debug for LlmJsonRequest {
@@ -52,11 +54,19 @@ pub enum LlmError {
     Other(String),
 }
 
+/// 同时发出的请求数上限。
+pub const MAX_PARALLEL: usize = 3;
+
 /// 实现方在 future 被丢弃时应停止请求。
 #[async_trait::async_trait]
 pub trait LlmEngine: Send + Sync {
     /// 返回模型输出的 JSON 文本（已去掉思考段和代码围栏）。是否符合 schema 由调用方校验。
     async fn complete_json(&self, req: LlmJsonRequest) -> Result<String, LlmError>;
+
+    /// 最多同时发几个请求（1 到 [`MAX_PARALLEL`]）。本机模型只能排队，默认 1。
+    fn parallel(&self) -> usize {
+        1
+    }
 }
 
 /// 按名字取密钥（App 里由 Swift 从钥匙串读）。取不到返回 None。

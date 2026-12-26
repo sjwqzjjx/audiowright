@@ -69,7 +69,7 @@ fn validated_first_step_survives_pause_and_reopen_without_invalid_lines() {
 }
 
 #[test]
-fn reopen_pronunciation_and_undo_hit_both_layers_but_text_and_scope_do_not() {
+fn reopen_pronunciation_undo_and_single_chapter_hit_both_layers_but_text_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let path = make_book(dir.path(), 1, 8);
     let p = Project::open(&path).unwrap();
@@ -114,7 +114,9 @@ fn reopen_pronunciation_and_undo_hit_both_layers_but_text_and_scope_do_not() {
     let only = CastingScope::Chapters(vec![p.chapters().unwrap()[0].id]);
     let _r = CastingRunner::start(&path, only, scoped.clone(), "模型甲", listener, SMALL).unwrap();
     terminal(&rx, false);
-    assert_eq!(scoped.requests().len(), 4);
+    // 单独选这一章与全书选角的请求完全一致，直接用已有答案
+    assert!(scoped.requests().is_empty());
+    assert_eq!(p.casting_drafts().unwrap(), before);
 }
 
 #[test]

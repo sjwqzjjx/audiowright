@@ -3,7 +3,7 @@
 
 //! 复核记录和草稿共用带签名的批断点。只保存已校验的引用，展示时从当前正文取短摘录。
 
-use super::{ChapterText, Inputs, PlannedBatch, SavedPlan, checkpoint};
+use super::{ChapterText, PlannedBatch, SavedPlan, body_digest};
 use crate::{LineCast, Roster};
 use aw_project::{CastingJobRow, DraftLine, Project, ProjectError};
 use aw_text::Lang;
@@ -152,13 +152,11 @@ impl Record {
     }
 }
 
-/// 按书中顺序核验连续前缀。与续跑共用分批、角色、上下文、锁定身份、文本版本和草稿签名。
+/// 读取判完的章的复核记录。正文、锁定句没变且草稿与断点一致才展示。
 pub(in crate::job) struct Reader {
     plan: SavedPlan,
     lang: Lang,
-    inputs: Inputs,
-    ordinal: u32,
-    valid: bool,
+    names: HashMap<i64, String>,
 }
 
 impl Reader {
@@ -172,59 +170,45 @@ impl Reader {
         else {
             return Ok(None);
         };
-        let lang = project.book()?.language;
-        let (_, inputs) = plan.initial(project, lang)?;
         Ok(Some(Self {
+            lang: project.book()?.language,
+            names: plan.names(project)?,
             plan,
-            lang,
-            inputs,
-            ordinal: 0,
-            valid: true,
         }))
     }
 
     pub(in crate::job) fn chapter(
-        &mut self,
+        &self,
         project: &Project,
         text: &ChapterText,
         epoch: i64,
         drafts: &HashMap<i64, DraftLine>,
     ) -> Result<HashMap<Vec<i64>, String>, ProjectError> {
         let mut notes = HashMap::new();
-        if !self.valid {
+        if !project.casting_chapter_finished(text.id)? {
             return Ok(notes);
         }
-        let plan = self
-            .plan
-            .chapter(project, text, self.lang, &self.inputs.names)?;
+        let plan = self.plan.chapter(project, text, self.lang, &self.names)?;
         let mut prior: HashMap<u32, Vec<DraftLine>> = HashMap::new();
         for d in text.segs.iter().filter_map(|s| drafts.get(&s.id)) {
             prior.entry(d.batch_no).or_default().push(d.clone());
         }
         for item in &plan.batches {
-            let batch = &item.batch;
-            let hints = &plan.hints[batch.start..batch.start + batch.lines.len()];
-            let (_, input) = self.plan.batch_keys(&self.inputs, item, hints);
-            let mut old = prior.remove(&batch.no).unwrap_or_default();
+            let mut old = prior.remove(&item.batch.no).unwrap_or_default();
             old.sort_by_key(|d| d.segment_id);
-            let Some((signature, raw)) = project
-                .casting_checkpoint(self.ordinal, text.id, batch.no)?
-                .filter(|(sig, raw)| checkpoint(&input, &old, raw) == *sig)
-            else {
-                self.valid = false;
+            let Some((signature, raw)) = project.casting_checkpoint(text.id, item.batch.no)? else {
                 break;
             };
-            let Some(Snapshot(_, _, audit)) = decode(&raw, epoch) else {
-                self.valid = false;
+            // 升级前存下的签名没有分段，判完的章仍有效时照常信任
+            let intact = signature
+                .split_once(':')
+                .is_none_or(|(_, body)| body == body_digest(&old, &raw));
+            let Some(Snapshot(_, _, audit)) = decode(&raw, epoch).filter(|_| intact) else {
                 break;
             };
-            self.inputs.prefix = signature;
-            self.ordinal += 1;
-            if let Some(audit) = audit {
-                for r in audit.records {
-                    if let Some(note) = r.describe(item, self.lang) {
-                        notes.insert(r.target, note);
-                    }
+            for r in audit.into_iter().flat_map(|a| a.records) {
+                if let Some(note) = r.describe(item, self.lang) {
+                    notes.insert(r.target, note);
                 }
             }
         }
