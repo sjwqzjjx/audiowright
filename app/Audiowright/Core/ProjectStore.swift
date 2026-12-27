@@ -20,7 +20,18 @@ final class ProjectStore {
     var structure: ProjectStructure
     var voiceID: String
     /// 本书的角色（旁白在前）。
-    var characters: [CharacterInfo] = []
+    var characters: [CharacterInfo] = [] {
+        didSet {
+            characterRows = Dictionary(characters.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            castRevision += 1
+        }
+    }
+    /// 角色每重读一次加一：改过说话人、应用选角之后，按它重数本章角色。
+    var castRevision = 0
+    /// 当前章每个角色说了几句台词（正文分页读，不能只数已显示的）。
+    var chapterSpeakers: [Int64: Int] = [:]
+    /// 角色 id → 在 `characters` 里的下标。每个句子行都要查，角色上千时不能逐个找。
+    private(set) var characterRows: [Int64: Int] = [:]
     /// 单人（全书一个声音、不带情绪）/ 多人（按角色配音）。
     var narrationMode: NarrationMode = .single
 
@@ -90,6 +101,7 @@ final class ProjectStore {
     func selectChapter(_ id: Int64) async {
         selectedChapterID = id
         segments = []
+        chapterSpeakers = [:]
         hasMore = true
         isLoadingPage = false
         selectedSegmentID = nil
@@ -162,6 +174,7 @@ final class ProjectStore {
             }
             failureReasons[id] = nil
             editingSegmentID = nil
+            castRevision += 1
             return true
         } catch {
             banner = CoreErrorText.message(error)

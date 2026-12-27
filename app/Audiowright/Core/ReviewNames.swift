@@ -19,7 +19,12 @@ struct ReviewNames {
     }
 
     /// 界面显示的名字；不在审核角色里的（已有角色、旁白）原样显示。
-    func callAsFunction(_ name: String) -> String { display[name] ?? name }
+    func callAsFunction(_ name: String) -> String { display[name] ?? Self.plain(name) }
+
+    /// 去掉内部键的“〔章-批〕”后缀。
+    static func plain(_ key: String) -> String {
+        numbers(key) == nil ? key : String(key[..<key.lastIndex(of: "〔")!])
+    }
 
     /// 合并建议的说明。两边显示名相同时（局部称谓并进同名角色）标出章节与批次，避免两行文字一样。
     func merge(_ suggestion: MergeSuggestion) -> String {
@@ -33,11 +38,16 @@ struct ReviewNames {
 
     /// 从内部键“名〔章-批〕”解析出“第 N 章第 M 批”；批次在核心里从 0 数，界面从 1 数。
     func place(_ key: String) -> String? {
+        guard let (chapter, batch) = Self.numbers(key) else { return nil }
+        let number = chapterNumbers[chapter].map { Int64($0) } ?? chapter
+        return "第 \(number) 章第 \(batch + 1) 批"
+    }
+
+    private static func numbers(_ key: String) -> (chapter: Int64, batch: Int)? {
         guard key.hasSuffix("〕"), let open = key.lastIndex(of: "〔") else { return nil }
         let inner = key[key.index(after: open)..<key.index(before: key.endIndex)]
         let parts = inner.split(separator: "-")
         guard parts.count == 2, let chapter = Int64(parts[0]), let batch = Int(parts[1]), batch >= 0 else { return nil }
-        let number = chapterNumbers[chapter].map { Int64($0) } ?? chapter
-        return "第 \(number) 章第 \(batch + 1) 批"
+        return (chapter, batch)
     }
 }

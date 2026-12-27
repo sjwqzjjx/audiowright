@@ -62,10 +62,7 @@ struct ReadingEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("发音优先级为人工朗读稿、角色词典、全书词典。原文保持不变。")
                 .font(.callout).foregroundStyle(.secondary)
-            Picker("适用范围", selection: $role) {
-                Text("全书").tag(nil as Int64?)
-                ForEach(session.store.characters, id: \.id) { Text($0.name).tag(Optional($0.id)) }
-            }
+            RolePicker(label: "适用范围", none: "全书", roles: session.store.characters, selection: $role)
             TextField("原词", text: $term)
             TextField("读法", text: $reading).disabled(remove)
             Toggle("删除这条读法", isOn: $remove)
@@ -121,10 +118,7 @@ struct PerformanceEditor: View {
             if let (first, last) = session.range {
                 Divider()
                 Text("调整选区内的表演幅度").font(.headline)
-                Picker("角色", selection: $role) {
-                    Text("所有对白").tag(nil as Int64?)
-                    ForEach(cast, id: \.id) { Text($0.name).tag(Optional($0.id)) }
-                }
+                RolePicker(label: "角色", none: "所有对白", roles: cast, selection: $role)
                 Picker("幅度", selection: $mode) {
                     Text("克制").tag(Performance.restrained)
                     Text("自然").tag(Performance.natural)
@@ -163,10 +157,7 @@ struct PerformanceEditor: View {
 
     private func choice(_ label: String, _ choice: Binding<Int64?>) -> some View {
         HStack {
-            Picker(label, selection: choice) {
-                Text("选择角色").tag(nil as Int64?)
-                ForEach(cast, id: \.id) { Text($0.name).tag(Optional($0.id)) }
-            }
+            RolePicker(label: label, none: "选择角色", roles: cast, selection: choice)
             if let id = choice.wrappedValue, let voice = session.store.character(id)?.voiceId,
                VoiceCatalog.choices(language: session.store.summary.language, localOnly: true).contains(where: { $0.id == voice }) {
                 Button("试读本句") {

@@ -26,7 +26,21 @@ final class CastingStore {
     private(set) var engineLabel = ""
     /// 已跑过却改了正文、或新打开了朗读，需要重新选角的章（按书中顺序）。只在暂停 / 待审核时有意义。
     private(set) var redoChapters: [Int64] = []
-    private(set) var review: CastingReview?
+    private(set) var review: CastingReview? {
+        didSet {
+            sorted = ReviewRows(review, chapters: store.chapters)
+            rebuildLibrary()
+        }
+    }
+    /// 审核角色的索引，只在读到新结果时算一次。
+    private(set) var sorted = ReviewRows(nil, chapters: [])
+    /// 本书角色库的内容：角色或审核结果变了才重排。
+    private(set) var library = CastLibrary(characters: [])
+
+    func rebuildLibrary() {
+        library = CastLibrary(characters: store.characters, review: review?.characters ?? [])
+    }
+
     struct PreviewKey: Equatable {
         let chapter: Int64?
         let phase: Phase
@@ -40,8 +54,8 @@ final class CastingStore {
                           stale: chapter.map(redoChapters.contains) ?? false)
     }
 
-    private var draftChapter: Int64?
-    private var draftSpeakers: [Int64: String] = [:]
+    private(set) var draftChapter: Int64?
+    private(set) var draftSpeakers: [Int64: String] = [:]
 
     /// 只读取当前章。切章或放弃选角后，迟到的查询结果不能覆盖新的正文。
     func refreshPreview() async {
@@ -69,8 +83,8 @@ final class CastingStore {
         if let corrected = corrections[line.id] { return corrected }
         guard var name = draftSpeakers[line.id], !rejected.contains(name) else { return nil }
         var seen = Set<String>()
-        while seen.insert(name).inserted, let merge = acceptedMerges.first(where: { $0.from == name }) {
-            name = merge.into
+        while seen.insert(name).inserted, let into = mergedInto[name] {
+            name = into
         }
         return name
     }
@@ -125,7 +139,9 @@ final class CastingStore {
         }
     }
 
-    private(set) var risks: [CastingRisk] = []
+    private(set) var risks: [CastingRisk] = [] { didSet { recommended = risks.filter { !$0.minor } } }
+    /// 建议核对的疑点。其余的不看也行，直接应用即可。
+    private(set) var recommended: [CastingRisk] = []
     private(set) var corrections: [Int64: String] = [:]
     /// 用户在审核时自己加的角色；没有台词改给它就自动去掉，应用时才真正建进书里。
     private(set) var added: [NewCharacter] = []
@@ -164,7 +180,11 @@ final class CastingStore {
     /// 审核时不要的新角色（名字）。
     var rejected: Set<String> = []
     /// 审核时接受的合并建议。
-    var acceptedMerges: Set<MergeSuggestion> = []
+    var acceptedMerges: Set<MergeSuggestion> = [] {
+        didSet { mergedInto = Dictionary(acceptedMerges.map { ($0.from, $0.into) }, uniquingKeysWith: { a, _ in a }) }
+    }
+    /// 已接受的合并：并走的名字 → 去向。
+    private(set) var mergedInto: [String: String] = [:]
     /// 纠正说话人时连带取消了已勾选的合并：审核面板上说明原因。
     private(set) var mergeNotice: String?
     var error: String?
@@ -522,12 +542,29 @@ final class CastingStore {
     }
 
     /// 审核角色的显示名（内部键 → displayName）。
-    var reviewNames: ReviewNames { ReviewNames(review?.characters ?? [], chapters: store.chapters) }
+    var reviewNames: ReviewNames { sorted.names }
 
     var availableSpeakers: [String] {
         let existing = store.characters.filter { !$0.isNarrator }.map(\.name)
         return Set(existing + (review?.characters.map(\.name) ?? [])).subtracting(rejected)
             .union(added.map(\.name)).sorted()
+    }
+
+    /// 疑点里可选的说话人：台词多的在前，同名的临时称呼标出在哪一章。
+    func speakerChoices() -> [NameChoice] {
+        let lines = Dictionary((review?.characters ?? []).map { ($0.name, $0.lineCount) }, uniquingKeysWith: { a, _ in a })
+        let names = reviewNames
+        return availableSpeakers.sorted { (lines[$0] ?? 0) > (lines[$1] ?? 0) }.map { key in
+            let count = lines[key].map { "\($0) 句" } ?? ""
+            return NameChoice(id: key, name: names(key),
+                              detail: [names.place(key) ?? "", count].filter { !$0.isEmpty }.joined(separator: " · "))
+        }
+    }
+
+    func isSpeaker(_ name: String) -> Bool {
+        !rejected.contains(name)
+            && (sorted.byName[name] != nil || added.contains { $0.name == name }
+                || store.characters.contains { !$0.isNarrator && $0.name == name })
     }
 
     /// 新增一个自己取名的角色，并把这处疑点改给它。返回没加成的原因；nil 表示已加上。
@@ -591,14 +628,14 @@ final class CastingStore {
     }
 
     func correct(_ risk: CastingRisk, to name: String?) {
-        guard !applying, name.map(availableSpeakers.contains) ?? true else { return }
+        guard !applying, name.map(isSpeaker) ?? true else { return }
         previousSwap = nil
         mergeNotice = nil
         if let name {
             let dropped = acceptedMerges.filter { $0.from == name }
             acceptedMerges = acceptedMerges.subtracting(dropped)
-            let targets = dropped.map { "“\($0.into)”" }.sorted().joined(separator: "、")
-            if !dropped.isEmpty { mergeNotice = "已取消“\(name)”并入\(targets)的合并，因为你把台词改给了“\(name)”" }
+            let targets = dropped.map { "“\(reviewNames($0.into))”" }.sorted().joined(separator: "、")
+            if !dropped.isEmpty { mergeNotice = "已取消“\(reviewNames(name))”并入\(targets)的合并，因为你把台词改给了“\(reviewNames(name))”" }
         }
         for id in risk.segmentIds { corrections[id] = name }
         dropUnusedAdded()
@@ -639,7 +676,7 @@ final class CastingStore {
 
     /// 同名的临时称呼已合用一个角色。
     var sharesTitles: Bool {
-        let shared = TemporaryRoles.merges(review?.characters ?? [])
+        let shared = sorted.shared
         return !shared.isEmpty && shared.isSubset(of: acceptedMerges)
     }
 
@@ -648,7 +685,7 @@ final class CastingStore {
         guard !applying else { return }
         previousSwap = nil
         mergeNotice = nil
-        let shared = TemporaryRoles.merges(review?.characters ?? [])
+        let shared = sorted.shared
         if sharesTitles {
             acceptedMerges.subtract(shared)
         } else {
@@ -659,7 +696,7 @@ final class CastingStore {
     /// 在 `merges` 上加入同名称呼的合并；同一个 from 只留一个去向，并避免成环。
     private func sharing(_ merges: Set<MergeSuggestion>) -> Set<MergeSuggestion> {
         let fixed = Set(corrections.values).union(rejected)
-        let shared = TemporaryRoles.merges(review?.characters ?? []).filter { !fixed.contains($0.from) && !rejected.contains($0.into) }
+        let shared = sorted.shared.filter { !fixed.contains($0.from) && !rejected.contains($0.into) }
         let moved = Set(shared.map(\.from)), kept = Set(shared.map(\.into))
         return merges.filter { !moved.contains($0.from) && !(kept.contains($0.from) && moved.contains($0.into)) }.union(shared)
     }

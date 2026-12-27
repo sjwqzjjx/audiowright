@@ -260,14 +260,14 @@ fn build_plan(
             description: String::new(),
         });
     }
-    let canon = |n: &str| roster.resolve(n).map(|e| e.name.clone());
+    let canon = |n: &str| cast.resolve(n).map(|e| e.name.clone());
     let require = |n: &str| {
         canon(n).ok_or_else(|| ProjectError::Invalid(format!("找不到角色“{n}”，请重新核对")))
     };
     let rejected: HashSet<String> = decision
         .rejected_characters
         .iter()
-        .filter_map(|n| roster.resolve(n))
+        .filter_map(|n| cast.resolve(n))
         .filter(|e| e.existing_id.is_none())
         .map(|e| e.name.clone())
         .collect();

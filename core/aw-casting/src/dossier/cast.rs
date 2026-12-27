@@ -138,9 +138,28 @@ impl Cast {
         }
         settle_aliases(&mut drafts);
 
+        // 已认出“方块10”“方块J”时，“方块”只是牌名的前半截，不是一类人；
+        // 留着它会把“方块10”当成“某个方块”
+        let named: Vec<String> = people
+            .iter()
+            .filter(|p| p.kind == PersonKind::Person && !p.excluded)
+            .flat_map(|p| std::iter::once(&p.name).chain(&p.aliases))
+            .map(|n| normalize_name(n))
+            .collect();
+        let half = |p: &Person| {
+            let key = normalize_name(&p.name);
+            let coded = |n: &String| {
+                n.strip_prefix(&key).is_some_and(|code| {
+                    !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric())
+                })
+            };
+            !key.is_ascii() && named.iter().any(coded)
+        };
+        let group =
+            |p: &Person| p.kind == PersonKind::Group && p.character_id.is_none() && !half(p);
         let groups: HashSet<String> = people
             .iter()
-            .filter(|p| p.excluded || (p.kind == PersonKind::Group && p.character_id.is_none()))
+            .filter(|p| p.excluded || group(p))
             .flat_map(|p| std::iter::once(&p.name).chain(&p.aliases))
             .map(|n| normalize_name(n))
             .collect();
@@ -256,9 +275,15 @@ impl Cast {
             .filter(|h| h.dismissed)
             .filter_map(|h| Some((names.get(&h.from)?.clone(), names.get(&h.into)?.clone())))
             .collect();
+        let index = NameIndex::new(roster.entries());
+        let people = names
+            .iter()
+            .filter_map(|(id, n)| Some((*id, *index.exact.get(n)?)))
+            .collect();
         Ok(ReviewCast {
+            index,
+            people,
             roster,
-            names,
             locals,
             refused,
             judged,
@@ -333,10 +358,62 @@ fn settle_aliases(drafts: &mut Vec<Draft>) {
     }
 }
 
+/// 名字 → 条目下标，规则与 `Roster::resolve` 相同。
+/// 审核要逐句查全书几万句，不能每句都把上千个角色从头比一遍。
+struct NameIndex {
+    /// 原样的名字。
+    exact: HashMap<String, usize>,
+    /// 规范化的名字；几个条目同名时为空。
+    names: HashMap<String, Option<usize>>,
+    /// 规范化的名字和别名；对应几个条目时为空。
+    keys: HashMap<String, Option<usize>>,
+}
+
+impl NameIndex {
+    fn new(entries: &[RosterEntry]) -> Self {
+        let mut index = Self {
+            exact: HashMap::new(),
+            names: HashMap::new(),
+            keys: HashMap::new(),
+        };
+        for (i, e) in entries.iter().enumerate() {
+            index.exact.entry(e.name.clone()).or_insert(i);
+            index
+                .names
+                .entry(normalize_name(&e.name))
+                .and_modify(|n| *n = None)
+                .or_insert(Some(i));
+            let own: HashSet<String> = std::iter::once(&e.name)
+                .chain(&e.aliases)
+                .map(|n| normalize_name(n))
+                .collect();
+            for k in own {
+                index
+                    .keys
+                    .entry(k)
+                    .and_modify(|n| *n = None)
+                    .or_insert(Some(i));
+            }
+        }
+        index
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        let k = normalize_name(name);
+        if k.is_empty() {
+            return None;
+        }
+        *self.names.get(&k).or_else(|| self.keys.get(&k))?
+    }
+}
+
 /// 审核用的角色表，以及“草稿 → 角色”的对应。
 pub(crate) struct ReviewCast {
+    /// 建好后不再改：`index` 和 `people` 记的是它的下标。
     pub roster: Roster,
-    names: HashMap<i64, String>,
+    index: NameIndex,
+    /// 档案编号 → 条目下标。
+    people: HashMap<i64, usize>,
     locals: HashMap<i64, Vec<(String, String)>>,
     refused: HashSet<(String, String)>,
     /// 整理档案时看过的人（角色名）。
@@ -350,9 +427,15 @@ impl ReviewCast {
 
     /// 这一句判给谁。先按档案编号，改名、合并后仍跟着这个人。
     pub fn speaker(&self, d: &DraftLine) -> Option<&RosterEntry> {
-        let id = d.person_id.and_then(|id| self.names.get(&id));
-        let by_id = id.and_then(|n| self.roster.entries().iter().find(|e| e.name == *n));
-        by_id.or_else(|| self.roster.resolve(d.speaker_name.as_deref()?))
+        let by_id = d.person_id.and_then(|id| self.people.get(&id));
+        by_id
+            .map(|&i| &self.roster.entries()[i])
+            .or_else(|| self.resolve(d.speaker_name.as_deref()?))
+    }
+
+    /// 与 `Roster::resolve` 结果相同，不随角色数变慢。
+    pub fn resolve(&self, name: &str) -> Option<&RosterEntry> {
+        self.index.find(name).map(|i| &self.roster.entries()[i])
     }
 
     pub fn locals_in(&self, chapter: i64) -> &[(String, String)] {
@@ -374,5 +457,97 @@ impl ReviewCast {
             .into_iter()
             .filter(|(a, b)| !refused(a, b))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, aliases: &[&str]) -> RosterEntry {
+        RosterEntry {
+            name: name.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            gender: Gender::Unknown,
+            age: AgeGroup::Unknown,
+            description: String::new(),
+            existing_id: None,
+            first_seen_segment: None,
+            person_id: None,
+        }
+    }
+
+    fn person(id: i64, name: &str, kind: PersonKind) -> Person {
+        Person {
+            id,
+            name: name.into(),
+            kind,
+            aliases: Vec::new(),
+            gender: Gender::Unknown,
+            age: AgeGroup::Unknown,
+            description: String::new(),
+            source: aw_project::PersonSource::Ai,
+            mentions: 9,
+            chapter_count: 1,
+            first_chapter: None,
+            evidence_segment: None,
+            character_id: None,
+            merged_into: None,
+            locked: false,
+            excluded: false,
+            pending: false,
+        }
+    }
+
+    /// 索引只是更快，结果必须和逐个比较一样：重名、共用别名、全角、空名都算。
+    #[test]
+    fn index_answers_like_the_roster() {
+        let roster = Roster::new(vec![
+            entry("陈伶", &["阿伶", "三弟"]),
+            entry("韩蒙", &["三弟", "韩 长官"]),
+            entry("局长〔1-0〕", &[]),
+            entry("８号", &["江勤", "江勤"]),
+            entry("王哥", &["陈伶"]),
+            entry("K", &[]),
+            entry("ｋ", &["老K"]),
+        ]);
+        let index = NameIndex::new(roster.entries());
+        for name in [
+            "陈伶",
+            "阿伶",
+            "三弟",
+            "韩长官",
+            "局长",
+            "局长〔1-0〕",
+            "8号",
+            "江勤",
+            "王哥",
+            "k",
+            "老k",
+            "",
+            " ",
+            "没有这人",
+        ] {
+            let quick = index.find(name).map(|i| &roster.entries()[i]);
+            assert_eq!(quick, roster.resolve(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn half_of_a_code_name_is_not_a_group() {
+        use PersonKind::{Group, Person as One};
+        let people = [
+            person(1, "方块", Group),
+            person(2, "方块10", One),
+            person(3, "警员", Group),
+            person(4, "警员老李", One),
+        ];
+        let cast = Cast::build(Vec::new(), &people, Vec::new());
+        for name in ["方块10", "方块J"] {
+            assert!(!cast.base.is_local(name), "{name}");
+        }
+        for name in ["警员", "警员1"] {
+            assert!(cast.base.is_local(name), "{name}");
+        }
     }
 }

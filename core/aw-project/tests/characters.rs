@@ -56,6 +56,40 @@ fn line(segment_id: i64, key: Option<&str>, emotion: Emotion) -> PlanLine {
     }
 }
 
+/// 台词数和平均把握各自只算自己的台词；没台词的角色是 0 句、没有把握，换走之后归零。
+#[test]
+fn line_counts_and_confidence_belong_to_each_character() {
+    let (_d, p) = open();
+    let add = |name| {
+        p.add_character(name, Gender::Unknown, AgeGroup::Unknown)
+            .unwrap()
+    };
+    let (lin, su, idle) = (add("林舟"), add("苏晴"), add("路人"));
+    let lines = dialogue(&p, 0);
+    p.set_segment_speaker(lines[0].id, lin).unwrap();
+    p.set_segment_speaker(lines[1].id, su).unwrap();
+    p.set_segment_speaker(lines[2].id, lin).unwrap();
+    let conn = rusqlite::Connection::open(p.path().join("project.sqlite")).unwrap();
+    for (i, value) in [0.5, 0.25, 1.0].into_iter().enumerate() {
+        conn.execute(
+            "UPDATE segment SET confidence = ?1 WHERE id = ?2",
+            rusqlite::params![value, lines[i].id],
+        )
+        .unwrap();
+    }
+    let of = |id| {
+        let all = p.characters().unwrap();
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        (c.line_count, c.avg_confidence)
+    };
+    assert_eq!(of(lin), (2, Some(0.75)));
+    assert_eq!(of(su), (1, Some(0.25)));
+    assert_eq!(of(idle), (0, None));
+    p.set_segment_speaker(lines[1].id, lin).unwrap();
+    assert_eq!(of(su), (0, None));
+    assert_eq!(of(lin).0, 3);
+}
+
 #[test]
 fn add_character_rejects_duplicates() {
     let (_d, p) = open();

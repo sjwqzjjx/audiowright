@@ -80,3 +80,55 @@ fn alias_of_same_character_is_not_a_speaker_change() {
     let risks = review_risks(&p).unwrap();
     assert!(risks.is_empty(), "{risks:#?}");
 }
+
+/// 路人插话、标签截错字不必逐条确认；标签写明是另一个人的要排在前面。
+#[test]
+fn only_what_changes_the_result_is_recommended() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::book_from_text(
+        dir.path(),
+        "第一章 开始\n\n林舟怒骂：“走吧。”\n\n苏晴说：“等等我。”\n\n人群里有人喊：“快跑啊！”\n",
+    );
+    let p = Project::open(&path).unwrap();
+    let ch = p.chapters().unwrap()[0].id;
+    let segments = p.segments(ch, 0, 100).unwrap();
+    let ids: Vec<i64> = segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::Dialogue)
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    let roles = ["林舟", "苏晴"].map(|name| DraftCharacter {
+        person_id: None,
+        name: name.into(),
+        aliases: vec![],
+        gender: Gender::Unknown,
+        age: AgeGroup::Unknown,
+        description: String::new(),
+        first_seen_segment: None,
+        merge_into: vec![],
+    });
+    p.create_casting_job("fake", r#""Book""#).unwrap();
+    let mut lines = vec![
+        draft(ids[0], "林舟"),
+        draft(ids[1], "林舟"),
+        draft(ids[2], ""),
+    ];
+    lines[0].rule_candidate = Some("林舟怒".into());
+    lines[1].rule_candidate = Some("苏晴".into());
+    lines[2].speaker_name = None;
+    let at = BatchTarget {
+        chapter_id: ch,
+        epoch: p.chapter_casting_epoch(ch).unwrap(),
+        next_batch: Some(1),
+    };
+    assert!(p.save_casting_batch(&lines, &roles, at).unwrap());
+    p.update_casting_job(CastingState::PendingReview, None, None)
+        .unwrap();
+    let risks = review_risks(&p).unwrap();
+    let seen: Vec<_> = risks
+        .iter()
+        .map(|r| (r.segment_ids[0], r.minor, r.suggestion.as_deref()))
+        .collect();
+    assert_eq!(seen, [(ids[1], false, Some("苏晴")), (ids[2], true, None)]);
+}
