@@ -5,7 +5,7 @@ import AWCore
 import SwiftUI
 
 /// 句子行里的说话人胶囊：角色色板配色；置信度低于 0.8 黄色提示复核；手动改过的带锁。
-/// 点开是菜单：改成某个角色（改后锁定），以及两个批量操作（本章同一说话人的台词、本章同一规则候选的台词）。
+/// 点开选人：只改这一句（改后锁定），或本章同一说话人的台词、本章同一规则候选的台词一起改。
 struct SpeakerCapsule: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -19,26 +19,14 @@ struct SpeakerCapsule: View {
     private var speaker: CharacterInfo? { store.character(segment.characterId) }
     private var low: Bool { !segment.speakerLocked && segment.confidence < Self.lowConfidence }
     private var color: Color { low ? p.amber : p.role(store.colorIndex(of: segment.characterId)) }
-    private var others: [CharacterInfo] { store.characters.filter { $0.id != segment.characterId } }
+
+    /// 改哪些句子。
+    private enum Scope: Hashable { case line, speaker, tag }
+    @State private var open = false
+    @State private var scope = Scope.line
 
     var body: some View {
-        Menu {
-            Section("改成") {
-                ForEach(store.characters, id: \.id) { c in
-                    Button(c.id == segment.characterId ? "✓ \(c.name)" : c.name) { change(to: c.id) }
-                }
-            }
-            if let speaker, !others.isEmpty {
-                Menu("本章所有“\(speaker.name)”的台词改为") {
-                    ForEach(others, id: \.id) { c in Button(c.name) { reassign(from: speaker.id, to: c.id) } }
-                }
-            }
-            if let candidate {
-                Menu("本章写着“\(candidate)”的台词都改为") {
-                    ForEach(store.characters, id: \.id) { c in Button(c.name) { assignPattern(candidate, to: c.id) } }
-                }
-            }
-        } label: {
+        Button { open = true } label: {
             HStack(spacing: 4) {
                 if segment.speakerLocked { Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold)) }
                 Text(speaker?.name ?? "未知").font(.system(size: 12, weight: .semibold)).lineLimit(1)
@@ -49,9 +37,40 @@ struct SpeakerCapsule: View {
             .overlay(Capsule().strokeBorder(color.opacity(low ? 0.8 : 0.35), lineWidth: 1))
             .contentShape(Capsule())
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .buttonStyle(.plain).fixedSize()
         .help(help)
-        .onHover { inside in if inside { loadCandidate() } }
+        .popover(isPresented: $open, arrowEdge: .bottom) { chooser }
+    }
+
+    private var chooser: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Picker("", selection: $scope) {
+                Text("只改这一句").tag(Scope.line)
+                if let speaker { Text("本章所有“\(speaker.name)”的台词").tag(Scope.speaker) }
+                if let candidate { Text("本章写着“\(candidate)”的台词").tag(Scope.tag) }
+            }
+            .pickerStyle(.radioGroup).labelsHidden().font(.system(size: 12))
+            .padding([.horizontal, .top], 10)
+            NameList(choices: NameChoice.characters(store.characters), current: segment.characterId.map(String.init)) { c in
+                open = false
+                guard let id = Int64(c.id) else { return }
+                apply(id)
+            }
+        }
+        .onAppear {
+            scope = .line
+            loadCandidate()
+        }
+    }
+
+    private func apply(_ id: Int64) {
+        switch scope {
+        case .line: change(to: id)
+        case .speaker:
+            if let speaker, speaker.id != id { reassign(from: speaker.id, to: id) }
+        case .tag:
+            if let candidate { assignPattern(candidate, to: id) }
+        }
     }
 
     private var help: String {

@@ -9,7 +9,14 @@ struct CollapsibleSection<Content: View>: View {
     let title: String
     var trailing: String?
     @ViewBuilder var content: () -> Content
-    @State private var open = true
+    @State private var open: Bool
+
+    init(title: String, trailing: String? = nil, startsOpen: Bool = true, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.trailing = trailing
+        self.content = content
+        _open = State(initialValue: startsOpen)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

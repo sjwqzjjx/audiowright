@@ -113,9 +113,10 @@ struct SceneAudition: View {
     }
 
     private func role(_ label: String, _ value: Binding<String>) -> some View {
-        Picker(label, selection: value) {
-            Text("选择角色").tag("")
-            ForEach(casting.availableSpeakers, id: \.self) { Text(casting.reviewNames($0)).tag($0) }
+        HStack(spacing: 4) {
+            Text(label)
+            NamePickButton(title: value.wrappedValue.isEmpty ? "选择角色" : casting.reviewNames(value.wrappedValue),
+                           current: value.wrappedValue, choices: casting.speakerChoices) { value.wrappedValue = $0.id }
         }
     }
 
@@ -124,8 +125,8 @@ struct SceneAudition: View {
         if let name = speakers[row.id], !casting.rejected.contains(name) {
             var dest = name
             var visited = Set<String>()
-            while visited.insert(dest).inserted, let merge = casting.acceptedMerges.first(where: { $0.from == dest }) {
-                dest = merge.into
+            while visited.insert(dest).inserted, let into = casting.mergedInto[dest] {
+                dest = into
             }
             return dest
         }
@@ -196,10 +197,10 @@ struct SceneAudition: View {
             if let boundary = rows.indices.first(where: { $0 > index && data.3.contains(rows[$0].id) }) {
                 end = min(end, boundary - 1)
             }
-            let available = Set(casting.availableSpeakers)
-            let names = selected.compactMap { speakers[$0.id] }.filter(available.contains)
-            a = names.first ?? casting.availableSpeakers.first ?? ""
-            b = names.first { $0 != a } ?? casting.availableSpeakers.first { $0 != a } ?? ""
+            let available = casting.availableSpeakers, known = Set(available)
+            let names = selected.compactMap { speakers[$0.id] }.filter(known.contains)
+            a = names.first ?? available.first ?? ""
+            b = names.first { $0 != a } ?? available.first { $0 != a } ?? ""
         } catch { self.error = CoreErrorText.message(error) }
     }
 }

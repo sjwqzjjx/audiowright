@@ -39,10 +39,8 @@ struct VoiceCreationPane: View {
                     }
                 }
                 if let store = studio.model.project {
-                    Menu("从角色生成描述") {
-                        ForEach(store.characters, id: \.id) { role in
-                            Button(role.name) { draft.fromCharacter(role) }
-                        }
+                    NamePickButton(title: "从角色生成描述", choices: { NameChoice.characters(store.characters) }) { c in
+                        if let role = store.character(Int64(c.id)) { draft.fromCharacter(role) }
                     }
                 }
             }

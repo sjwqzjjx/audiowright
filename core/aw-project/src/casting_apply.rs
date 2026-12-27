@@ -323,12 +323,14 @@ fn write_line(
     manual: bool,
     drafted: bool,
 ) -> Result<bool, ProjectError> {
+    // 全书几万句逐句写：语句都要缓存，带撤销触发器的 UPDATE 编译一次比执行一次还贵
     let row: Option<SegmentRow> = tx
-        .query_row(
+        .prepare_cached(
             "SELECT character_id, emotion, intensity, speaker_locked FROM segment WHERE id = ?1 AND kind = 'Dialogue'",
-            [l.segment_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
+        )?
+        .query_row([l.segment_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
     let Some((old_char, old_e, old_i, false)) = row else {
         if manual {
@@ -351,17 +353,13 @@ fn write_line(
         return Ok(false);
     }
     let Some(new_char) = target else {
-        tx.execute(
-            "UPDATE segment SET confidence = 0 WHERE id = ?1",
-            [l.segment_id],
-        )?;
+        tx.prepare_cached("UPDATE segment SET confidence = 0 WHERE id = ?1")?
+            .execute([l.segment_id])?;
         return Ok(false);
     };
-    let (locked, mode): (bool, String) = tx.query_row(
-        "SELECT emotion_locked,performance FROM segment WHERE id=?1",
-        [l.segment_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (locked, mode): (bool, String) = tx
+        .prepare_cached("SELECT emotion_locked,performance FROM segment WHERE id=?1")?
+        .query_row([l.segment_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let intensity = crate::refine::effective(&mode, l.intensity);
     let changed = Some(new_char) != old_char
         || !locked
@@ -372,7 +370,7 @@ fn write_line(
     } else {
         String::new()
     };
-    tx.execute(
+    tx.prepare_cached(
         &format!(
             "UPDATE segment SET character_id = ?1, emotion = CASE WHEN emotion_locked THEN emotion ELSE ?2 END,
              intensity = CASE WHEN emotion_locked THEN intensity ELSE ?3 END, confidence = ?4,
@@ -381,6 +379,8 @@ fn write_line(
              speaker_source=CASE WHEN ?5 THEN 'manual' ELSE 'casting' END, \
              speaker_locked = ?5{stale} WHERE id = ?6"
         ),
+    )?
+    .execute(
         params![
             new_char,
             l.emotion.as_str(),

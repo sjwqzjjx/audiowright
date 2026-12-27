@@ -7,13 +7,13 @@ import Foundation
 /// 说话人、情绪、单句声音、角色声音、朗读模式。都是同步数据库写，放后台线程。
 extension ProjectStore {
     func character(_ id: Int64?) -> CharacterInfo? {
-        guard let id else { return nil }
-        return characters.first { $0.id == id }
+        guard let id, let row = characterRows[id], row < characters.count else { return nil }
+        return characters[row]
     }
 
     /// 角色在色板里的序号：旁白 0，其余按列表顺序。
     func colorIndex(of characterID: Int64?) -> Int {
-        guard let id = characterID, let i = characters.firstIndex(where: { $0.id == id }) else { return 0 }
+        guard let id = characterID, let i = characterRows[id], i < characters.count else { return 0 }
         return characters[i].isNarrator ? 0 : (i % 9) + 1
     }
 
@@ -29,6 +29,21 @@ extension ProjectStore {
         if narrationMode == .single { return "单人模式不带情绪" }
         if !voiceSupportsEmotion(voiceId: effectiveVoice(segment)) { return "此声音不支持情绪" }
         return nil
+    }
+
+    /// 数当前章每个角色的台词。切章后迟到的结果不要。
+    func countChapterSpeakers() async {
+        guard let chapter = selectedChapterID else {
+            chapterSpeakers = [:]
+            return
+        }
+        let counts = await write { project in
+            let speakers = try project.segments(chapterId: chapter, offset: 0, limit: UInt32.max)
+                .compactMap { $0.kind == .dialogue ? $0.characterId : nil }
+            return Dictionary(speakers.map { ($0, 1) }, uniquingKeysWith: +)
+        }
+        guard let counts, !Task.isCancelled, selectedChapterID == chapter else { return }
+        chapterSpeakers = counts
     }
 
     /// 重新读角色、书的默认声音（应用选角、换成本机声音之后）。

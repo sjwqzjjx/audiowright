@@ -3,7 +3,7 @@
 
 import AWCore
 
-/// “少年”“掌柜”这类称呼每场各算一个人。审核时折叠显示，并可一键让同名的合用一个角色。
+/// “少年”“掌柜”这类称呼每场各算一个人。审核时可一键让同名的合用一个角色。
 enum TemporaryRoles {
     static func isTemporary(_ c: ReviewCharacter) -> Bool { c.existingId == nil && c.name != c.displayName }
 
@@ -15,15 +15,25 @@ enum TemporaryRoles {
             return group.filter { $0.name != keep.name }.map { MergeSuggestion(from: $0.name, into: keep.name) }
         })
     }
+}
 
-    /// 角色库里：名字唯一的照常列，同名的归成一组（按首次出现的顺序）。
-    static func grouped(_ characters: [CharacterInfo]) -> (single: [CharacterInfo], shared: [(name: String, members: [CharacterInfo])]) {
-        let groups = Dictionary(grouping: characters, by: \.name)
-        var seen = Set<String>()
-        let shared = characters.compactMap { c -> (name: String, members: [CharacterInfo])? in
-            guard let all = groups[c.name], all.count > 1, seen.insert(c.name).inserted else { return nil }
-            return (c.name, all)
-        }
-        return (characters.filter { groups[$0.name]?.count == 1 }, shared)
+/// 审核结果的索引，只在读到新结果时算一次。
+struct ReviewRows {
+    let names: ReviewNames
+    let byName: [String: ReviewCharacter]
+    /// 只属于一个角色的别名（草稿里可能还是改名前或合并前的名字）。
+    private let byAlias: [String: ReviewCharacter]
+    /// 同名称呼合用一个角色时的合并。
+    let shared: Set<MergeSuggestion>
+
+    init(_ review: CastingReview?, chapters: [ChapterInfo]) {
+        let all = review?.characters ?? []
+        names = ReviewNames(all, chapters: chapters)
+        byName = Dictionary(all.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        let aliases = all.flatMap { c in Set(c.aliases).map { ($0, Optional(c)) } }
+        byAlias = Dictionary(aliases, uniquingKeysWith: { _, _ in nil }).compactMapValues { $0 }
+        shared = TemporaryRoles.merges(all)
     }
+
+    func character(_ name: String) -> ReviewCharacter? { byName[name] ?? byAlias[name] }
 }

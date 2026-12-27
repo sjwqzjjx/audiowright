@@ -5,7 +5,7 @@ import AWCore
 import SwiftUI
 
 /// 检查器 · 选角：任务卡（开始 / 暂停 / 续跑、进度、最近台词、引擎与预计用时）、
-/// 待审核（新角色、合并建议，逐条取舍，“全部应用”）、角色表（换声音、用真实台词试听）。
+/// 待审核（疑点、合并建议、“全部应用”）、本章角色、全书人物、本书角色库。
 struct CastingPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -15,13 +15,8 @@ struct CastingPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             CollapsibleSection(title: "选角任务", trailing: phaseText) { JobCard(store: store, casting: casting) }
-            if casting.dossier.ready {
-                CollapsibleSection(title: "全书人物", trailing: "\(casting.dossier.people.count)") {
-                    DossierPanel(store: store, casting: casting)
-                }
-            }
             if casting.phase == .review, let review = casting.review {
-                CollapsibleSection(title: "待审核", trailing: "\(review.characters.count) 个角色") {
+                CollapsibleSection(title: "待审核", trailing: "\(casting.recommended.count) 处建议看") {
                     ReviewPanel(store: store, casting: casting, review: review)
                 }
             }
@@ -29,7 +24,13 @@ struct CastingPanel: View {
                 Button("声音库里没有能自动分配的声音，去添加", systemImage: "waveform.badge.plus") { model.go(.voices) }
                     .buttonStyle(.link)
             }
-            CollapsibleSection(title: "本书角色库", trailing: "\(store.characters.count)") { CharacterList(store: store) }
+            ChapterCastSection(store: store, casting: casting)
+            if casting.dossier.ready {
+                CollapsibleSection(title: "全书人物", trailing: "\(casting.dossier.people.count)", startsOpen: false) {
+                    DossierPanel(store: store, casting: casting)
+                }
+            }
+            CastLibrarySection(store: store, casting: casting)
         }
     }
 
@@ -154,7 +155,7 @@ private struct JobCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(casting.recent.enumerated()), id: \.offset) { _, line in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(line.speaker).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.text2)
+                        Text(ReviewNames.plain(line.speaker)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.text2)
                             .frame(width: 44, alignment: .leading).lineLimit(1)
                         Text(line.text).font(.system(size: 11.5)).foregroundStyle(p.text3).lineLimit(1)
                     }
@@ -177,6 +178,9 @@ private struct ReviewPanel: View {
     let review: CastingReview
     @State private var showRerun = false
     @State private var reviewScene = false
+    /// 用户没点过时，条数不多才默认展开。
+    @State private var showMerges: Bool?
+    private static let briefMerges = 12
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -190,7 +194,7 @@ private struct ReviewPanel: View {
                         Button("确认重选", role: .destructive) { Task { await model.rerunCastingChapter() } }
                     }
             }
-            if !casting.risks.isEmpty { RiskPanel(casting: casting) }
+            if !casting.risks.isEmpty { RiskPanel(store: store, casting: casting) }
             if casting.previousSwap != nil {
                 Button("撤销上次整段决定") { casting.undoSwap() }
             }
@@ -202,29 +206,21 @@ private struct ReviewPanel: View {
                 }
                 .help("应用后建进角色列表并自动配声音；撤销全部指向它的纠正后自动去掉")
             }
-            ForEach(review.characters.filter { !TemporaryRoles.isTemporary($0) }, id: \.name) { c in row(c) }
-            TemporaryRolesSection(casting: casting, characters: review.characters.filter(TemporaryRoles.isTemporary)) { row($0) }
+            if !casting.sorted.shared.isEmpty {
+                Toggle("同名称呼合用一个角色", isOn: Binding(get: { casting.sharesTitles },
+                                                      set: { _ in casting.toggleSharedTitles() }))
+                    .toggleStyle(.checkbox).font(.system(size: 12))
+                    .help("例如各章的“少年”都用同一个角色和声音。不勾选时每场各算一个人")
+            }
             if !review.mergeSuggestions.isEmpty {
-                Text("合并建议").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 4)
                 if let notice = casting.mergeNotice {
                     Text(notice).font(.system(size: 11.5)).foregroundStyle(p.amber).fixedSize(horizontal: false, vertical: true)
                 }
-                if casting.safeMerges.count < review.mergeSuggestions.count {
-                    Text("全部应用会跳过多目标、循环、影响人工纠正，以及可能是化名或证据不足的建议。要指定去向，请逐项选择后点“应用所选”。")
-                        .font(.system(size: 11.5)).foregroundStyle(p.amber)
+                DisclosureGroup("合并建议 · \(review.mergeSuggestions.count) 条", isExpanded: Binding(
+                    get: { showMerges ?? (review.mergeSuggestions.count <= Self.briefMerges) }, set: { showMerges = $0 })) {
+                    LazyVStack(alignment: .leading, spacing: 8) { merges(review) }.padding(.top, 6)
                 }
-                let names = casting.reviewNames
-                ForEach(review.mergeSuggestions, id: \.self) { m in
-                    Toggle(isOn: Binding(get: { casting.acceptedMerges.contains(m) }, set: { _ in casting.toggleMerge(m) })) {
-                        Text(names.merge(m)).font(.system(size: 12))
-                    }
-                    .toggleStyle(.checkbox)
-                    .disabled(casting.prohibited.contains(m) || casting.rejected.contains(m.from) || casting.rejected.contains(m.into)
-                              || casting.corrections.values.contains(m.from))
-                    Button(casting.prohibited.contains(m) ? "允许合并" : "本次禁止合并") {
-                        casting.toggleProhibition(m)
-                    }.buttonStyle(.link).controlSize(.small)
-                }
+                .font(.system(size: 12)).foregroundStyle(p.text2)
             }
             if review.unknownLines > 0 {
                 Text("\(review.unknownLines) 句未识别。未纠正的句子保留原说话人和表演。").font(.system(size: 11.5)).foregroundStyle(p.text3)
@@ -254,33 +250,22 @@ private struct ReviewPanel: View {
         .disabled(casting.applying)
     }
 
-    private func row(_ c: ReviewCharacter) -> some View {
-        let isNew = c.existingId == nil
-        let kept = !casting.rejected.contains(c.name)
-        return HStack(alignment: .top, spacing: 8) {
-            if isNew {
-                Toggle("", isOn: Binding(get: { kept }, set: { _ in casting.toggleReject(c.name) }))
-                    .toggleStyle(.checkbox).labelsHidden().help(kept ? "保留这个新角色" : "不要这个角色")
+    @ViewBuilder private func merges(_ review: CastingReview) -> some View {
+        if casting.safeMerges.count < review.mergeSuggestions.count {
+            Text("全部应用会跳过多目标、循环、影响人工纠正，以及可能是化名或证据不足的建议。要指定去向，请逐项选择后点“应用所选”。")
+                .font(.system(size: 11.5)).foregroundStyle(p.amber)
+        }
+        let names = casting.reviewNames
+        ForEach(review.mergeSuggestions, id: \.self) { m in
+            Toggle(isOn: Binding(get: { casting.acceptedMerges.contains(m) }, set: { _ in casting.toggleMerge(m) })) {
+                Text(names.merge(m)).font(.system(size: 12))
             }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(c.displayName).font(.system(size: 12.5, weight: .semibold)).strikethrough(!kept)
-                    if isNew { Text("新").font(.system(size: 10, weight: .bold)).foregroundStyle(p.accent) }
-                    Text("\(c.lineCount) 句").font(.system(size: 11).monospacedDigit()).foregroundStyle(p.text3)
-                }
-                Text([c.gender.label, c.age.label, c.description].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 11)).foregroundStyle(p.text3).lineLimit(2)
-            }
-            Spacer(minLength: 4)
-            if let sample = c.sampleSegmentId {
-                AuditionButton(isPlaying: model.voicePreview.playingID == "review-\(c.name)", size: 26,
-                               help: "用 \(c.displayName) 的一句台词试听") {
-                    let voice = casting.localVoice(for: c.name)
-                    casting.hear([c.name: voice])
-                    Task { await CharacterVoices.audition(model: model, store: store, segmentID: sample, voiceID: voice,
-                                                          key: "review-\(c.name)") }
-                }
-            }
+            .toggleStyle(.checkbox)
+            .disabled(casting.prohibited.contains(m) || casting.rejected.contains(m.from) || casting.rejected.contains(m.into)
+                      || casting.corrections.values.contains(m.from))
+            Button(casting.prohibited.contains(m) ? "允许合并" : "本次禁止合并") {
+                casting.toggleProhibition(m)
+            }.buttonStyle(.link).controlSize(.small)
         }
     }
 }
@@ -288,19 +273,67 @@ private struct ReviewPanel: View {
 /// 一次只展开一个引号单元，前后文只读。应用时整组纠正和锁定。
 private struct RiskPanel: View {
     @Environment(\.palette) private var p
+    let store: ProjectStore
     let casting: CastingStore
     @Environment(AppModel.self) private var model
     @State private var index = 0
-    @State private var audition = false
+    @State private var all = false
+    @State private var wholeBook = false
+    /// 正在整段对照的疑点。换章后疑点卡会换掉，窗口不能跟着关。
+    @State private var comparing: CastingRisk?
     @State private var adding = false
 
     var body: some View {
-        let count = casting.risks.count
+        let chapter = store.selectedChapterID
+        let within = { (list: [CastingRisk]) in wholeBook ? list : list.filter { $0.chapterId == chapter } }
+        let recommended = within(casting.recommended), every = within(casting.risks)
+        let list = all ? every : recommended
+        VStack(alignment: .leading, spacing: 8) {
+            Text("不看也可以直接应用，应用后在正文里点名字随时能改。").foregroundStyle(p.text3)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("", selection: $all) {
+                Text("建议看 \(recommended.count)").tag(false)
+                Text("全部 \(every.count)").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .help("其余多是路人插话，或只露一两面的人")
+            HStack {
+                Toggle("显示全书的疑点", isOn: $wholeBook).toggleStyle(.checkbox)
+                Spacer()
+                if !wholeBook, let next = nextChapter {
+                    Button("下一个要看的章") { Task { await casting.locate(next) } }.buttonStyle(.link)
+                        .help(next.chapter)
+                }
+            }
+            if list.isEmpty {
+                Text(wholeBook ? "没有建议核对的疑点。" : "这一章没有要看的疑点。").foregroundStyle(p.text3)
+            } else { card(list) }
+        }
+        .font(.system(size: 12)).controlSize(.small)
+        .sheet(isPresented: Binding(get: { comparing != nil }, set: { if !$0 { comparing = nil } })) {
+            if let risk = comparing {
+                SceneAudition(casting: casting, chapter: risk.chapterId, focus: risk.segmentIds.first)
+            }
+        }
+        .onChange(of: all) { index = 0 }
+        .onChange(of: wholeBook) { index = 0 }
+        .onChange(of: wholeBook ? nil : store.selectedChapterID) { index = 0 }
+    }
+
+    /// 当前章之后第一处建议看的疑点；后面没有了就从头找。
+    private var nextChapter: CastingRisk? {
+        let order = Dictionary(store.chapters.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let here = store.selectedChapterID.flatMap { order[$0] } ?? -1
+        let others = casting.recommended.compactMap { r in order[r.chapterId].map { (at: $0, risk: r) } }.filter { $0.at != here }
+        return (others.filter { $0.at > here }.min { $0.at < $1.at } ?? others.min { $0.at < $1.at })?.risk
+    }
+
+    @ViewBuilder private func card(_ list: [CastingRisk]) -> some View {
+        let count = list.count
         if count > 0 {
             let position = min(index, count - 1)
-            let risk = casting.risks[position]
+            let risk = list[position]
             let correction = risk.segmentIds.first.flatMap { casting.corrections[$0] }
-            let names = casting.availableSpeakers
             let shown = casting.reviewNames
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -317,11 +350,8 @@ private struct RiskPanel: View {
                 if !risk.after.isEmpty { Text(risk.after).foregroundStyle(p.text3).lineLimit(3) }
                 Text("原判断 · \(risk.speaker.map { shown($0) } ?? "未知")")
                 HStack {
-                    Button("整段对照") { audition = true }
-                        .sheet(isPresented: $audition) {
-                            SceneAudition(casting: casting, chapter: risk.chapterId, focus: risk.segmentIds.first)
-                        }
-                    if let original = risk.speaker, names.contains(original), correction == nil {
+                    Button("整段对照") { comparing = risk }
+                    if let original = risk.speaker, casting.isSpeaker(original), correction == nil {
                         Button("冻结原判断") { casting.correct(risk, to: original) }
                     }
                 }
@@ -329,18 +359,18 @@ private struct RiskPanel: View {
                     if let speaker = correction ?? risk.speaker { listen(speaker, risk) }
                     if let other = risk.suggestion, other != (correction ?? risk.speaker) { listen(other, risk) }
                 }
-                Menu(correction.map { "应用后锁定 · \(shown($0))" } ?? "确认或改选说话人") {
+                NamePickButton(title: correction.map { "应用后锁定 · \(shown($0))" } ?? "确认或改选说话人",
+                               current: correction ?? risk.speaker, choices: casting.speakerChoices) { c in
+                    casting.correct(risk, to: c.id)
+                }
+                HStack {
                     if correction != nil { Button("撤销纠正") { casting.correct(risk, to: nil) } }
-                    ForEach(names, id: \.self) { name in
-                        Button(shown(name)) { casting.correct(risk, to: name) }
-                    }
-                    Divider()
                     Button("新增角色…") { adding = true }
                 }
                 if adding {
                     NewCharacterForm(casting: casting, risk: risk) { adding = false }.id(risk.segmentIds)
                 }
-                if let name = risk.suggestion, names.contains(name), name != correction {
+                if let name = risk.suggestion, casting.isSpeaker(name), name != correction {
                     Button("按标签改为“\(shown(name))”") { casting.correct(risk, to: name) }
                 }
             }
@@ -396,139 +426,5 @@ private struct CastingStatistics: View {
                 if let ms = m.firstChapterAudibleMs { Text("到首章就绪 \(Format.duration(ms: ms))") }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.font(.system(size: 11.5).monospacedDigit())
-    }
-}
-
-// MARK: - 角色表
-
-private struct CharacterList: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.palette) private var p
-    let store: ProjectStore
-    @State private var renaming: Int64?
-
-    var body: some View {
-        if store.characters.isEmpty {
-            Text("还没有角色。选角之后这里列出识别出的角色和他们的声音。").font(.system(size: 12)).foregroundStyle(p.text3)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            let groups = TemporaryRoles.grouped(store.characters)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(groups.single, id: \.id) { c in row(c) }
-                ForEach(groups.shared, id: \.name) { group in
-                    DisclosureGroup("\(group.name) · \(group.members.count) 个同名角色") {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(group.members, id: \.id) { c in row(c) }
-                        }
-                        .padding(.top, 6)
-                    }
-                    .font(.system(size: 12.5))
-                }
-            }
-        }
-    }
-
-    /// “女 · 青年”；都不知道时 nil。
-    static func traits(_ c: CharacterInfo) -> String? {
-        let parts = [c.gender.label, c.age.label].filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private func row(_ c: CharacterInfo) -> some View {
-        let voice = VoiceCatalog.option(c.shownVoiceID(book: store.voiceID))
-        let key = "char-\(c.id)"
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                VoiceBall(color: p.role(store.colorIndex(of: c.id)), size: 12)
-                Text(c.name).font(.system(size: 12.5, weight: .semibold))
-                if !c.isNarrator {
-                    Button { renaming = renaming == c.id ? nil : c.id } label: {
-                        Text("改名").font(.system(size: 11, weight: .medium)).foregroundStyle(p.accent)
-                            .fixedSize().frame(height: 20).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).help("全书一起改名")
-                    .accessibilityLabel("给\(c.name)全书改名")
-                }
-                if let traits = Self.traits(c) {
-                    Text(traits).font(.system(size: 11)).foregroundStyle(p.text3).help("AI 推断的性别和年龄段")
-                }
-                // 旁白不按台词计数（旁白句不归到角色），不显示“0 句”
-                if !c.isNarrator {
-                    Text("\(c.lineCount) 句").font(.system(size: 11).monospacedDigit()).foregroundStyle(p.text3)
-                }
-                Spacer()
-                if !c.isNarrator, let confidence = c.avgConfidence {
-                    Text("置信 \(Int((confidence * 100).rounded()))%").font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(confidence < 0.6 ? p.amber : p.text3)
-                        .help("AI 判给这个角色的台词的平均把握；偏低时建议逐句检查说话人")
-                }
-            }
-            if renaming == c.id {
-                if let reason = model.renameBlockedReason {
-                    Text(reason).font(.system(size: 11)).foregroundStyle(p.amber)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    RenameCharacterForm(character: c) { renaming = nil }
-                }
-            }
-            HStack(spacing: 6) {
-                DropdownField(title: c.isNarrator || c.voiceId != nil ? voice.name : "跟随旁白（\(voice.name)）",
-                              ball: p.role(voice.colorIndex),
-                              items: VoiceCatalog.fixedChoices(language: store.summary.language),
-                              group: \.group, label: { "\($0.name) · \($0.detail)" }) { v in
-                    Task {
-                        await model.previewSwitch(c.isNarrator ? .narrator(voiceId: v.id)
-                                                  : .character(characterId: c.id, voiceId: v.id))
-                    }
-                }
-                .disabled(VoiceCatalog.fixedChoices(language: store.summary.language).isEmpty)
-                let held = model.renderer?.isHeldForCasting == true
-                AuditionButton(isPlaying: model.voicePreview.playingID == key, size: 30,
-                               help: voice.isCloud ? "云端声音不能在本机试听"
-                                   : held ? "选角进行中，暂时不能试听" : "用 \(c.name) 的一句台词试听") {
-                    Task {
-                        let sample = await store.write { try $0.characterSampleSegment(characterId: c.id) }
-                        guard let id = sample.flatMap({ $0 }) else {
-                            model.voicePreview.toggle(voiceID: voice.id, language: store.summary.language, key: key)
-                            return
-                        }
-                        await CharacterVoices.audition(model: model, store: store, segmentID: id, voiceID: voice.id, key: key)
-                    }
-                }
-                .disabled(voice.isCloud || held)
-            }
-        }
-    }
-}
-
-/// 角色试听：取这句台词的朗读文本，用指定声音合成。
-@MainActor
-enum CharacterVoices {
-    static func audition(model: AppModel, store: ProjectStore, segmentID: Int64, voiceID: String, key: String) async {
-        let text = await store.write { try $0.segment(id: segmentID).textSpoken }
-        model.voicePreview.toggle(voiceID: voiceID, language: store.summary.language, text: text, key: key)
-    }
-
-}
-
-extension Gender {
-    var label: String {
-        switch self {
-        case .male: "男"
-        case .female: "女"
-        case .unknown: ""
-        }
-    }
-}
-
-extension AgeGroup {
-    var label: String {
-        switch self {
-        case .child: "儿童"
-        case .young: "青年"
-        case .adult: "中年"
-        case .elder: "老年"
-        case .unknown: ""
-        }
     }
 }

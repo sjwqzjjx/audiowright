@@ -40,10 +40,10 @@ impl Project {
     pub fn characters(&self) -> Result<Vec<CharacterInfo>, ProjectError> {
         let mut stmt = self.conn.prepare(
             "SELECT k.id, k.name, k.aliases_json, k.gender, k.age, k.description, k.is_narrator, k.voice_id, \
-                    k.line_count, \
-                    (SELECT AVG(s.confidence) FROM segment s \
-                      WHERE s.character_id = k.id AND s.kind = 'Dialogue') \
-             FROM character k WHERE k.book_id = ?1 ORDER BY k.is_narrator DESC, k.line_count DESC, k.id",
+                    k.line_count, a.confidence \
+             FROM character k LEFT JOIN (SELECT character_id, AVG(confidence) AS confidence FROM segment \
+                  WHERE kind = 'Dialogue' GROUP BY character_id) a ON a.character_id = k.id \
+             WHERE k.book_id = ?1 ORDER BY k.is_narrator DESC, k.line_count DESC, k.id",
         )?;
         let rows = stmt.query_map([self.book_id], |r| {
             Ok(CharacterInfo {
@@ -250,14 +250,17 @@ pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// 按台词句重算本书每个角色的 line_count。
+/// 按台词句重算本书每个角色的 line_count。台词表只扫一遍：角色上千时逐个去数要几十秒。
 pub(crate) fn refresh_line_counts(
     tx: &rusqlite::Transaction<'_>,
     book_id: i64,
 ) -> Result<(), ProjectError> {
     tx.execute(
-        "UPDATE character SET line_count = (SELECT COUNT(*) FROM segment s \
-         WHERE s.character_id = character.id AND s.kind = 'Dialogue') WHERE book_id = ?1",
+        "WITH counted AS MATERIALIZED (SELECT character_id, COUNT(*) AS n FROM segment \
+             WHERE kind = 'Dialogue' GROUP BY character_id) \
+         UPDATE character SET line_count = \
+             COALESCE((SELECT n FROM counted WHERE character_id = character.id), 0) \
+         WHERE book_id = ?1",
         [book_id],
     )?;
     Ok(())

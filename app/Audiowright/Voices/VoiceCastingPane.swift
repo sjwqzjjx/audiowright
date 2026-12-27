@@ -112,10 +112,7 @@ struct VoiceCastingPane: View {
                               items: choices, group: \.group, label: { "\($0.name) · \($0.detail)" }) { voice = $0.id }
             }
             HStack {
-                Picker("指定角色", selection: $role) {
-                    Text("旁白").tag(Int64?.none)
-                    ForEach(roles, id: \.id) { Text($0.name).tag(Optional($0.id)) }
-                }
+                RolePicker(label: "指定角色", none: "旁白", roles: roles, selection: $role)
                 Button("预览角色换声") {
                     Task {
                         await model.previewSwitch(role.map { .character(characterId: $0, voiceId: voice) }

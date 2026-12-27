@@ -23,6 +23,27 @@ pub struct ReviewRisk {
     pub speaker: Option<String>,
     pub suggestion: Option<String>,
     pub reason: String,
+    /// 不看也行：不处理也不会念错人，或只影响露一两面的人。界面默认不列。
+    pub minor: bool,
+}
+
+const LOW: &str = "把握较低";
+/// 把握不高于这个数，判给有名有姓的常见角色时建议核对。
+const SHAKY: f32 = 0.5;
+/// 台词达到这么多句的才算常见角色。
+const REGULAR_LINES: usize = 10;
+
+/// 说话标签截到的词就是判定的这个人，只是多带或少带了几个字（“周主管怒”“一旁的末角”“刺客〔805-0〕”）。
+fn same_person(rule: &str, speaker: &str) -> bool {
+    let rule = normalize_name(rule);
+    let speaker = normalize_name(crate::display_name(speaker));
+    if speaker.is_empty() || rule.is_empty() {
+        return false;
+    }
+    // 名字后面多出两个字以上的多半是另一个人（“周主管的秘书”“陈伶母亲”）
+    let trailing = |(_, tail): (&str, &str)| tail.chars().count() <= 1;
+    rule.rsplit_once(speaker.as_str()).is_some_and(trailing)
+        || (rule.chars().count() > 1 && speaker.ends_with(&rule))
 }
 
 fn addresses_self(text: &str, name: &str) -> bool {
@@ -63,7 +84,6 @@ impl<'a> LocalNames<'a> {
 
 pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> {
     let cast = ReviewCast::load(project)?;
-    let roster = &cast.roster;
     let drafts: HashMap<_, _> = project
         .casting_drafts()?
         .into_iter()
@@ -74,8 +94,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
     }
     // 后续批可能把名字并成某个角色的别名：比较、计数一律按归一后的角色名。
     let canon = |name: &str| {
-        roster
-            .resolve(name)
+        cast.resolve(name)
             .map_or_else(|| normalize_name(name), |e| normalize_name(&e.name))
     };
     let mut counts = HashMap::new();
@@ -140,9 +159,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
             let speaker = speaker.as_deref();
             let who = speaker.map(canon);
             let rule = d.rule_candidate.as_deref();
-            let suggestion = rule
-                .and_then(|n| roster.resolve(n))
-                .map(|r| r.name.as_str());
+            let suggestion = rule.and_then(|n| cast.resolve(n)).map(|r| r.name.as_str());
             let previous = last.replace((l.para, who.clone(), d.batch_no));
             let locked_conflict = l
                 .segment_ids
@@ -152,7 +169,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                     id.is_none()
                         || *id
                             != speaker
-                                .and_then(|n| roster.resolve(n))
+                                .and_then(|n| cast.resolve(n))
                                 .and_then(|e| e.existing_id)
                 });
             let note = notes.remove(&ids);
@@ -162,12 +179,12 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                     "同一引号内与已锁定的说话人不一致，仅可调整未锁定部分".to_string(),
                 ),
                 None => (0, "说话人未知".to_string()),
-                Some(_) if rule.is_some_and(|c| Some(canon(c)) != who) => {
+                Some(n) if rule.is_some_and(|c| Some(canon(c)) != who && !same_person(c, n)) => {
                     (1, format!("与说话标签冲突 · {}", rule.unwrap_or_default()))
                 }
                 Some(n)
                     if addresses_self(&l.text, n)
-                        || roster.resolve(n).is_some_and(|e| {
+                        || cast.resolve(n).is_some_and(|e| {
                             e.aliases.iter().any(|a| addresses_self(&l.text, a))
                         }) =>
                 {
@@ -194,7 +211,7 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                         crate::display_name(n)
                     ),
                 ),
-                _ if d.confidence < 0.8 => (4, format!("把握较低 · {:.0}%", d.confidence * 100.0)),
+                _ if d.confidence < 0.8 => (4, format!("{LOW} · {:.0}%", d.confidence * 100.0)),
                 Some(_)
                     if who.as_ref().and_then(|w| counts.get(w)) == Some(&ids.len())
                         && rule.is_none() =>
@@ -204,6 +221,19 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                 // 已消除的冲突仍可供人查看，排在待处理风险之后。
                 _ if note.is_some() => (6, String::new()),
                 _ => continue,
+            };
+            let lines_of = who.as_ref().and_then(|w| counts.get(w)).copied();
+            let regular = lines_of.unwrap_or_default() >= REGULAR_LINES;
+            let minor = match priority {
+                0 if locked_conflict => false,
+                // 路人插话、省略号、加引号的词：应用后不改动说话人。标签写明是谁的才值得看
+                0 => suggestion.is_none(),
+                // 标签截到的不是名单里的人，多半是截错了字
+                1 => suggestion.is_none(),
+                2 => false,
+                3 => !regular,
+                4 => !regular || (reason.starts_with(LOW) && d.confidence > SHAKY),
+                _ => true,
             };
             if let Some(note) = note {
                 if !reason.is_empty() {
@@ -232,10 +262,36 @@ pub fn review_risks(project: &Project) -> Result<Vec<ReviewRisk>, ProjectError> 
                         .filter(|n| Some(*n) != speaker)
                         .map(str::to_owned),
                     reason,
+                    minor,
                 },
             ));
         }
     }
-    risks.sort_by_key(|(p, _)| *p);
+    risks.sort_by_key(|(p, r)| (r.minor, *p));
     Ok(risks.into_iter().map(|(_, r)| r).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_person;
+
+    #[test]
+    fn a_longer_name_after_the_label_is_someone_else() {
+        for (rule, speaker) in [
+            ("周主管怒", "周主管"),
+            ("一旁的末角", "末角"),
+            ("刺客", "刺客〔805-0〕"),
+            ("主管", "周主管"),
+        ] {
+            assert!(same_person(rule, speaker), "{rule} / {speaker}");
+        }
+        for (rule, speaker) in [
+            ("周主管的秘书", "周主管"),
+            ("陈伶母亲", "陈伶"),
+            ("陈伶", "陈伶母亲"),
+            ("", "陈伶"),
+        ] {
+            assert!(!same_person(rule, speaker), "{rule} / {speaker}");
+        }
+    }
 }

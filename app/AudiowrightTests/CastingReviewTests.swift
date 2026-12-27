@@ -122,7 +122,7 @@ final class CastingReviewTests: XCTestCase {
         XCTAssertNil(casting.mergeNotice)
         let line = try XCTUnwrap(store.segments.first { $0.kind == .dialogue })
         let risk = CastingRisk(chapterId: line.chapterId, chapterEpoch: 0, chapter: "", segmentIds: [line.id], text: line.textRaw,
-                               before: "", after: "", speaker: nil, suggestion: nil, reason: "")
+                               before: "", after: "", speaker: nil, suggestion: nil, reason: "", minor: false)
         casting.correct(risk, to: "张三")
         XCTAssertTrue(casting.acceptedMerges.isEmpty)
         XCTAssertEqual(casting.mergeNotice, "已取消“张三”并入“\(merge.into)”的合并，因为你把台词改给了“张三”")
@@ -189,6 +189,44 @@ final class CastingReviewTests: XCTestCase {
     }
 
     /// 审核界面显示 displayName；局部称谓（内部键带〔章-批〕）并进同名角色时说明清楚，决定仍用内部键。
+    /// 上千个角色时只直接列出常见的；选人列表按台词数排，能搜索。
+    func testLibraryFiltersWholeBookAndNamesCanBeSearched() {
+        func character(_ name: String, _ lines: UInt32, display: String? = nil, existing: Int64? = nil) -> ReviewCharacter {
+            ReviewCharacter(name: name, displayName: display ?? name, aliases: [], gender: .male, age: .adult, description: "",
+                            existingId: existing, lineCount: lines, sampleSegmentId: nil)
+        }
+        let all = [character("陈伶", 900), character("路人甲", 1), character("旧角色", 2, existing: 3),
+                   character("男人〔5-0〕", 30, display: "男人"), character("男人〔6-0〕", 4, display: "男人")]
+        let rows = ReviewRows(CastingReview(characters: all, mergeSuggestions: [], doubtfulMerges: [], unknownLines: 0), chapters: [])
+        XCTAssertEqual(rows.shared, [MergeSuggestion(from: "男人〔6-0〕", into: "男人〔5-0〕")])
+
+        func role(_ id: Int64, _ name: String, _ lines: UInt32, narrator: Bool = false, aliases: [String] = []) -> CharacterInfo {
+            CharacterInfo(id: id, name: name, aliases: aliases, gender: .unknown, age: .unknown, description: "",
+                          isNarrator: narrator, voiceId: nil, lineCount: lines, avgConfidence: nil)
+        }
+        let old = role(3, "旧角色", 2, aliases: ["老九"]), narrator = role(1, "旁白", 0, narrator: true)
+        let library = CastLibrary(characters: [narrator, old], review: all)
+        XCTAssertEqual(library.matching(.all).map(\.name), ["旁白", "陈伶", "男人", "男人", "旧角色", "路人甲"],
+                       "旁白最前，其余按台词多少；书里已有的不重复列")
+        XCTAssertEqual(library.matching(.main).map(\.name), ["旁白", "陈伶"])
+        XCTAssertEqual(library.matching(.minor).map(\.name), ["旧角色", "路人甲"])
+        XCTAssertEqual(library.matching(.shared).map(\.name), ["男人", "男人"])
+        XCTAssertEqual(library.matching(.all, "老九").map(\.name), ["旧角色"], "别名也能搜到")
+
+        // 本章角色：只数当前章，未知的审核名不列
+        let drafted = ChapterRole.drafted(["陈伶", "旧角色", "老九", "没有这个人"]) { name in
+            name == "老九" || name == "旧角色" ? .role(old) : rows.character(name).map(CastEntry.found)
+        }
+        XCTAssertEqual(drafted.map(\.entry), [.role(old), .found(all[0])])
+        XCTAssertEqual(drafted.map(\.lines), [2, 1])
+        XCTAssertEqual(ChapterRole.applied([3: 5, 99: 1]) { $0 == 3 ? old : nil }.map(\.lines), [5], "已删除的角色不列")
+
+        let choices = ["小陈", "陈伶", "韩蒙"].map { NameChoice(id: $0, name: $0) }
+        XCTAssertEqual(NameChoice.matching("陈", in: choices).map(\.name), ["陈伶", "小陈"])
+        XCTAssertEqual(NameChoice.matching(" ", in: choices), choices)
+        XCTAssertTrue(NameChoice.matching("王", in: choices).isEmpty)
+    }
+
     func testReviewNamesShowDisplayNameButKeepKeys() async throws {
         func character(_ name: String, _ display: String) -> ReviewCharacter {
             ReviewCharacter(name: name, displayName: display, aliases: [], gender: .male, age: .adult, description: "",
@@ -197,6 +235,8 @@ final class CastingReviewTests: XCTestCase {
         let names = ReviewNames([character("师父〔12-3〕", "师父"), character("师父", "师父"), character("林冲", "林冲")])
         XCTAssertEqual(names("师父〔12-3〕"), "师父")
         XCTAssertEqual(names("旁白"), "旁白", "不在审核角色里的原样显示")
+        XCTAssertEqual(ReviewNames.plain("男人〔5-0〕"), "男人", "正文里不显示内部编号")
+        XCTAssertEqual(ReviewNames.plain("组合〔甲〕"), "组合〔甲〕", "不是内部编号的括号保留")
         XCTAssertEqual(names.merge(MergeSuggestion(from: "师父〔12-3〕", into: "师父")), "第 12 章第 4 批的“师父”并进同名角色“师父”",
                        "没有章节表时按内部章号显示，批次从 1 数")
         XCTAssertEqual(names.merge(MergeSuggestion(from: "师父〔12-3〕", into: "林冲")), "把“师父”并进“林冲”")

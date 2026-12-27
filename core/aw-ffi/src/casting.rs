@@ -165,6 +165,8 @@ pub struct CastingRisk {
     pub speaker: Option<String>,
     pub suggestion: Option<String>,
     pub reason: String,
+    /// 不看也行：界面默认不列。
+    pub minor: bool,
 }
 
 /// 只汇总数值。用量缺失保留空值，重试时间包含在对应阶段中。
@@ -626,6 +628,7 @@ impl Project {
                 speaker: r.speaker,
                 suggestion: r.suggestion,
                 reason: r.reason,
+                minor: r.minor,
             })
             .collect())
     }

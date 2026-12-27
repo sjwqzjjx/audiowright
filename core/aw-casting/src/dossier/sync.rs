@@ -214,6 +214,7 @@ fn write_back(project: &Project) -> Result<(), ProjectError> {
         else {
             continue;
         };
+        // 前一条可能刚改过名，每次重新读
         let roles = roles(project)?;
         let Some(c) = roles.iter().find(|c| c.id == id) else {
             continue;
