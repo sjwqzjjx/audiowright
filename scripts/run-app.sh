@@ -3,7 +3,7 @@
 # 启动本地构建的声剧坊 App。
 #   scripts/run-app.sh            直接启动已构建的 Release 版
 #   scripts/run-app.sh --build    先生成 Rust 绑定并重新构建，退出旧版再启动新版
-# 模型目录默认用仓库里的 models/，可用环境变量 AW_MODELS_DIR 覆盖。
+# 默认模型目录是仓库里的 models/，可用环境变量 AW_MODELS_DIR 换掉；在 App 的“存放位置”里选过的目录优先。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -56,4 +56,4 @@ rm -rf "$RUN_DIR/Audiowright.app"
 cp -R "$BUILT_APP" "$RUN_DIR/"
 
 open --env "AW_MODELS_DIR=$MODELS_DIR" "$RUN_DIR/Audiowright.app"
-echo "已启动：${RUN_DIR}/Audiowright.app（模型目录 ${MODELS_DIR}）"
+echo "已启动：${RUN_DIR}/Audiowright.app（默认模型目录 ${MODELS_DIR}，以“设置 → 存放位置”里选的为准）"

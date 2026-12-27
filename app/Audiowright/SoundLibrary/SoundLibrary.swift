@@ -40,8 +40,8 @@ actor SoundLibrary {
         }
     }
 
-    static let sharedRoot = URL.applicationSupportDirectory
-        .appending(path: "Audiowright/SoundLibrary", directoryHint: .isDirectory)
+    /// 所有书共用的素材库，位置可以在“设置 → 存放位置”里改。
+    static var sharedRoot: URL { AppSettings.savedSoundLibrary() }
 
     /// 将素材复制给书籍，后续删除或编辑公共素材不影响已有音轨。
     func copyAsset(_ asset: SoundAsset, from source: URL, to target: URL) throws -> SoundAsset {
@@ -74,6 +74,7 @@ actor SoundLibrary {
 
     func load(projectURL: URL) throws -> [SoundAsset] {
         if projectURL == Self.sharedRoot {
+            guard !ReleaseStorage.isDisconnected(projectURL) else { throw SoundError.offline }
             try FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
         }
         let directory = try SoundFiles.folder(projectURL)
@@ -91,10 +92,11 @@ actor SoundLibrary {
     }
 
     private func checked(_ assets: [SoundAsset], root: URL) throws -> [SoundAsset] {
-        try assets.map { asset in
+        let isShared = root == Self.sharedRoot
+        return try assets.map { asset in
             var result = asset
             // 公共库里的内置素材可能有上千个，列表里只看文件大小，使用前再核对指纹。
-            if root == Self.sharedRoot, BuiltinSound.isBuiltin(asset.id), hasFile(asset, root: root) {
+            if isShared, BuiltinSound.isBuiltin(asset.id), hasFile(asset, root: root) {
                 result.problem = nil
                 return result
             }

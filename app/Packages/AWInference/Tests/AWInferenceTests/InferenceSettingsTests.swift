@@ -43,7 +43,9 @@ struct InferenceSettingsTests {
 
     @Test func modelsRootPrecedence() {
         let support = URL(fileURLWithPath: "/tmp/appsupport")
-        #expect(InferenceSettings.modelsRoot(environment: ["AW_MODELS_DIR": "/env"], userValue: "/user", applicationSupport: support) == "/env")
+        #expect(InferenceSettings.modelsRoot(environment: ["AW_MODELS_DIR": "/env"], userValue: "/user", applicationSupport: support) == "/user")
+        #expect(InferenceSettings.modelsRoot(environment: ["AW_MODELS_DIR": "/env"], userValue: nil, applicationSupport: support) == "/env")
+        #expect(InferenceSettings.modelsRoot(environment: ["AW_MODELS_DIR": "/env"], userValue: "", applicationSupport: support) == "/env")
         #expect(InferenceSettings.modelsRoot(environment: ["AW_MODELS_DIR": ""], userValue: "/user", applicationSupport: support) == "/user")
         #expect(InferenceSettings.modelsRoot(environment: [:], userValue: nil, applicationSupport: support) == "/tmp/appsupport/Audiowright/models")
     }

@@ -49,6 +49,13 @@ enum ReleaseStorage {
         }.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// 所在的外置盘没有接上。这时目录不存在，但不能当成空的，也不能重新建一个。
+    static func isDisconnected(_ url: URL) -> Bool {
+        let parts = url.standardizedFileURL.pathComponents
+        guard parts.count > 2, parts[1] == "Volumes" else { return false }
+        return !FileManager.default.fileExists(atPath: "/Volumes/" + parts[2])
+    }
+
     /// 目录还没建时，看它最近的已存在上级所在的卷。
     static func volume(at url: URL) -> Volume {
         var probe = url.standardizedFileURL

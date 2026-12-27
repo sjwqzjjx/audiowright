@@ -5,7 +5,7 @@ import AWCore
 import XCTest
 @testable import Audiowright
 
-/// 声音库跟着“设置 → 存放位置 → 项目”走。
+/// 声音库跟着“设置 → 存放位置 → 声音库”走。
 final class VoiceVaultMoveTests: XCTestCase {
     private let base = FileManager.default.temporaryDirectory.appendingPathComponent("aw-move-\(UUID().uuidString)")
     private let pcm = Data(repeating: 0x3e, count: 2_400 * 4)
@@ -25,13 +25,23 @@ final class VoiceVaultMoveTests: XCTestCase {
                        transcript: text, consent: .authorized(owner: "李", license: "可用", proof: Data("证明".utf8)))
     }
 
-    func testDirectoryComesFromTheProjectsSetting() throws {
+    /// 升级前声音库在项目目录里：没单独选过就还在那里，之后换项目目录也不会丢。
+    @MainActor
+    func testLocationSurvivesChangingTheProjectsDirectory() throws {
         let suite = "aw-test-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(AppSettings.savedProjectsDirectory(defaults), AppSettings.defaultProjectsDirectory)
         defaults.set("/tmp/书", forKey: AppSettings.projectsKey)
-        XCTAssertEqual(VoiceVault.location(in: AppSettings.savedProjectsDirectory(defaults)).path, "/tmp/书/VoiceVault")
+        XCTAssertEqual(AppSettings.savedVoiceVault(defaults).path, "/tmp/书/VoiceVault")
+        let settings = AppSettings(defaults: defaults)
+        settings.projectsDirectory = URL(fileURLWithPath: "/tmp/别处")
+        XCTAssertEqual(settings.voiceVault.path, "/tmp/书/VoiceVault")
+        XCTAssertEqual(AppSettings.savedVoiceVault(defaults).path, "/tmp/书/VoiceVault")
+        settings.voiceVault = new
+        XCTAssertEqual(AppSettings.savedVoiceVault(defaults).path, new.path)
+        XCTAssertEqual(AppSettings(defaults: defaults).voiceVault.path, new.path)
+        XCTAssertEqual(VoiceVault.location(in: new), new, "直接选中声音库文件夹时就用它")
     }
 
     func testMoveKeepsVoicesAndRevocations() throws {
@@ -69,6 +79,15 @@ final class VoiceVaultMoveTests: XCTestCase {
         XCTAssertEqual(try vault.relocate(to: new), .existing(old))
         XCTAssertEqual(try vault.list().map(\.id), [theirs.id])
         XCTAssertEqual(try VoiceVault(root: old).list().map(\.id), [mine.id])
+    }
+
+    func testCannotMoveIntoItself() throws {
+        let vault = VoiceVault(root: old)
+        let voice = try save(vault)
+        XCTAssertThrowsError(try vault.relocate(to: VoiceVault.location(in: old.appendingPathComponent("里面")))) {
+            XCTAssertEqual($0 as? VoiceVaultError, .nested)
+        }
+        XCTAssertEqual(try vault.list().map(\.id), [voice.id])
     }
 
     func testDisconnectedDisk() throws {
@@ -143,17 +162,19 @@ final class VoiceVaultMoveTests: XCTestCase {
     @MainActor
     func testSettingFollowsTheVault() async throws {
         let settings = AppSettings(defaults: .standard, persist: false)
-        settings.projectsDirectory = old.deletingLastPathComponent()
+        settings.voiceVault = old
+        let projects = settings.projectsDirectory
         let model = AppModel(settings: settings, recents: RecentProjectsStore(fileURL: base.appendingPathComponent("r.json")),
                              client: nil, configBox: ServiceConfigBox(settings.serviceConfig), makeEngine: { FakeEngine() })
         let vault = VoiceVault(root: old)
         try save(vault)
-        await model.changeProjectsDirectory(to: offline.deletingLastPathComponent(), vault: vault)
-        XCTAssertEqual(settings.projectsDirectory, old.deletingLastPathComponent(), "没搬成就不改设置")
-        XCTAssertNotNil(model.projectsNotice)
-        await model.changeProjectsDirectory(to: new.deletingLastPathComponent(), vault: vault)
-        XCTAssertEqual(settings.projectsDirectory, new.deletingLastPathComponent())
-        XCTAssertNil(model.projectsNotice)
+        await model.changeVoiceVault(to: offline, vault: vault)
+        XCTAssertEqual(settings.voiceVault, old, "没搬成就不改设置")
+        XCTAssertNotNil(model.voicesNotice)
+        await model.changeVoiceVault(to: new, vault: vault)
+        XCTAssertEqual(settings.voiceVault, new)
+        XCTAssertEqual(settings.projectsDirectory, projects, "项目目录不受影响")
+        XCTAssertNil(model.voicesNotice)
         XCTAssertTrue(exists(new))
     }
 }

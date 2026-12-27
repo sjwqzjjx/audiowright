@@ -137,7 +137,7 @@ mkdir -p models
 
 `setup-mlx-audio-swift.sh` prepares a patched copy of [mlx-audio-swift](https://github.com/Neywa-Labs/mlx-audio-swift) in `~/aw-thirdparty`. `models` is the default model folder and is ignored by Git.
 
-To keep models elsewhere, such as on an external drive, set the `AW_MODELS_DIR` environment variable to that folder before launching.
+To keep models elsewhere, such as on an external drive, choose that folder in the app under Settings → Storage → Models (设置 → 存放位置 → 模型). You can also set the `AW_MODELS_DIR` environment variable before launching to change the default folder; a folder chosen in Settings takes precedence.
 
 ### 3. Build and launch
 
@@ -208,7 +208,7 @@ Books, projects, recordings and synthesized audio stay on your Mac. The app does
 - Cloud voices are billed by character. An estimate is shown first, and every book has a spending limit.
 - The microphone is only used to record reference voices and consent statements.
 
-Each book is an `.awproj` project package. You can change where projects are kept in Settings › Storage (设置 › 存放位置). Your own voices and downloaded built-in voices are stored in `VoiceVault` inside that folder.
+Each book is an `.awproj` project package. You can change the folders for projects, voices, sounds and models separately in Settings › Storage (设置 › 存放位置). By default, your own voices and downloaded built-in voices are stored in `VoiceVault` inside the projects folder.
 
 ## Known limitations
 

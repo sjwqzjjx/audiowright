@@ -71,7 +71,7 @@ struct ReleaseDownloadPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(request.text).font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true)
             if request.warnsStartupDisk {
-                Text("这会占用系统所在磁盘的空间。想放到外置盘，请先更改模型目录。")
+                Text("这会占用系统所在磁盘的空间。想放到外置盘，请先到“存放位置”更改模型目录。")
                     .font(.system(size: 12)).foregroundStyle(p.text2)
             }
             HStack {
