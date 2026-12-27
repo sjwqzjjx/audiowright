@@ -44,8 +44,7 @@ struct VoiceSettings: Equatable, Codable {
         result.preferSmall = preferSmall ? true : nil
         result.memoryLimitMB = InferenceSettings.effectiveMemoryLimitMB(
             userValue: memoryLimitMB, physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory)
-        result.modelsRoot = InferenceSettings.modelsRoot(environment: ProcessInfo.processInfo.environment,
-            userValue: modelsDirectory, applicationSupport: URL.applicationSupportDirectory)
+        result.modelsRoot = InferenceConfiguration.modelsRoot(userValue: modelsDirectory)
         return result
     }
 

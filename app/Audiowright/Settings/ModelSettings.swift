@@ -5,8 +5,8 @@ import AWInference
 import AWInferenceProtocol
 import SwiftUI
 
-/// 设置 · 模型：模型目录、已安装模型、最多同时合成、推理内存上限（实时显示会用哪个模型、几条通道）。
-/// 改动后推给推理服务，并按新档位重启渲染器。
+/// 设置 · 模型：已安装模型、最多同时合成、推理内存上限（实时显示会用哪个模型、几条通道）。
+/// 改动后推给推理服务，并按新档位重启渲染器。模型目录在“存放位置”里改。
 struct ModelSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var p
@@ -34,12 +34,7 @@ struct ModelSettings: View {
     }
 
     var body: some View {
-        SettingsSection(title: "模型目录", note: "已存在的 Hugging Face 缓存可直接复用。") {
-            PathRow(path: config.modelsRoot) { url in
-                Task { await model.previewSettings { $0.modelsDirectory = url.path } }
-            }
-        }
-        SettingsSection(title: "已安装模型") {
+        SettingsSection(title: "已安装模型", note: "读取自 \(config.modelsRoot)，可在“存放位置”里更改。") {
             VStack(spacing: 0) {
                 ForEach(Array(Self.models.enumerated()), id: \.offset) { i, m in
                     if i > 0 { Hairline() }
@@ -89,7 +84,7 @@ struct ModelSettings: View {
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(p.green)
             } else {
                 Text(known == nil ? "正在读取…" : "未安装").font(.system(size: 12, weight: .medium)).foregroundStyle(p.text3)
-                    .help("在下方选择下载清单，或指定已有模型目录")
+                    .help("在下方下载，或到“存放位置”选已有的模型目录")
             }
         }
         .frame(height: 50)
@@ -145,7 +140,7 @@ struct ModelSettings: View {
             AWIcon(missing ? "status-needs-review" : "render-queue", size: 16).foregroundStyle(missing ? p.amber : p.glyph)
             VStack(alignment: .leading, spacing: 2) {
                 Text("将使用 \(profile.summary)").font(.system(size: 13, weight: .semibold))
-                Text(missing ? "\(profile.modelName) 还没安装到模型目录，合成会失败；先下载模型或换目录。"
+                Text(missing ? "\(profile.modelName) 还没安装到模型目录，合成会失败；先下载模型，或到“存放位置”换目录。"
                              : "通道数取“最多同时合成”和内存能放下的较小值。改动后正在合成的句子会重新排队。")
                     .font(.system(size: 11.5)).foregroundStyle(p.text2)
                 if let pausedReason {

@@ -146,8 +146,9 @@ final class AppModelFlowTests: XCTestCase {
         let r = try XCTUnwrap(m.renderer)
         try await waitUntil("进入引擎不可用") { if case .engineUnavailable = r.state { true } else { false } }
         engine.setUnavailable(false)
-        m.settings.modelsDirectory = tmp.url.path
-        await m.applyRenderSettings()
+        let folder = tmp.url.path
+        await m.previewSettings { $0.modelsDirectory = folder }
+        XCTAssertEqual(m.settings.modelsDirectory, folder)
         try await waitUntil("改模型目录后自动恢复") { store.segments.allSatisfy { $0.status == .ready } }
     }
 

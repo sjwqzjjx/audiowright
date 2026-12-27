@@ -57,7 +57,7 @@ struct SoundAsset: Identifiable, Codable, Equatable, Sendable {
 }
 
 enum SoundError: LocalizedError {
-    case invalid, mismatch, permission, localPath, format, consent, stale, playback, builtin
+    case invalid, mismatch, permission, localPath, format, consent, stale, playback, builtin, offline
     case duplicate(String), damaged(String)
 
     var errorDescription: String? {
@@ -66,6 +66,7 @@ enum SoundError: LocalizedError {
         case .mismatch: "文件长度或指纹不匹配，未替换原素材。"
         case .permission: "请填写名称和许可，并确认你有权分发。"
         case .localPath: "名称、标签、许可和来源会随项目分享，不能包含本机文件路径。网址可以保留。"
+        case .offline: "素材所在的磁盘没有连接，接上后再试。"
         case .builtin: "内置素材不能修改或删除。"
         case .duplicate(let name): "素材库里已有相同的音频「\(name)」，可以直接使用或编辑它。"
         case .damaged(let name): "素材「\(name)」的文件已损坏或缺失。请取消勾选它，或先在声音库里修复，再重新分享。"
@@ -99,6 +100,7 @@ enum SoundFiles {
 
     static func folder(_ root: URL, create: Bool = true) throws -> URL {
         guard root.isFileURL else { throw SoundError.invalid }
+        guard !ReleaseStorage.isDisconnected(root) else { throw SoundError.offline }
         let path = root.appendingPathComponent("sounds", isDirectory: true)
         if create && mkdir(path.path, 0o700) != 0 && errno != EEXIST { throw SoundError.invalid }
         var info = stat()

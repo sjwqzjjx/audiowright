@@ -45,7 +45,7 @@ struct VoiceRecord: Identifiable, Equatable, Sendable {
 }
 
 enum VoiceVaultError: LocalizedError {
-    case invalid, consent, revoked, missing, conflict, archive, review, storage, ledger, unconfirmed, erase, notDownloaded, offline
+    case invalid, consent, revoked, missing, conflict, archive, review, storage, ledger, unconfirmed, erase, notDownloaded, offline, nested
 
     var errorDescription: String? {
         switch self {
@@ -55,6 +55,7 @@ enum VoiceVaultError: LocalizedError {
         case .missing: "声音或素材缺失、损坏，请重连原声音包。"
         case .notDownloaded: "这个内置声音还没下载，请在声音库的“内置”里下载后重试。"
         case .offline: "声音库所在的磁盘没有连接，请接上磁盘后重试。"
+        case .nested: "新位置在原来的声音库里面，请选别的文件夹。"
         case .conflict: "声音版本有冲突，请核对声音、修订和授权记录。"
         case .archive: "声音包不完整、已损坏或格式不受支持。"
         case .review: "声音包已变化，请重新核对同意记录。"

@@ -34,10 +34,11 @@ public enum InferenceSettings {
         return min(max(userValue, 1), hardMaxLanes)
     }
 
-    /// 顺序：环境变量 AW_MODELS_DIR（空串视为没有）→ 用户设置 → Application Support/Audiowright/models。
+    /// 顺序：用户设置 → 环境变量 AW_MODELS_DIR → Application Support/Audiowright/models。空串视为没有。
+    /// 环境变量只当默认值：用户在设置里选过的目录必须生效。
     public static func modelsRoot(environment: [String: String], userValue: String?, applicationSupport: URL) -> String {
-        if let env = environment[modelsDirectoryEnvironmentKey], !env.isEmpty { return env }
         if let userValue, !userValue.isEmpty { return userValue }
+        if let env = environment[modelsDirectoryEnvironmentKey], !env.isEmpty { return env }
         return applicationSupport.appendingPathComponent("Audiowright/models").path
     }
 }

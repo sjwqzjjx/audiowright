@@ -80,7 +80,16 @@ final class XpcTtsEngineMappingTests: XCTestCase {
         }
     }
 
-    func testConfigurationUsesEnvironmentFirst() throws {
+    /// 设置里选过的模型目录要生效，启动脚本传的环境变量只是默认值；测试里反过来。
+    func testChosenModelsDirectoryWinsOutsideTests() {
+        let env = ["AW_MODELS_DIR": "/tmp/x"]
+        XCTAssertEqual(InferenceConfiguration.modelsRoot(userValue: "/tmp/选的", environment: env, isTestHost: false), "/tmp/选的")
+        XCTAssertEqual(InferenceConfiguration.modelsRoot(userValue: nil, environment: env, isTestHost: false), "/tmp/x")
+        XCTAssertEqual(InferenceConfiguration.modelsRoot(userValue: "/tmp/选的", environment: env, isTestHost: true), "/tmp/x")
+        XCTAssertEqual(InferenceConfiguration.modelsRoot(userValue: "/tmp/选的", environment: [:], isTestHost: true), "/tmp/选的")
+    }
+
+    func testConfigurationUsesEnvironmentFirstInTests() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "aw.test.env"))
         defer { defaults.removePersistentDomain(forName: "aw.test.env") }
         defaults.set("/tmp/from-defaults", forKey: InferenceSettings.modelsDirectoryKey)

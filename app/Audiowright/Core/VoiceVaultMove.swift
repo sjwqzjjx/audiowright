@@ -19,15 +19,17 @@ enum VoiceVaultMove: Equatable, Sendable {
         case .moved: nil
         case .existing(let url): "新位置原来就有声音库，已改用它。之前的声音还在：\(url.path)"
         case .leftover(let url): "声音库已搬到新位置，但原来的文件没能删掉：\(url.path)"
-        case .unreachable(let url): "原来的磁盘没有连接，声音库没有搬过来：\(url.path)。接上磁盘后，把项目目录改回去就能继续使用。"
+        case .unreachable(let url): "原来的磁盘没有连接，声音库没有搬过来：\(url.path)。接上磁盘后，把位置改回去就能继续使用。"
         }
     }
 }
 
 extension VoiceVault {
-    /// 声音库在项目目录里的位置。
-    static func location(in projects: URL) -> URL {
-        projects.appendingPathComponent("VoiceVault", isDirectory: true)
+    private static let folderName = "VoiceVault"
+
+    /// 用户选的文件夹 → 声音库的位置。直接选中已有的声音库文件夹时就用它。
+    static func location(in folder: URL) -> URL {
+        folder.lastPathComponent == folderName ? folder : folder.appendingPathComponent(folderName, isDirectory: true)
     }
 
     /// 旧版本固定存在这里。
@@ -40,7 +42,7 @@ extension VoiceVault {
             return VoiceVault(root: FileManager.default.temporaryDirectory
                 .appendingPathComponent("aw-voices-\(ProcessInfo.processInfo.processIdentifier)/VoiceVault"))
         }
-        return VoiceVault(root: location(in: AppSettings.savedProjectsDirectory()), former: former)
+        return VoiceVault(root: AppSettings.savedVoiceVault(), former: former)
     }
 }
 
@@ -50,11 +52,7 @@ extension VoiceVaultStorage {
     var exists: Bool { FileManager.default.fileExists(atPath: root.path) }
 
     /// 所在的外置盘没有接上。这时目录不存在，但不能当成空的声音库。
-    var isOffline: Bool {
-        let parts = root.standardizedFileURL.pathComponents
-        guard parts.count > 2, parts[1] == "Volumes" else { return false }
-        return !FileManager.default.fileExists(atPath: "/Volumes/" + parts[2])
-    }
+    var isOffline: Bool { ReleaseStorage.isDisconnected(root) }
 
     /// 目录里有没有保存过东西。空目录和杂物不算；目录在但读不出时报错，不能当成空的。
     func isOccupied() throws -> Bool {
@@ -66,6 +64,8 @@ extension VoiceVaultStorage {
 
     func relocate(to target: VoiceVaultStorage) throws -> VoiceVaultMove {
         guard !target.isOffline else { throw VoiceVaultError.offline }
+        guard !target.root.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/")
+        else { throw VoiceVaultError.nested }
         guard !isOffline else { return .unreachable(root) }
         guard try isOccupied() else { return .moved }
         guard try !target.isOccupied() else { return .existing(root) }
@@ -129,6 +129,27 @@ extension VoiceVaultStorage {
             rmdir(aside.path)
         } else {
             try fm.moveItem(at: staging, to: target.root)
+        }
+    }
+}
+
+extension AppModel {
+    /// 更改声音库的位置，已有的声音一起搬过去。没搬成就不改设置，两者始终一致。
+    func changeVoiceVault(to url: URL, vault: VoiceVault = .shared) async {
+        guard !movingVoices else { return }
+        movingVoices = true
+        voicesNotice = nil
+        defer { movingVoices = false }
+        do {
+            let result = try await Task.detached { try vault.relocate(to: url) }.value
+            settings.voiceVault = url
+            voicesNotice = result.notice
+        } catch {
+            voicesNotice = "声音库的位置没有更改：\(error.localizedDescription)"
+            return
+        }
+        do { try await voiceStudio.refresh() } catch {
+            voicesNotice = "声音库读取失败：\(error.localizedDescription)"
         }
     }
 }

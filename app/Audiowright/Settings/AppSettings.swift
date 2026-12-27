@@ -14,6 +14,8 @@ final class AppSettings {
     static let themeKey = "aw.themeID"
     static let darkKey = "aw.isDark"
     nonisolated static let projectsKey = "aw.projectsDirectory"
+    nonisolated static let voiceVaultKey = "aw.voiceVault"
+    nonisolated static let soundLibraryKey = "aw.soundLibrary"
     static let lastNavKey = "aw.lastNav"
     static let autoScrollKey = "aw.autoScroll"
     static let launchShelfKey = "aw.launchToShelf"
@@ -32,10 +34,20 @@ final class AppSettings {
 
     var themeID: String { didSet { save(themeID, Self.themeKey) } }
     var isDark: Bool { didSet { save(isDark, Self.darkKey) } }
-    var projectsDirectory: URL { didSet { save(projectsDirectory.path, Self.projectsKey) } }
-    /// nil 表示用默认（AW_MODELS_DIR 或 Application Support/Audiowright/models）。
+    var projectsDirectory: URL {
+        didSet {
+            // 声音库没单独选过位置时按项目目录定位：先把现在的位置记下来，换了项目目录也找得到。
+            save(voiceVault.path, Self.voiceVaultKey)
+            save(projectsDirectory.path, Self.projectsKey)
+        }
+    }
+    /// 所有书共用的声音库。
+    var voiceVault: URL { didSet { save(voiceVault.path, Self.voiceVaultKey) } }
+    /// 所有书共用的素材库。
+    var soundLibrary: URL { didSet { save(soundLibrary.path, Self.soundLibraryKey) } }
     var keepReadyAudio: Bool { didSet { save(keepReadyAudio, "aw.voice.keepReady") } }
     var preferSmall: Bool { didSet { save(preferSmall, "aw.voice.preferSmall") } }
+    /// nil 表示用默认（AW_MODELS_DIR 或 Application Support/Audiowright/models）。
     var modelsDirectory: String? { didSet { save(modelsDirectory, InferenceSettings.modelsDirectoryKey) } }
     var memoryLimitMB: Int? { didSet { save(memoryLimitMB, InferenceSettings.memoryLimitKey) } }
     var maxLanes: Int? { didSet { save(maxLanes, InferenceSettings.maxLanesKey) } }
@@ -71,6 +83,8 @@ final class AppSettings {
         themeID = ThemePreset.find(defaults.string(forKey: Self.themeKey))?.id ?? ThemePreset.graphite.id
         isDark = defaults.object(forKey: Self.darkKey) as? Bool ?? true
         projectsDirectory = Self.savedProjectsDirectory(defaults)
+        voiceVault = Self.savedVoiceVault(defaults)
+        soundLibrary = Self.savedSoundLibrary(defaults)
         keepReadyAudio = defaults.bool(forKey: "aw.voice.keepReady")
         preferSmall = defaults.bool(forKey: "aw.voice.preferSmall")
         modelsDirectory = defaults.string(forKey: InferenceSettings.modelsDirectoryKey)
@@ -92,9 +106,23 @@ final class AppSettings {
         cloudSpendLimitMicro = (defaults.object(forKey: Self.spendLimitKey) as? Int).map { UInt64(max($0, 0)) }
     }
 
-    /// 声音库也按它定位，可在任意线程读。
     nonisolated static func savedProjectsDirectory(_ defaults: UserDefaults = .standard) -> URL {
         defaults.string(forKey: projectsKey).map { URL(fileURLWithPath: $0) } ?? defaultProjectsDirectory
+    }
+
+    /// 声音库按它定位，可在任意线程读。没单独选过时在项目目录里。
+    nonisolated static func savedVoiceVault(_ defaults: UserDefaults = .standard) -> URL {
+        defaults.string(forKey: voiceVaultKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? VoiceVault.location(in: savedProjectsDirectory(defaults))
+    }
+
+    /// 素材库按它定位，可在任意线程读。
+    nonisolated static func savedSoundLibrary(_ defaults: UserDefaults = .standard) -> URL {
+        defaults.string(forKey: soundLibraryKey).map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultSoundLibrary
+    }
+
+    nonisolated static var defaultSoundLibrary: URL {
+        URL.applicationSupportDirectory.appending(path: "Audiowright/SoundLibrary", directoryHint: .isDirectory)
     }
 
     nonisolated static var defaultProjectsDirectory: URL {
@@ -115,11 +143,8 @@ final class AppSettings {
 
     /// 推理服务配置（规则同 InferenceConfiguration，值取这里，冒烟不持久化时也一致）。
     var serviceConfig: ServiceConfig {
-        let env = ProcessInfo.processInfo.environment
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         var config = ServiceConfig(
-            modelsRoot: InferenceSettings.modelsRoot(environment: env, userValue: modelsDirectory, applicationSupport: support),
+            modelsRoot: InferenceConfiguration.modelsRoot(userValue: modelsDirectory),
             memoryLimitMB: InferenceSettings.effectiveMemoryLimitMB(
                 userValue: memoryLimitMB, physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory),
             maxLanes: InferenceSettings.effectiveMaxLanes(userValue: maxLanes))

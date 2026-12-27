@@ -25,6 +25,7 @@ struct SoundLibraryPage: View {
                 }
             }
             ProjectSounds(model: model, store: nil, anchor: nil, onInsert: nil, onGenerate: nil)
+                .disabled(model.movingSounds)
                 .padding(.horizontal, 18).padding(.bottom, 14)
         }
         .sheet(item: $generation) { kind in
@@ -32,6 +33,7 @@ struct SoundLibraryPage: View {
             GenerationPane(model: model, prompt: "", music: music) { file, version, params in
                 generation = nil
                 Task {
+                    await model.waitForSoundMove()
                     do {
                         _ = try await SoundLibrary.shared.archive(file, root: SoundLibrary.sharedRoot,
                                                                   music: music, version: version, params: params)

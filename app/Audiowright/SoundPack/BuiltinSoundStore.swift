@@ -26,11 +26,13 @@ final class BuiltinSoundStore {
     /// 镜像地址；空表示用默认地址。
     var mirror: String { didSet { defaults.set(mirror, forKey: Self.mirrorKey) } }
 
-    let root: URL
+    private(set) var root: URL
+    /// 正在搬移素材库，这期间不能往里写。
+    private var moving = false
     @ObservationIgnored private let sounds: SoundLibrary
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let fetch: Fetch
-    @ObservationIgnored private let available: @Sendable () -> Int64?
+    @ObservationIgnored private let available: (@Sendable () -> Int64?)?
     /// 正在取的素材。几处同时要同一个时只下一次。
     @ObservationIgnored private var running: [String: Task<SoundAsset, any Error>] = [:]
     private var queue: [BuiltinSound] = []
@@ -40,7 +42,7 @@ final class BuiltinSoundStore {
 
     init(library: BuiltinSounds = .shared, root: URL = SoundLibrary.sharedRoot, sounds: SoundLibrary = .shared,
          defaults: UserDefaults = .standard, fetch: @escaping Fetch = BuiltinSoundStore.download,
-         available: @escaping @Sendable () -> Int64? = { ReleaseStorage.volume(at: .applicationSupportDirectory).available }) {
+         available: (@Sendable () -> Int64?)? = nil) {
         self.library = library
         self.root = root
         self.sounds = sounds
@@ -64,13 +66,29 @@ final class BuiltinSoundStore {
         do {
             let assets = try await sounds.present(root: root).filter { library[SoundReference($0)] != nil }
             installed = Dictionary(assets.map { ($0.fingerprint, $0.id) }, uniquingKeysWith: { first, _ in first })
-        } catch { message = "读不出已下载的素材：\(error.localizedDescription)" }
+        } catch {
+            installed = [:]
+            message = "读不出已下载的素材：\(error.localizedDescription)"
+        }
+    }
+
+    /// 搬移素材库。`body` 返回之后要用的位置；抛错时位置不变。
+    func relocate(_ body: () async throws -> URL) async throws {
+        guard !isRunning, running.isEmpty else { throw SoundMoveFailure.busy }
+        guard !moving else { throw SoundMoveFailure.moving }
+        moving = true
+        defer { moving = false }
+        root = try await body()
+        phases = [:]
+        message = nil
+        await refresh()
     }
 
     // MARK: 单个
 
     /// 马上要用的一个：装好了直接返回，否则下载并安装。
     func obtain(_ sound: BuiltinSound) async throws -> SoundAsset {
+        guard !moving else { throw SoundMoveFailure.moving }
         if let task = running[sound.id] { return try await task.value }
         let task = Task { try await self.load(sound) }
         running[sound.id] = task
@@ -96,6 +114,7 @@ final class BuiltinSoundStore {
 
     private func load(_ sound: BuiltinSound) async throws -> SoundAsset {
         if let asset = await sounds.installed(sound, root: root) { return asset }
+        guard !ReleaseStorage.isDisconnected(root) else { throw SoundError.offline }
         let url = try address(of: sound)
         try requireSpace(for: [sound])
         return try await sounds.install(sound, file: fetch(url), root: root)
@@ -116,7 +135,10 @@ final class BuiltinSoundStore {
         let wanted = pending(list).filter { !waiting.contains($0.id) && phases[$0.id] != .loading }
         guard !wanted.isEmpty else { return }
         message = nil
-        do { try requireSpace(for: queue + wanted) } catch {
+        do {
+            guard !moving else { throw SoundMoveFailure.moving }
+            try requireSpace(for: queue + wanted)
+        } catch {
             message = error.localizedDescription
             return
         }
@@ -169,7 +191,7 @@ final class BuiltinSoundStore {
 
     private func requireSpace(for list: [BuiltinSound]) throws {
         let need = list.reduce(Self.reserve) { $0 + $1.installedBytes }
-        guard let free = available(), free < need else { return }
+        guard let free = available.map({ $0() }) ?? ReleaseStorage.volume(at: root).available, free < need else { return }
         throw BuiltinSoundFailure.space(ByteCountFormatter.string(fromByteCount: need - free, countStyle: .file))
     }
 

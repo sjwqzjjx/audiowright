@@ -120,6 +120,7 @@ extension SoundLibrary {
         guard file.count == sound.bytes, SoundFiles.hex(SHA256.hash(data: file)) == sound.sha256 else {
             throw BuiltinSoundFailure.damaged
         }
+        guard !ReleaseStorage.isDisconnected(root) else { throw SoundError.offline }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return try add(sound, to: root) { directory, raw in
             let packed = directory.appendingPathComponent(UUID().uuidString + ".flac")
@@ -168,6 +169,7 @@ extension SoundLibrary {
 
     /// 列出文件在、大小对的素材，不逐个算摘要：装满时约 10 GB。真正使用前由 `installed` 核对。
     func present(root: URL) throws -> [SoundAsset] {
+        guard !ReleaseStorage.isDisconnected(root) else { throw SoundError.offline }
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("sounds").path) else { return [] }
         return try SoundFiles.index(SoundFiles.folder(root, create: false)).filter { hasFile($0, root: root) }
     }

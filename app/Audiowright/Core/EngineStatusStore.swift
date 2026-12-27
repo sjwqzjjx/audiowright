@@ -44,7 +44,7 @@ final class EngineStatusStore {
             if status.configured, let model = status.modelID {
                 state = .ready(model: Self.name(model), lanes: status.lanes)
             } else {
-                state = .unavailable(status.degradedReason ?? "没有找到可用的模型，请在设置 → 模型里检查模型目录")
+                state = .unavailable(status.degradedReason ?? "没有找到可用的模型，请在设置 → 存放位置里检查模型目录")
             }
         } catch {
             state = .unavailable(error.message)
