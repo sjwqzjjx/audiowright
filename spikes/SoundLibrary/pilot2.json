@@ -1,0 +1,98 @@
+[
+ {
+  "id": "r-music-01",
+  "kind": "music",
+  "engine": "music",
+  "name": "悬疑 A·心跳低音",
+  "prompt": "minimal dark thriller underscore, slow ticking clock pulse, deep sub bass heartbeat, long low cello tremolo, rising tension, cold, sinister, film score, D minor, 60 bpm",
+  "seconds": 40
+ },
+ {
+  "id": "r-music-02",
+  "kind": "music",
+  "engine": "music",
+  "name": "悬疑 B·侦探追查",
+  "prompt": "mystery investigation soundtrack, muted plucked double bass ostinato, soft ticking percussion, eerie high violin sustain, suspicious, noir crime film, C minor, 85 bpm",
+  "seconds": 40
+ },
+ {
+  "id": "r-music-03",
+  "kind": "music",
+  "engine": "moss",
+  "name": "悬疑 C·氛围",
+  "prompt": "dark cinematic suspense music, low ominous drone, slow deep heartbeat thumps, tense string tremolo rising",
+  "seconds": 30
+ },
+ {
+  "id": "r-music-04",
+  "kind": "music",
+  "engine": "moss",
+  "name": "悬疑 D·步步逼近",
+  "prompt": "tense thriller film score, ticking clock, pulsing low synth bass, dissonant sustained strings building tension",
+  "seconds": 30
+ },
+ {
+  "id": "r-music-05",
+  "kind": "music",
+  "engine": "music",
+  "name": "恐怖 A·尖锐弦乐",
+  "prompt": "terrifying horror film score, screeching dissonant violin clusters, atonal, sudden low brass stabs, deep rumbling sub drone, dread, nightmare, no melody, no beat",
+  "seconds": 40
+ },
+ {
+  "id": "r-music-06",
+  "kind": "music",
+  "engine": "music",
+  "name": "恐怖 B·诡异童谣",
+  "prompt": "creepy horror music box lullaby, slow broken out-of-tune toy piano, dark reverberant drone underneath, haunted, sinister, unsettling, minor key",
+  "seconds": 40
+ },
+ {
+  "id": "r-music-07",
+  "kind": "music",
+  "engine": "moss",
+  "name": "恐怖 C·氛围",
+  "prompt": "horror movie music, deep evil drone, screeching dissonant strings, distant ghostly moans, terrifying atmosphere",
+  "seconds": 30
+ },
+ {
+  "id": "r-music-08",
+  "kind": "music",
+  "engine": "moss",
+  "name": "恐怖 D·鬼屋",
+  "prompt": "creepy haunted house soundtrack, eerie detuned music box melody over a dark rumbling drone, unsettling",
+  "seconds": 30
+ },
+ {
+  "id": "r-music-09",
+  "kind": "music",
+  "engine": "music",
+  "name": "片头 A·说书",
+  "prompt": "very short Chinese storytelling intro jingle, sanxian and pipa riff, wooden clapper, ends with a final hit",
+  "seconds": 6
+ },
+ {
+  "id": "r-music-10",
+  "kind": "music",
+  "engine": "moss",
+  "name": "片头 B·古风",
+  "prompt": "short Chinese traditional music sting, guzheng glissando followed by a single deep gong hit",
+  "seconds": 5
+ },
+ {
+  "id": "r-music-11",
+  "kind": "music",
+  "engine": "moss",
+  "name": "片头 C·说书醒木",
+  "prompt": "short intro jingle, fast pipa strumming, ending with one sharp wooden block strike",
+  "seconds": 5
+ },
+ {
+  "id": "r-music-12",
+  "kind": "music",
+  "engine": "music",
+  "name": "片头 D·现代",
+  "prompt": "short modern audiobook intro logo, warm piano chord and soft bells, uplifting, resolves and ends",
+  "seconds": 6
+ }
+]

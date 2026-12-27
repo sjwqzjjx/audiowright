@@ -1,0 +1,212 @@
+[
+ {
+  "id": "p-music-01",
+  "kind": "music",
+  "name": "古风·月下独酌",
+  "prompt": "guqin and xiao flute, slow, sparse, melancholic ancient Chinese solo, moonlit night, soft reverb",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-02",
+  "kind": "music",
+  "name": "仙侠·御剑凌云",
+  "prompt": "epic Chinese xianxia orchestral, soaring dizi and erhu melody, guzheng arpeggios, taiko drums, heroic and uplifting",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-03",
+  "kind": "music",
+  "name": "悬疑·暗巷",
+  "prompt": "dark suspense underscore, low cello drones, pulsing bass, sparse piano notes, tense, cinematic, no melody",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-04",
+  "kind": "music",
+  "name": "恐怖·老宅",
+  "prompt": "horror ambient score, dissonant strings, detuned music box, eerie whispers of violin harmonics, unsettling",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-05",
+  "kind": "music",
+  "name": "都市·雨夜咖啡",
+  "prompt": "mellow lo-fi jazz, warm electric piano, brushed drums, upright bass, rainy night mood, relaxed",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-06",
+  "kind": "music",
+  "name": "温情·旧时光",
+  "prompt": "gentle solo piano with soft strings, nostalgic, tender, slow tempo, emotional film score",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-07",
+  "kind": "music",
+  "name": "战斗·短兵相接",
+  "prompt": "fast action battle music, driving taiko and war drums, staccato strings, brass hits, urgent, intense",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-08",
+  "kind": "music",
+  "name": "科幻·深空",
+  "prompt": "sci-fi ambient, vast analog synth pads, slow evolving, mysterious deep space, subtle arpeggio",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-09",
+  "kind": "music",
+  "name": "诙谐·市井",
+  "prompt": "playful comedic underscore, pizzicato strings, bassoon, woodblock, light bouncing rhythm, mischievous",
+  "seconds": 60
+ },
+ {
+  "id": "p-music-10",
+  "kind": "music",
+  "name": "片头·说书开场",
+  "prompt": "short Chinese storytelling opening theme, sanxian and pipa plucking, wooden clapper, bangu drum, lively",
+  "seconds": 25
+ },
+ {
+  "id": "p-amb-01",
+  "kind": "ambience",
+  "name": "夜雨·屋檐滴水",
+  "prompt": "steady night rain falling on a tiled roof with water dripping from the eaves, outdoor ambience",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-02",
+  "kind": "ambience",
+  "name": "山林·清晨鸟鸣",
+  "prompt": "early morning forest ambience, many small birds chirping, light breeze through leaves",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-03",
+  "kind": "ambience",
+  "name": "海边·浪涌",
+  "prompt": "ocean waves rolling onto a sandy beach, gentle surf, wide open ambience",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-04",
+  "kind": "ambience",
+  "name": "寒风·旷野",
+  "prompt": "cold howling wind blowing across an open plain, desolate",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-05",
+  "kind": "ambience",
+  "name": "古镇集市",
+  "prompt": "busy outdoor traditional market, crowd murmuring, distant vendors, footsteps, no clear speech",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-06",
+  "kind": "ambience",
+  "name": "茶馆人声",
+  "prompt": "indoor teahouse ambience, quiet crowd chatter, porcelain cups clinking",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-07",
+  "kind": "ambience",
+  "name": "柴火炉边",
+  "prompt": "crackling wood fire in a fireplace, warm quiet room",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-08",
+  "kind": "ambience",
+  "name": "都市街道",
+  "prompt": "city street traffic ambience, cars passing by, distant horns",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-09",
+  "kind": "ambience",
+  "name": "夏夜虫鸣",
+  "prompt": "summer night countryside, crickets chirping steadily, distant frogs",
+  "seconds": 30
+ },
+ {
+  "id": "p-amb-10",
+  "kind": "ambience",
+  "name": "地牢",
+  "prompt": "dark stone dungeon ambience, slow water drips echoing, low rumble",
+  "seconds": 30
+ },
+ {
+  "id": "p-sfx-01",
+  "kind": "sfx",
+  "name": "木门吱呀推开",
+  "prompt": "an old heavy wooden door creaks open slowly",
+  "seconds": 3
+ },
+ {
+  "id": "p-sfx-02",
+  "kind": "sfx",
+  "name": "急促敲门",
+  "prompt": "urgent loud knocking on a wooden door with a fist",
+  "seconds": 2
+ },
+ {
+  "id": "p-sfx-03",
+  "kind": "sfx",
+  "name": "石板路脚步",
+  "prompt": "a person walking slowly on stone pavement in leather shoes, clear footsteps",
+  "seconds": 5
+ },
+ {
+  "id": "p-sfx-04",
+  "kind": "sfx",
+  "name": "长剑出鞘",
+  "prompt": "a metal sword being drawn from its scabbard, sharp metallic ring",
+  "seconds": 2
+ },
+ {
+  "id": "p-sfx-05",
+  "kind": "sfx",
+  "name": "刀剑相击",
+  "prompt": "two swords clashing, metal striking metal, sword fight",
+  "seconds": 3
+ },
+ {
+  "id": "p-sfx-06",
+  "kind": "sfx",
+  "name": "瓷杯摔碎",
+  "prompt": "a porcelain cup falling on the floor and shattering",
+  "seconds": 2
+ },
+ {
+  "id": "p-sfx-07",
+  "kind": "sfx",
+  "name": "惊雷",
+  "prompt": "a loud thunder crack followed by a long rolling rumble",
+  "seconds": 6
+ },
+ {
+  "id": "p-sfx-08",
+  "kind": "sfx",
+  "name": "骏马疾驰",
+  "prompt": "a horse galloping on a dirt road, fast hoofbeats",
+  "seconds": 6
+ },
+ {
+  "id": "p-sfx-09",
+  "kind": "sfx",
+  "name": "手机震动",
+  "prompt": "a mobile phone vibrating on a wooden table",
+  "seconds": 3
+ },
+ {
+  "id": "p-sfx-10",
+  "kind": "sfx",
+  "name": "法术爆发",
+  "prompt": "a magic spell charging up and releasing a powerful energy burst, fantasy game sound",
+  "seconds": 3
+ }
+]

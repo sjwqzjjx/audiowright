@@ -1,0 +1,422 @@
+# 开门|开门,门
+木门吱呀推开|3|an old heavy wooden door creaks open slowly
+房门轻轻打开|2|a bedroom door opens softly, handle click
+铁门拉开|4|a heavy rusty iron gate dragged open, metal screech
+城门缓开|6|a giant castle gate opening slowly, deep wooden groan and chains
+门锁转动开门|3|key turning in a lock, latch clicks, door opens
+门闩抽开|2|a wooden door bolt sliding open
+踹开木门|2|a wooden door kicked open violently, wood cracking|踢门
+推拉门滑开|2|a Japanese sliding paper door slides open
+自动门打开|2|automatic glass doors sliding open with a soft motor
+车门打开|2|a car door opening
+柜门打开|2|a wooden cabinet door opening with a small squeak
+牢门打开|4|a prison cell metal door unlocked and swinging open, clank
+石门开启|6|a massive stone door grinding open in an ancient tomb
+电梯门打开|3|elevator bell ding, elevator doors slide open
+科幻舱门打开|2|sci-fi spaceship door opening, pneumatic hiss
+保险柜打开|4|safe dial clicking, heavy steel safe door opening
+# 关门|关门,门
+房门轻关|2|a door gently closing with a soft click
+用力摔门|2|a door slammed shut hard, loud bang|摔门
+木门吱呀关上|3|an old wooden door creaks and closes with a thud
+铁门哐当关上|3|a heavy metal gate slams shut, echoing clang
+城门轰然关闭|5|a giant wooden castle gate closing with a huge boom
+车门关上|2|a car door closing with a solid thud
+推拉门合上|2|a wooden sliding door slides shut
+牢门锁上|3|a prison cell door slams and locks
+石门落下|4|a huge stone slab door drops shut, rumble and dust
+门反锁|2|a door lock being turned, deadbolt click|锁门
+柜门关上|1.5|a cupboard door closing
+科幻舱门关闭|2|spaceship airlock door closing with a hiss and lock
+# 敲门|敲门,叩门
+轻轻敲门|2|three gentle knocks on a wooden door
+急促敲门|2|urgent loud knocking on a wooden door with a fist
+用力砸门|3|someone pounding violently on a door with both fists|砸门
+迟疑叩门|3|two slow hesitant knocks on a wooden door
+铁门敲击|2|knocking on a metal door, hollow ringing
+门环叩响|3|an iron ring knocker striking a big old gate
+敲玻璃窗|2|knuckles tapping on a glass window|敲窗
+老式门铃|2|a classic ding dong doorbell|门铃
+电子门铃|2|a modern electronic doorbell chime|门铃
+诡异敲门|5|slow ominous knocks on a door in a silent haunted house, reverb
+# 脚步|脚步,脚步声,走路
+石板路脚步|5|a person walking slowly on stone pavement in leather shoes, clear footsteps
+木地板走动|5|footsteps on a wooden floor, slight creaks
+高跟鞋走过|5|high heels walking on a marble floor
+布鞋轻步|4|soft quiet cloth shoe footsteps on wood
+雪地行走|5|footsteps crunching in deep snow
+落叶上行走|5|footsteps walking through dry fallen leaves
+泥泞行走|5|footsteps squelching in thick wet mud
+碎石路行走|5|footsteps crunching on gravel
+草地行走|5|footsteps through tall grass
+沙滩行走|5|footsteps on soft sand
+涉水而行|5|a person wading through shallow water
+急速奔跑|4|a person running fast on a hard road|奔跑
+林中狂奔|5|a person running through a forest, branches snapping|奔跑
+上楼梯|5|footsteps climbing wooden stairs|楼梯
+下楼梯|4|quick footsteps going down concrete stairs with echo|楼梯
+沉重脚步|5|slow heavy boots walking, ominous
+军靴行进|5|soldiers in boots marching in step
+铠甲行走|5|heavy boots walking slowly with jingling metal chains
+空廊脚步|6|lonely footsteps echoing in a long empty corridor
+拖着脚走|5|slow limping footsteps, one foot dragging
+赤脚跑动|3|bare feet running on a wooden floor
+小孩跑跳|4|small child footsteps running happily
+众人脚步|5|a group of people walking hurriedly together
+铁楼梯脚步|4|footsteps on metal grating stairs
+巨人脚步|5|giant monster footsteps, huge ground shaking thuds
+蹑手蹑脚|5|very careful sneaking footsteps on a creaky floor
+脚步停下|3|a few walking steps then stopping suddenly on stone
+瓦上轻功|3|fast light footsteps running on ceramic tiles
+# 玻璃器皿|玻璃,破碎
+玻璃杯摔碎|2|a drinking glass dropping on the floor and shattering
+窗户打破|2|a window smashed, glass shards falling
+瓷杯摔碎|2|a porcelain cup falling on the floor and shattering|瓷器
+花瓶摔碎|2|a large ceramic vase smashing on the ground|瓷器
+酒瓶砸碎|2|a glass bottle smashed against a wall
+碎玻璃踩踏|3|footsteps crunching on broken glass
+镜子裂开|3|glass cracking and shattering
+整面玻璃崩塌|4|a huge glass wall collapsing, tons of shards
+碗碟打翻|3|a stack of plates and bowls falling and breaking|碗碟
+玻璃杯轻碰|1.5|two glasses clinking together in a toast|碰杯
+# 雷电天气|天气
+惊雷|6|a loud thunder crack followed by a long rolling rumble|雷声,打雷
+远处闷雷|7|distant low thunder rumbling|雷声,打雷
+霹雳炸响|4|a loud thunder crack|雷声,打雷
+滚滚雷声|9|long continuous rolling thunder|雷声,打雷
+电光滋响|3|electric lightning arc crackling|闪电
+一阵疾风|4|a single strong gust of wind rushing past|风声
+阴风掠过|4|a cold ghostly wind sweeping by, eerie whistle|风声
+水滴落下|2|a single water drop falling into a pool with echo|水滴
+落叶飘落|3|wind blowing dry leaves across the ground
+冰面破裂|3|ice sheet cracking loudly
+# 兵器|兵器,打斗
+长剑出鞘|2|a metal sword being drawn from its scabbard, sharp metallic ring|拔剑
+长剑归鞘|2|a sword sliding back into its scabbard, ending with a click
+刀剑相击|3|two swords clashing, metal striking metal, sword fight|交锋
+连番交锋|6|rapid sword fight, many blades clashing in quick succession|交锋
+剑刃破空|1|a sword swinging fast through the air, whoosh
+大刀劈砍|1.5|a heavy blade swing and chop into wood
+利刃入肉|1|a blade stabbing into flesh, wet impact
+匕首出鞘|1|a small dagger quickly unsheathed
+弓弦拉满|2|a wooden bow being drawn, string creaking
+羽箭离弦|2|an arrow shot from a bow, whoosh|射箭
+箭矢命中木靶|1|an arrow hitting a wooden target with a thunk|射箭
+万箭齐发|4|hundreds of arrows fired at once whistling overhead|射箭
+长鞭抽响|1|a whip cracking sharply
+铁链甩动|3|heavy iron chains swinging and rattling|铁链
+盾牌格挡|1|a sword hitting a metal shield, loud clang
+长枪横扫|1|a long wooden spear swept through the air, deep whoosh
+兵器落地|2|a metal sword dropped on a stone floor, clattering
+磨刀|5|a blade being sharpened on a whetstone, repeated strokes
+飞刀掷出|2|a knife thrown and hitting a wooden board with a thud
+战斧劈落|1.5|a battle axe smashing down, heavy metallic impact
+剑鸣|3|a sword blade humming with a long resonant ring
+铠甲碰撞|2|metal armor plates rattling
+# 打斗|打斗
+拳头击中|1|a punch hitting a body, solid thud|拳击
+连环拳脚|4|kung fu fight, a rapid series of punches and kicks|拳击
+重拳轰击|1.5|a powerful heavy punch with deep impact|拳击
+一记耳光|1|a sharp slap across the face|耳光
+飞身踢腿|1|a fast martial arts kick whoosh and hit
+身体倒地|1.5|a body falling heavily onto the ground|摔倒
+撞上墙壁|2|a heavy body thud against a wall|撞击
+撞翻桌椅|3|wooden table and chairs crashing over|撞击
+滚落楼梯|4|a person tumbling down wooden stairs|摔倒
+骨头断裂|1|a bone breaking, crunchy snap
+衣袂破空|1|cloth robes fluttering with a fast leap
+绳索勒紧|2|a rope tightening and creaking
+扭打挣扎|4|two people struggling and scuffling, cloth and grunts
+木棍击打|1|a wooden stick hitting hard
+木板断裂|1.5|a thick wooden board snapping in half
+# 枪炮|枪声,战争
+手枪单发|2|a single pistol gunshot outdoors|开枪
+手枪连发|3|several rapid pistol shots|开枪
+步枪射击|2|a rifle shot with echo across a valley|开枪
+机枪扫射|4|a machine gun firing a long burst|开枪
+消音手枪|2|a gun with a silencer firing one shot
+子弹上膛|1.5|a pistol being cocked and loaded|上膛
+更换弹匣|2|changing a rifle magazine, clicks|上膛
+弹壳落地|2|empty bullet shells falling on concrete
+子弹呼啸|2|a fast whoosh of a bullet flying by
+子弹弹飞|1|a bullet ricochet off metal
+霰弹枪|2|a shotgun pump and blast|开枪
+火绳枪|3|an old musket firing with a hiss and boom|开枪
+古代火炮|4|an old cannon firing, deep boom|炮声,爆炸
+炮弹落地|4|an artillery shell whistling down and exploding|炮声,爆炸
+手榴弹爆炸|3|a hand grenade explosion with debris|爆炸
+巨大爆炸|5|a massive explosion with a long rumble|爆炸
+远处爆炸|4|a distant muffled explosion|爆炸
+引线燃烧|4|a fuse burning with a sizzling hiss
+# 法术仙侠|法术,奇幻
+法术爆发|3|a magic spell charging up and releasing a powerful energy burst, fantasy game sound
+灵力凝聚|4|a magic spell charging up, rising shimmering synth sound
+火球术|2|a magical fireball launched with a roaring whoosh|火焰
+冰霜术|2|ice magic freezing, crackling frost crystals|冰
+雷法轰击|3|a magical lightning bolt striking|雷声
+治愈之光|3|gentle healing magic, warm sparkling chimes
+御剑飞过|3|a flying sword streaking past, metallic whoosh
+护盾展开|2|a magic shield activating with a deep resonant hum
+结界破碎|3|a magical barrier shattering like crystal
+阵法启动|4|a deep magical power up sound, humming energy rising
+传送|3|magical teleport, swirling whoosh then a pop
+隐身|3|a magical whoosh with soft chimes fading away
+符箓燃烧|2|a paper talisman igniting with a magical flare
+丹成|3|a glowing pill completed, bright bell shimmer
+妖气弥漫|4|dark evil energy spreading, low distorted rumble
+召唤神兽|5|a portal opening and a mighty beast roaring
+封印解除|4|an ancient seal breaking, stone cracks and energy release
+突破境界|5|a rising wave of energy bursting outward, powerful shockwave
+魔杖一挥|3|magic wand sparkle, twinkling chimes
+仙音缥缈|4|ethereal heavenly chimes shimmering
+时间停止|3|time slowing down and stopping, deep reverse whoosh
+灵魂出窍|4|ghostly airy whoosh rising and fading
+剑气横扫|2|a massive energy blade slash sweeping through the air
+大地龟裂|4|the ground splitting apart by magic, rock cracking
+# 动物|动物
+骏马疾驰|6|a horse galloping on a dirt road, fast hoofbeats|马蹄
+马儿嘶鸣|4|a horse neighs|马
+马蹄慢行|6|a horse walking slowly on cobblestone|马蹄
+马喷鼻息|3|a horse snorting and blowing air through its nose|马
+狗叫|3|a medium dog barking several times
+恶犬低吼|3|a fierce dog growling menacingly
+小狗呜咽|4|a small dog whining and whimpering
+猫叫|2|a cat meowing
+猫咪呼噜|5|a cat purring close up
+野猫嘶叫|3|angry cat hissing and yowling
+公鸡打鸣|3|a rooster crowing at dawn
+母鸡咯咯|3|a hen clucking
+鸟群惊飞|4|birds flapping their wings and flying away
+乌鸦啼叫|3|a crow cawing three times
+猫头鹰叫|4|an owl hooting at night
+鹰啸|3|an eagle screeching high in the sky
+鸽子扑翅|2|a pigeon flapping its wings and flying away
+海鸥鸣叫|3|seagulls crying
+黄莺啼鸣|5|a bird chirping and singing
+狼嚎|5|a lone wolf howling
+群狼低吼|4|a pack of wolves growling and snarling
+虎啸|3|a tiger roaring powerfully
+狮吼|3|a lion roaring
+熊吼|3|a big bear growling and roaring
+牛哞|3|a cow mooing
+羊咩|2|a sheep bleating
+猪哼|3|a pig grunting and snorting
+蛇嘶|3|a snake hissing and slithering
+蛙鸣|3|a single frog croaking
+蜜蜂飞过|3|a bee buzzing past the ear
+蚊子嗡嗡|3|a mosquito buzzing near the ear
+老鼠吱吱|2|a rat squeaking and scurrying
+蝙蝠群飞|3|bats screeching and flapping in a cave
+大象长鸣|3|an elephant trumpeting
+鲸歌|6|a whale singing underwater
+# 怪物|怪物,恐怖
+巨兽咆哮|4|a gigantic monster roaring, deep and terrifying
+巨龙怒吼|4|a huge dragon roaring and breathing fire
+僵尸低吟|4|a zombie groaning and gurgling
+女鬼哭泣|5|a ghostly woman sobbing in the distance, reverb
+鬼魅低笑|3|a sinister ghostly laugh, echoing
+恶魔低语|4|a demonic distorted whisper, unintelligible
+怪物啃食|4|a monster chewing flesh and bones
+触手蠕动|3|slimy tentacles squirming, wet squelch
+利爪刮墙|3|claws scraping on a wall, screechy
+怪物喘息|4|a large creature breathing heavily
+骷髅走动|4|a skeleton walking, bones rattling
+# 惊悚转场|恐怖,紧张
+惊吓重音|3|a loud dramatic orchestral hit, horror film sting
+心跳加速|6|a human heartbeat getting faster
+沉重心跳|5|slow deep heartbeat thumps
+诡异划弦|3|eerie violin screech, horror stinger
+低沉轰鸣|4|a dark cinematic low boom with long tail
+悬念上升|5|a tense riser sound building up and cutting off
+耳鸣|4|a high pitched continuous sine tone ringing
+恐怖耳语掠过|4|creepy whispering voices, horror
+倒放吸气|2|a reversed eerie breath sound
+金属刮擦|3|slow metal scraping, nails on metal
+# 转场提示|转场
+轻柔转场|2|a soft airy transition whoosh
+快速掠过|1|a fast short whoosh passing by
+风铃转场|3|a gentle wind chime sweep, magical transition
+书页翻动转场|2|a single book page turning, clean
+鼓点收束|2|one deep cinematic drum hit
+铜锣一响|4|a large gong struck once, long resonance|锣
+木鱼一声|1|a single wooden fish percussion knock|木鱼
+醒木拍桌|1|a wooden block slapped once on a table|拍桌
+古筝刮奏|3|a guzheng glissando
+回忆闪回|3|a dreamy flashback transition, reversed shimmer
+钟声悠远|7|one distant deep temple bell strike with long decay|钟声
+叮的一声|3|a small bell rings once, ding
+# 日常物品|日常
+翻书|2|pages of a book being flipped
+纸张撕碎|2|a sheet of paper being torn apart
+揉纸团|2|a piece of paper crumpled into a ball
+展开卷轴|3|paper rustling and unrolling
+毛笔书写|4|a brush writing on rice paper, soft strokes
+钢笔书写|4|a pen scribbling on paper|写字
+拆开信封|2|an envelope being torn open
+盖章|1|a stamp pressed firmly on paper
+打字机|4|an old typewriter typing then carriage return bell
+键盘打字|4|fast typing on a computer keyboard|键盘
+钥匙晃动|2|a bunch of keys jingling|钥匙
+硬币落地|2|a coin dropped on a hard floor and spinning|钱币
+倒出银两|2|a handful of coins poured onto a wooden table|钱币
+算盘拨动|3|abacus beads clicking quickly
+打开木盒|2|a small wooden box opened with a creak
+抽屉拉开|2|a wooden drawer pulled open
+拉上拉链|1|a zipper being pulled
+抖开被褥|3|cloth flapping, fabric being shaken
+拉开窗帘|3|curtain rings sliding along a metal rod
+椅子拖动|2|a wooden chair dragged on the floor
+坐下|1.5|a person sitting down on a creaky wooden chair
+重物放下|2|a heavy object dropped on a wooden floor with a thud
+划火柴|2|a match being struck and flaring|点火
+打火机|1.5|a metal lighter flicked open and lit|点火
+点燃蜡烛|3|a match being struck and lit|点火
+吹灭蜡烛|2|a person blowing out air, a short puff of breath
+剪刀裁布|2|scissors cutting through cloth
+扫地|4|a broom sweeping a stone floor
+相机快门|1|a camera shutter click
+电灯开关|2|a light switch clicking on
+挂钟滴答|5|a wall clock ticking steadily|钟表
+老座钟报时|8|a clock bell chiming, bong, grandfather clock|钟表
+折扇打开|1|a paper folding fan snapped open
+雨伞撑开|1.5|an umbrella popped open
+瓶塞拔出|1|a cork pulled from a bottle with a pop
+铃铛摇动|2|a small hand bell ringing
+首饰碰响|2|delicate jade and silver jewelry tinkling
+摇骰子|3|dice shaken in a cup and thrown on a table
+洗牌|3|a deck of cards being shuffled
+棋子落盘|1|a stone go piece placed on a wooden board|下棋
+# 饮食|饮食
+倒水|3|water poured into a glass|倒茶
+斟茶|3|hot tea poured from a teapot into a small cup|倒茶
+倒酒|3|wine poured from a jar into a bowl
+大口喝水|2|a person gulping down water|喝水
+小口喝茶|1.5|a person sipping hot tea|喝茶
+咀嚼脆物|3|a person crunching on crispy food
+吸面条|2|a person slurping noodles
+碗筷碰响|2|chopsticks tapping against a porcelain bowl|碗碟
+放下茶杯|1|a teacup placed on a saucer
+切菜|4|a knife chopping vegetables quickly on a board
+下锅爆炒|4|food thrown into a hot oily wok, loud sizzle
+水烧开|5|a kettle boiling and whistling
+汤锅翻滚|4|thick soup bubbling in a pot
+开易拉罐|1.5|a soda can opened, fizz
+# 人声|人声
+女子惊叫|2|a woman screaming in terror|尖叫
+男子惨叫|2|a man screaming in pain|惨叫
+倒吸凉气|2|a person inhaling sharply, one quick loud breath in
+长长叹气|2|a person sighing deeply|叹气
+剧烈喘息|4|a person panting heavily after running|喘息
+连声咳嗽|3|a person coughing repeatedly|咳嗽
+清嗓子|1|a man clearing his throat
+打喷嚏|1.5|a person sneezing
+低声啜泣|4|a woman sobbing softly|哭
+婴儿啼哭|4|a newborn baby crying|哭
+孩童欢笑|3|a small child giggling happily|笑声
+爽朗大笑|3|a man laughing heartily|笑声
+阴险冷笑|2|a villain chuckling darkly|笑声
+姑娘们嬉笑|3|a group of girls giggling together|笑声
+众人惊呼|2|a crowd gasping in shock
+众人哄笑|3|a group of people laughing out loud|笑声
+齐声呐喊|3|an army of soldiers shouting a battle cry together|呐喊
+热烈鼓掌|5|an audience applauding|掌声
+零星掌声|3|a few people clapping slowly|掌声
+打哈欠|4|a man yawning loudly
+打鼾|5|a man snoring loudly
+吹口哨|2|a person whistling a short tune
+牙齿打颤|3|teeth chattering from the cold
+响指|1|a finger snap
+击掌|1|one loud hand clap
+昏倒|3|a man groans and then his body falls on the floor with a thud
+# 电子通讯|现代
+手机震动|3|a mobile phone vibrating on a wooden table|电话
+手机铃声|4|a simple modern mobile phone ringtone|电话
+老式电话铃|4|an old rotary telephone bell ringing|电话
+消息提示音|2|a phone notification chime, two electronic beeps|手机
+电话挂断|2|phone hang up click and busy tone|电话
+拨号音|3|phone keypad dialing tones|电话
+电话忙音|3|telephone busy signal|电话
+对讲机|2|a walkie talkie squelch and static beep
+无线电杂音|3|radio tuning through static|收音机
+闹钟响|3|a digital alarm clock beeping|闹钟
+老式闹铃|3|a mechanical alarm clock ringing loudly|闹钟
+电脑开机|3|a computer powering on, fan and beep
+心电监护|5|a heart monitor beeping steadily|医院
+心跳停止|5|a heart monitor flatline, continuous tone|医院
+定时炸弹|5|a bomb timer beeping faster and faster|紧张
+防空警报|5|an air raid siren slowly rising and falling|警报
+电流短路|2|electric sparks short circuit|电流
+# 交通|交通
+汽车启动|3|a car engine starting|汽车
+汽车驶过|5|a car passing by on a road|汽车
+急刹车|3|car tires screeching and skidding on the road|刹车
+汽车相撞|3|a violent car crash, metal and glass|车祸
+汽车喇叭|2|a car horn honking twice|喇叭
+引擎轰鸣|4|a sports car revving and accelerating away|汽车
+摩托车驶过|4|a motorcycle roaring past
+自行车铃|1.5|a bicycle bell ringing twice
+警笛|5|a police siren passing by|警车
+救护车|5|an ambulance siren approaching|医院
+火车汽笛|5|a steam train blowing its whistle|火车
+火车驶过|7|a train rushing past on rails|火车
+轮船汽笛|5|a big ship horn blowing|轮船
+飞机起飞|8|a jet plane flying overhead, loud engine roar|飞机
+直升机飞过|8|a helicopter flying overhead, rotor blades chopping|直升机
+马车驶过|6|a horse drawn carriage passing on cobblestones|马车
+木车轮滚动|4|an old wooden cart wheel creaking along
+划桨|4|wooden oars rowing in water|划船
+船锚落水|3|a heavy anchor chain dropping into the water
+车轮碾过积水|3|a car hits a puddle with a big water splash
+# 水火土石|自然
+落水|2|a person falling into deep water, big splash|水花
+跳入水中|3|a loud splash as a person jumps into water|水花
+石子入水|1.5|a small stone thrown into a pond, plop|水花
+水中挣扎|4|a person splashing and struggling in water|水花
+拧干湿布|2|a wet cloth being wrung out, water dripping
+水桶打水|4|a wooden bucket lowered into a well and splashing
+泼水|1.5|a bucket of water thrown on the ground
+水龙头|3|a tap turned on, water running into a sink
+火焰腾起|2|a big flame suddenly igniting, whoosh|火焰
+火堆噼啪|5|a campfire crackling and popping|火焰
+水浇灭火|3|water thrown on a fire, loud steam hiss
+岩石滚落|4|large rocks tumbling down a cliff
+墙壁倒塌|4|a brick wall collapsing with rubble
+泥土挖掘|4|a shovel digging into soil|挖土
+大树倒下|5|a big tree cracking and falling in a forest
+树枝折断|1|a dry branch snapping
+拨开草丛|2|someone pushing through bushes
+铁锤打铁|3|a blacksmith hammer striking hot metal on an anvil
+锯木头|4|a hand saw cutting wood
+劈柴|1.5|an axe splitting a log
+钉钉子|3|a hammer driving a nail into wood
+铁链拖地|4|heavy iron chains dragged across a stone floor|铁链
+齿轮转动|4|large ancient gears and mechanisms turning
+机关触发|2|a hidden trap mechanism triggered, click and rumble
+# 乐器礼仪|乐器
+战鼓三响|4|three powerful war drum strikes|战鼓
+急促鼓点|4|fast intense drum roll|战鼓
+号角长鸣|5|a deep ancient war horn blowing|号角
+唢呐一声|3|a suona horn playing a short festive phrase
+鞭炮齐鸣|6|a long string of firecrackers exploding|鞭炮
+烟花升空|4|a firework rocket launching and bursting|烟花
+铜铃轻响|2|a small bronze bell tinkling in the wind
+琵琶急弦|3|fast dramatic pipa strumming
+古琴一拨|4|a single deep guqin string plucked, long decay
+竹笛一声|3|a short lonely bamboo flute phrase
+编钟敲响|4|ancient Chinese bronze chime bells struck
+开堂威武|4|wooden sticks banging on the floor repeatedly
+# 科幻|科幻
+激光射击|2|a laser gun firing, sci-fi pew|激光
+激光连射|3|rapid laser gun fire|激光
+光剑挥动|2|an energy sword humming and swinging
+能量充能|3|a futuristic weapon charging up
+飞船起飞|6|a spaceship engine igniting and taking off|飞船
+飞船掠过|3|a spaceship flying past at high speed|飞船
+跃迁|4|a spaceship jumping to hyperspace|飞船
+机器人行走|4|a heavy robot walking, servo motors|机器人
+机械臂运转|3|a robotic arm moving, servo whir|机器人
+系统启动|3|a futuristic computer interface booting up|系统
+系统提示音|1.5|a clean futuristic notification chime|系统
+全息投影|3|a futuristic hologram device turning on, electronic hum and beeps
+扫描|3|a sci-fi scanner sweeping with pulsing tones
+机甲变形|4|a giant robot transforming, metal parts locking
