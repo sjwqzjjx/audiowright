@@ -28,11 +28,14 @@ actor SoundLibrary {
         return hash
     }
 
+    func hasFile(_ asset: SoundAsset, root: URL) -> Bool {
+        (try? stamp(asset.rawURL(in: root)).size) == asset.frames * 8
+    }
+
     private func check(_ asset: SoundAsset, root: URL) throws {
         try asset.validate()
         _ = try SoundFiles.folder(root, create: false)
-        let raw = asset.rawURL(in: root)
-        guard try stamp(raw).size == asset.frames * 8, try digest(raw) == asset.fingerprint else {
+        guard hasFile(asset, root: root), try digest(asset.rawURL(in: root)) == asset.fingerprint else {
             throw SoundError.mismatch
         }
     }
@@ -90,6 +93,11 @@ actor SoundLibrary {
     private func checked(_ assets: [SoundAsset], root: URL) throws -> [SoundAsset] {
         try assets.map { asset in
             var result = asset
+            // 公共库里的内置素材可能有上千个，列表里只看文件大小，使用前再核对指纹。
+            if root == Self.sharedRoot, BuiltinSound.isBuiltin(asset.id), hasFile(asset, root: root) {
+                result.problem = nil
+                return result
+            }
             do {
                 try check(asset, root: root)
                 result.problem = nil
@@ -119,7 +127,7 @@ actor SoundLibrary {
     /// 改说明信息。音频、类别和指纹不变，已有音轨不受影响。
     func update(_ asset: SoundAsset, projectURL: URL, name: String, tags: [String], license: String,
                 credit: String, shareable: Bool) throws -> SoundAsset {
-        guard !SoundPreset.isBuiltin(asset.id) else { throw SoundError.builtin }
+        guard !SoundPreset.isBuiltin(asset.id), !BuiltinSound.isBuiltin(asset.id) else { throw SoundError.builtin }
         let directory = try SoundFiles.folder(projectURL, create: false)
         let assets = try SoundFiles.index(directory)
         guard let old = assets.first(where: { $0.id == asset.id && $0.fingerprint == asset.fingerprint }) else {
@@ -318,7 +326,7 @@ actor SoundLibrary {
     }
 
     /// 目标已是同样内容时不覆盖：播放器可能正开着它。
-    private func publish(_ source: URL, at destination: URL, hash: String) throws {
+    func publish(_ source: URL, at destination: URL, hash: String) throws {
         if (try? digest(destination)) == hash { return }
         guard rename(source.path, destination.path) == 0 else { throw SoundError.invalid }
     }

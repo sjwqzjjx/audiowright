@@ -66,14 +66,55 @@ final class SoundReviewModelTests: XCTestCase {
         await model.analyze(plan)
         var item = try XCTUnwrap(model.review.items.first { $0.event == "敲门" })
         item.state = .accepted
-        await model.update(item, action: .insert(knock), insert: { _, _, _ in nil }, generate: { _, _, _ in })
+        await model.update(item, action: .insert(.local(knock)), insert: { _, _, _ in nil }, generate: { _, _, _ in })
         XCTAssertNil(model.review.items.first { $0.id == item.id }?.trackID)
         var calls = 0
         for _ in 0..<2 {
             let current = try XCTUnwrap(model.review.items.first { $0.id == item.id })
-            await model.update(current, action: .insert(knock), insert: { _, _, _ in calls += 1; return 9 }, generate: { _, _, _ in })
+            await model.update(current, action: .insert(.local(knock)), insert: { _, _, _ in calls += 1; return 9 }, generate: { _, _, _ in })
         }
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(model.review.items.first { $0.id == item.id }?.trackID, 9)
+    }
+
+    /// 下载内置素材期间关掉面板：不再插入，也不能用旧记录盖掉重新打开后做的决定。
+    func testClosingWhileDownloadingNeitherInsertsNorOverwritesNewerReview() async throws {
+        let (tmp, project, root, plan) = try await setup()
+        defer { withExtendedLifetime(tmp) {} }
+        let assets = try await SoundLibrary.shared.load(projectURL: root)
+        let knock = try XCTUnwrap(assets.first { $0.matches("敲门") })
+        let sound = BuiltinSound(id: "sfx-test", kind: "sfx", group: "", name: "测试", tags: ["敲门"], frames: 1, channels: 1,
+                                 bytes: 1, sha256: "", fingerprint: String(repeating: "a", count: 64), model: "")
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        let old = SoundReviewModel(project: project, url: root, chapter: plan.chapterID, obtain: { _, _ in
+            for await _ in gate {}
+            return knock
+        })
+        await old.load()
+        await old.analyze(plan)
+        var item = try XCTUnwrap(old.review.items.first { $0.event == "敲门" })
+        item.state = .accepted
+        var calls = 0
+        let accepted = item
+        let work = Task {
+            await old.update(accepted, action: .insert(.builtin(sound)), insert: { _, _, _ in calls += 1; return 9 },
+                             generate: { _, _, _ in })
+        }
+        while old.fetching == nil { await Task.yield() }
+        XCTAssertEqual(old.fetching, item.id)
+        XCTAssertFalse(old.canChange)
+        old.active = false
+
+        let new = SoundReviewModel(project: project, url: root, chapter: plan.chapterID)
+        await new.load()
+        item.state = .rejected
+        item.reason = "不要"
+        await new.update(item, action: .save, insert: { _, _, _ in nil }, generate: { _, _, _ in })
+        open.finish()
+        await work.value
+        XCTAssertEqual(calls, 0)
+        XCTAssertNil(old.fetching)
+        let saved = try await SoundLibrary.shared.review(projectURL: root, chapterID: plan.chapterID)
+        XCTAssertEqual(saved.items.first { $0.id == item.id }?.state, .rejected)
     }
 }

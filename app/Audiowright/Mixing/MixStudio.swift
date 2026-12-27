@@ -21,6 +21,8 @@ struct MixStudio: View {
     @State private var generation: Request?
     @State private var replacement: MixClip?
     @State private var confirmClose = false
+    /// 正在取用素材（可能要下载），这期间不能改插入位置或取消替换。
+    @State private var fetching = false
 
     private func dismiss() {
         if model.mixSession === session { model.mixSession = nil }
@@ -108,16 +110,18 @@ struct MixStudio: View {
         switch page {
         case .sounds:
             VStack(alignment: .leading, spacing: 10) {
-                if let replacement {
-                    HStack {
-                        Text("选择替换「\(replacement.settings.name)」的素材")
-                        Spacer()
-                        Button("取消替换") { self.replacement = nil }
+                Group {
+                    if let replacement {
+                        HStack {
+                            Text("选择替换「\(replacement.settings.name)」的素材")
+                            Spacer()
+                            Button("取消替换") { self.replacement = nil }
+                        }
+                    } else {
+                        MixLinePicker(label: "插入到", lines: session.lines, value: $session.anchor)
                     }
-                } else {
-                    MixLinePicker(label: "插入到", lines: session.lines, value: $session.anchor)
-                }
-                SoundLibraryPane(model: model, anchor: session.anchor) { asset, id, gain in
+                }.disabled(fetching)
+                SoundLibraryPane(model: model, anchor: session.anchor, onBusy: { fetching = $0 }) { asset, id, gain in
                     let saved = if let replacement, id == nil {
                         await session.replace(replacement, with: asset)
                     } else {
