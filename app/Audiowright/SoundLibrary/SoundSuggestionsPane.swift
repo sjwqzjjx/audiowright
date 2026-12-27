@@ -9,7 +9,7 @@ struct SoundSuggestionsPane: View {
     let anchor: Int64?
     let assets: [SoundAsset]
     let playing: String?
-    let listen: (SoundAsset) -> Void
+    let listen: (SoundChoice) -> Void
     let onInsert: SoundInsert
     let onGenerate: (String, Bool, Int64) -> Void
 
@@ -20,7 +20,7 @@ struct SoundSuggestionsPane: View {
     @State private var model: SoundReviewModel
 
     init(store: ProjectStore, anchor: Int64?, assets: [SoundAsset], playing: String?,
-         listen: @escaping (SoundAsset) -> Void, onInsert: @escaping SoundInsert,
+         listen: @escaping (SoundChoice) -> Void, onInsert: @escaping SoundInsert,
          onGenerate: @escaping (String, Bool, Int64) -> Void) {
         self.store = store
         self.anchor = anchor
@@ -58,7 +58,7 @@ struct SoundSuggestionsPane: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if visible.isEmpty && !busy { Text("暂无可用建议").foregroundStyle(.secondary) }
                     ForEach(visible) { item in
-                        SoundSuggestionRow(item: item, assets: assets, playing: playing,
+                        SoundSuggestionRow(item: item, assets: assets, fetching: model.fetching == item.id, playing: playing,
                                            listen: listen, update: { item, action in
                                                Task { await model.update(item, action: action, insert: onInsert, generate: onGenerate) }
                                            })
@@ -109,19 +109,23 @@ struct SoundSuggestionsPane: View {
 }
 
 enum SoundReviewAction {
-    case save, insert(SoundAsset), generate
+    case save, insert(SoundChoice), generate
 }
 
 private struct SoundSuggestionRow: View {
     @State var item: SoundSuggestion
     let assets: [SoundAsset]
+    let fetching: Bool
     let playing: String?
-    let listen: (SoundAsset) -> Void
+    let listen: (SoundChoice) -> Void
     let update: (SoundSuggestion, SoundReviewAction) -> Void
 
-    private var match: SoundAsset? {
-        let matches = item.matches(in: assets)
-        return matches.first { $0.id == item.preferredID } ?? matches.first
+    private var match: SoundChoice? { item.choice(in: assets) }
+
+    /// 同一事件的内置素材，去掉项目里已有且能用的。
+    private var library: [BuiltinSound] {
+        let own = Set(assets.filter(\.isUsable).map(\.id))
+        return BuiltinSounds.shared.matches(event: item.event, kind: item.kind).filter { !own.contains($0.assetID) }
     }
 
     var body: some View {
@@ -137,8 +141,13 @@ private struct SoundSuggestionRow: View {
                 TextField("声音描述", text: $item.prompt, axis: .vertical)
                 Picker("匹配", selection: $item.preferredID) {
                     Text("自动匹配").tag(String?.none)
-                    ForEach(assets.filter { $0.isUsable && $0.kind == item.kind }) { asset in
-                        Text(asset.name).tag(Optional(asset.id))
+                    Section("项目素材") {
+                        ForEach(assets.filter { $0.isUsable && $0.kind == item.kind }) { asset in
+                            Text(asset.name).tag(Optional(asset.id))
+                        }
+                    }
+                    Section("内置素材") {
+                        ForEach(library) { sound in Text(sound.name).tag(Optional(sound.assetID)) }
                     }
                 }
                 if let match {
@@ -153,8 +162,9 @@ private struct SoundSuggestionRow: View {
                         Label("已插入", systemImage: "checkmark").foregroundStyle(.secondary)
                             .help("在混音时间线移除这条音轨后可以再次插入")
                     } else if let match {
-                        Button("插入原句") { update(item, .insert(match)) }
-                    } else if item.canGenerate(in: assets) {
+                        Button(fetching ? "正在下载…" : "插入原句") { update(item, .insert(match)) }
+                    }
+                    if item.trackID == nil, item.canGenerate(in: assets) {
                         Button("选择生成…") { update(item, .generate) }
                     }
                     Button(item.state == .muted ? "恢复" : "静音") {

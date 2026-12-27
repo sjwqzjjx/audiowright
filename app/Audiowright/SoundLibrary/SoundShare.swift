@@ -30,8 +30,9 @@ enum SoundShare {
         }.map(\.name)
     }
 
-    /// 应用里还有同一版内置素材的原件时，坏文件可以重做。
+    /// 应用里还有同一版内置素材的原件时，坏文件可以重做；内置素材库里的，对方可以重新下载。
     private static func canRebuild(_ asset: SoundAsset) -> Bool {
+        if BuiltinSound.isBuiltin(asset.id) { return BuiltinSounds.shared[SoundReference(asset)] != nil }
         guard let preset = SoundPreset.allCases.first(where: { $0.id == asset.id }) else { return false }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -49,7 +50,7 @@ enum SoundShare {
         let directory = try SoundFiles.folder(source, create: false)
         let used = Set(references)
         let assets = try SoundFiles.index(directory).filter {
-            (selected.contains($0.id) || SoundPreset.isBuiltin($0.id)) && used.contains(SoundReference($0))
+            (selected.contains($0.id) || SoundPreset.isBuiltin($0.id) || BuiltinSound.isBuiltin($0.id)) && used.contains(SoundReference($0))
         }
         guard !assets.isEmpty else { return 0 }
         let target = try SoundFiles.folder(destination)
@@ -94,6 +95,7 @@ enum SoundShare {
             return true
         } catch is SoundError {
             try? FileManager.default.removeItem(at: file)
+            if BuiltinSound.isBuiltin(asset.id) { return false }
             guard let preset = SoundPreset.allCases.first(where: { $0.id == asset.id }) else {
                 throw SoundError.damaged(asset.name)
             }

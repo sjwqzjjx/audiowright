@@ -47,18 +47,21 @@ struct SoundLibraryPane: View {
     let anchor: Int64?
     let onInsert: SoundInsert
     let onGenerate: (String, Bool, Int64) -> Void
+    let onBusy: (Bool) -> Void
 
-    init(model: AppModel, anchor: Int64? = nil, onInsert: @escaping SoundInsert,
+    /// `onBusy`：正在取用素材。这期间插入位置和替换目标不能再改。
+    init(model: AppModel, anchor: Int64? = nil, onBusy: @escaping (Bool) -> Void = { _ in }, onInsert: @escaping SoundInsert,
          onGenerate: @escaping (String, Bool, Int64) -> Void) {
         self.model = model
         self.anchor = anchor
         self.onInsert = onInsert
         self.onGenerate = onGenerate
+        self.onBusy = onBusy
     }
 
     var body: some View {
         if let store = model.project {
-            ProjectSounds(model: model, store: store, anchor: anchor ?? store.selectedSegmentID, onInsert: onInsert, onGenerate: onGenerate)
+            ProjectSounds(model: model, store: store, anchor: anchor ?? store.selectedSegmentID, onInsert: onInsert, onGenerate: onGenerate, onBusy: onBusy)
                 .id(ObjectIdentifier(store))
         } else {
             ContentUnavailableView("请先打开项目", systemImage: "music.note.list")
@@ -72,12 +75,14 @@ private struct ProjectSounds: View {
     let anchor: Int64?
     let onInsert: SoundInsert?
     let onGenerate: ((String, Bool, Int64) -> Void)?
+    var onBusy: (Bool) -> Void = { _ in }
     private var root: URL { store?.url ?? SoundLibrary.sharedRoot }
     @State private var assets: [SoundAsset] = []
     @State private var query = ""
     @State private var kind = ""
     @State private var loop = false
-    @State private var suggestions = false
+    @State private var tab = Tab.own
+    private enum Tab { case own, builtin, suggestions }
     @State private var importing: URL?
     @State private var editing: SoundAsset?
     @State private var removing: SoundUsage?
@@ -94,17 +99,19 @@ private struct ProjectSounds: View {
     @State private var visible = false
 
     private var filtered: [SoundAsset] {
-        assets.filter { (kind.isEmpty || $0.kind == kind) && $0.matches(query) }
+        assets.filter {
+            // 公共素材库里下载的内置素材归在“内置素材”一栏。
+            (store != nil || !BuiltinSound.isBuiltin($0.id)) && (kind.isEmpty || $0.kind == kind) && $0.matches(query)
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if store != nil {
-                Picker("素材与建议", selection: $suggestions) {
-                    Text("项目素材").tag(false)
-                    Text("音效建议").tag(true)
-                }.pickerStyle(.segmented).labelsHidden()
-            }
+            Picker("素材与建议", selection: $tab) {
+                Text(store == nil ? "我的素材" : "项目素材").tag(Tab.own)
+                Text("内置素材").tag(Tab.builtin)
+                if store != nil { Text("音效建议").tag(Tab.suggestions) }
+            }.pickerStyle(.segmented).labelsHidden()
             HStack {
                 Button("导入…", systemImage: "square.and.arrow.down") {
                     matching = nil
@@ -123,10 +130,17 @@ private struct ProjectSounds: View {
             if let errorMessage {
                 Text(errorMessage).foregroundStyle(.red).font(.callout).textSelection(.enabled)
             }
-            if suggestions, let store, let onInsert, let onGenerate {
-                SoundSuggestionsPane(store: store, anchor: anchor, assets: assets, playing: playing, listen: listen,
-                                     onInsert: onInsert, onGenerate: onGenerate)
+            if tab == .suggestions, let store, let onInsert, let onGenerate {
+                SoundSuggestionsPane(store: store, anchor: anchor, assets: assets, playing: playing, listen: { choice in
+                    switch choice {
+                    case .local(let asset): listen(asset)
+                    case .builtin(let sound): listen(sound)
+                    }
+                }, onInsert: onInsert, onGenerate: onGenerate)
                     .id(store.selectedChapterID)
+            } else if tab == .builtin {
+                BuiltinSoundList(useTitle: store != nil ? "使用素材" : model.project.map { "加入《\($0.summary.title)》" },
+                                 playing: playing, busy: inserting, listen: listen, use: use)
             } else {
                 TextField("查找名称或标签", text: $query)
                 Picker("类别", selection: $kind) {
@@ -144,6 +158,9 @@ private struct ProjectSounds: View {
                                 Text("项目缺少\(SoundAsset.kinds[ref.kind] ?? "素材") · \(ref.fingerprint.prefix(12))")
                                     .foregroundStyle(.orange)
                                 Spacer()
+                                if let sound = BuiltinSounds.shared[ref] {
+                                    Button("重新下载") { repair(sound) }.disabled(inserting)
+                                }
                                 Button("重连…") {
                                     matching = ref
                                     importing = pick(raw: true)
@@ -160,7 +177,8 @@ private struct ProjectSounds: View {
             }
         }
         .onAppear { visible = true }
-        .onDisappear { visible = false; stop() }
+        .onDisappear { visible = false; stop(); onBusy(false) }
+        .onChange(of: inserting) { _, value in onBusy(value) }
         .onReceive(NotificationCenter.default.publisher(for: SoundLibrary.changed)) { notification in
             if notification.object as? URL == root { version += 1 }
         }
@@ -238,6 +256,9 @@ private struct ProjectSounds: View {
                     }
                 }
                 HStack {
+                    if let sound = BuiltinSounds.shared[SoundReference(asset)] {
+                        Button("重新下载") { repair(sound) }.disabled(inserting)
+                    }
                     Button("重连音频…") {
                         guard let file = pick(raw: true) else { return }
                         Task {
@@ -275,7 +296,7 @@ private struct ProjectSounds: View {
 
     @ViewBuilder private func manage(_ asset: SoundAsset) -> some View {
         if !SoundPreset.isBuiltin(asset.id) {
-            Button("编辑…") { editing = asset }
+            if !BuiltinSound.isBuiltin(asset.id) { Button("编辑…") { editing = asset } }
             Button("删除…") { confirmRemoval(asset) }
         }
     }
@@ -289,6 +310,38 @@ private struct ProjectSounds: View {
                 guard visible else { return }
                 stop()
                 _ = await onInsert?(current, nil, nil)
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    /// 内置素材：先下载并复制到书里，再插入或提示已加入。
+    private func use(_ sound: BuiltinSound) {
+        guard let project = store ?? model.project else { return }
+        inserting = true
+        Task {
+            defer { inserting = false }
+            do {
+                let asset = try await BuiltinSoundStore.shared.obtain(sound, for: project.url)
+                errorMessage = nil
+                guard visible else { return }
+                if let onInsert {
+                    stop()
+                    _ = await onInsert(asset, nil, nil)
+                } else {
+                    model.banner = "已加入《\(project.summary.title)》的混音素材"
+                }
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func repair(_ sound: BuiltinSound) {
+        inserting = true
+        Task {
+            defer { inserting = false }
+            do {
+                _ = try await BuiltinSoundStore.shared.obtain(sound, for: root)
+                errorMessage = nil
+                version += 1
             } catch { errorMessage = error.localizedDescription }
         }
     }
@@ -330,15 +383,28 @@ private struct ProjectSounds: View {
     }
 
     private func listen(_ asset: SoundAsset) {
-        let same = playing == asset.id
+        let root = self.root
+        listen(asset.id) { (asset, root) }
+    }
+
+    /// 没下载的先下载，从公共素材库播放。
+    private func listen(_ sound: BuiltinSound) {
+        listen(sound.assetID) { (try await BuiltinSoundStore.shared.obtain(sound), BuiltinSoundStore.shared.root) }
+    }
+
+    private func listen(_ id: String, source: @escaping @MainActor () async throws -> (SoundAsset, URL)) {
+        let same = playing == id
         stop()
         guard !same else { return }
         // 两路声音不叠在一起：先停下正在播的章节和其他试听。
         model.pausePlaybackForAudition()
-        let root = self.root
-        playing = asset.id
+        playing = id
         playback = Task {
             do {
+                let (asset, root) = try await source()
+                guard !Task.isCancelled else { return }
+                // 下载期间用户可能又放起了别的声音。
+                model.pausePlaybackForAudition()
                 let worker = Task.detached { try SoundAudio.preview(asset, project: root) }
                 let url = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 guard !Task.isCancelled else { try? FileManager.default.removeItem(at: url); return }

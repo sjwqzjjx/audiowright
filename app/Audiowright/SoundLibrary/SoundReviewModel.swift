@@ -9,8 +9,13 @@ import Observation
 @MainActor
 @Observable
 final class SoundReviewModel {
+    /// 取内置素材并放进项目，没下载的先下载。
+    typealias Obtain = @MainActor (BuiltinSound, URL) async throws -> SoundAsset
+
     private(set) var review = SoundReview()
     private(set) var busy = false
+    /// 正在为哪条建议下载内置素材。
+    private(set) var fetching: SoundSuggestion.ID?
     /// 审核记录读完之前不能分析或改动，否则会用空历史覆盖。
     private(set) var loaded = false
     var failure: String?
@@ -20,7 +25,11 @@ final class SoundReviewModel {
     @ObservationIgnored private let url: URL
     @ObservationIgnored private let chapter: Int64?
 
-    init(project: Project, url: URL, chapter: Int64?) {
+    @ObservationIgnored private let obtain: Obtain
+
+    init(project: Project, url: URL, chapter: Int64?,
+         obtain: @escaping Obtain = { try await BuiltinSoundStore.shared.obtain($0, for: $1) }) {
+        self.obtain = obtain
         self.project = project
         self.url = url
         self.chapter = chapter
@@ -83,7 +92,7 @@ final class SoundReviewModel {
             guard active else { return }
             switch action {
             case .save: break
-            case .insert(let asset): try await place(asset, at: index, chapter: chapter, insert: insert)
+            case .insert(let choice): try await place(choice, at: index, chapter: chapter, insert: insert)
             case .generate:
                 let current = try await SoundLibrary.shared.refresh(projectURL: url)
                 guard item.canGenerate(in: current) else { throw SoundError.stale }
@@ -92,11 +101,22 @@ final class SoundReviewModel {
         } catch { failure = CoreErrorText.message(error) }
     }
 
-    /// 先写音轨，成功后才记录“已插入”。
-    private func place(_ asset: SoundAsset, at index: Int, chapter: Int64, insert: SoundInsert) async throws {
+    /// 先写音轨，成功后才记录“已插入”。下载期间一直占着 busy；面板关了就不再插入，也不再写记录。
+    private func place(_ choice: SoundChoice, at index: Int, chapter: Int64, insert: SoundInsert) async throws {
         let item = review.items[index]
         guard item.occurred, item.state == .accepted, item.trackID == nil else { throw SoundError.consent }
+        let asset: SoundAsset
+        switch choice {
+        case .local(let own): asset = own
+        case .builtin(let sound):
+            fetching = item.id
+            defer { fetching = nil }
+            asset = try await obtain(sound, url)
+            guard active else { return }
+            try item.validateAnchor(in: project, chapterID: chapter)
+        }
         let current = try await SoundLibrary.shared.verified(asset, projectURL: url)
+        guard active else { return }
         guard let track = await insert(current, item.segmentID, item.gainOffset) else { return }
         var result = review
         result.items[index] = item.inserted(track: track, fingerprint: current.fingerprint)

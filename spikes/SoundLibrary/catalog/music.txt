@@ -1,0 +1,318 @@
+# 古风|舒缓,古代
+月下独酌|60|guqin and xiao flute, slow, sparse, melancholic ancient Chinese solo, moonlit night, soft reverb
+山水清音|60|solo guqin, flowing arpeggios, serene mountains and streams, ancient Chinese
+江南烟雨|60|soft dizi and guzheng, misty southern China, gentle, lyrical, slow
+竹林听风|60|breathy xiao flute with sparse guqin, bamboo forest calm, meditative
+莲塘轻歌|60|light pipa and dizi, cheerful water town folk tune, moderate tempo
+青梅煮酒|60|guzheng and erhu duet, relaxed, nostalgic, warm ancient Chinese mood
+长亭送别|60|mournful erhu melody with soft strings, farewell, ancient Chinese, slow|悲伤
+塞外孤烟|60|lonely morin khuur and frame drum, vast desert frontier, ancient, slow
+边关明月|60|xun ocarina and low strings, frontier fortress under moonlight, solitary
+茶烟轻扬|60|gentle guzheng with soft bells, tea ceremony, peaceful, minimal
+春日踏青|60|bright dizi, plucked pipa, light percussion, spring outing, joyful
+灯火元宵|60|festive Chinese folk ensemble, suona, dizi, gongs, lantern festival, lively|欢快
+深闺幽怨|60|delicate pipa solo, slow, sorrowful palace lady|悲伤
+书院清晨|60|calm guqin and light woodblock, scholarly, fresh morning
+晚舟归渡|60|guzheng glissandi, sunset over a lake, fishing boats, graceful, original melody
+踏雪寻梅|60|sparse xiao and celesta-like bells, snowy landscape, elegant, cool
+古寺禅音|60|meditative temple bells, low drone, soft bamboo flute, Zen
+江湖夜雨|60|xiao flute over plucked sanxian, wandering swordsman, wistful, rainy night
+醉卧沙场|60|heroic yet sad pipa and war drum, ancient soldier's lament|悲伤
+市井晨光|60|cheerful sanxian and dizi, bustling ancient town morning|欢快
+红妆出嫁|60|traditional Chinese wedding music, suona and drums, festive, celebratory|欢快
+秋水长天|60|expansive guzheng and string ensemble, autumn river, graceful
+古道西风|60|slow erhu and sparse plucked strings, old road, weary traveler|悲伤
+桃花源|60|dreamy harp-like guzheng, birdsong flute, idyllic hidden valley
+夜宴笙歌|60|elegant Tang dynasty style banquet music, pipa, sheng, light drums
+落花流水|60|soft pipa and strings, falling petals, bittersweet, slow
+楚汉风云|60|dramatic pipa solo with rapid strumming, ancient battle tension|紧张
+药香小筑|60|warm plucked ruan and soft flute, quiet herbal cottage, gentle
+# 仙侠|仙侠,奇幻
+御剑凌云|60|epic Chinese xianxia orchestral, soaring dizi and erhu melody, guzheng arpeggios, taiko drums, heroic and uplifting
+云海仙山|60|ethereal Chinese fantasy, airy choir pads, guzheng, floating mountains above clouds|舒缓
+宗门大典|60|grand ceremonial xianxia orchestra, bronze bells, choir, majestic
+剑冢悟道|60|mystical guqin, deep drones, sword resonance, meditative cultivation|舒缓
+突破天劫|60|intense Chinese fantasy orchestra, thunderous drums, rising brass and choir, climax|紧张
+妖兽来袭|60|aggressive hybrid Chinese orchestral, war drums, snarling low brass, chase|紧张,战斗
+灵狐|60|playful mystical dizi, pizzicato strings, magical bells, fox spirit
+瑶池仙乐|60|heavenly harp, konghou, soft female choir vowels, celestial palace|舒缓
+魔尊降临|60|dark Chinese fantasy, ominous choir, heavy drums, low suona, menacing|紧张
+千年之恋|60|romantic xianxia ballad instrumental, erhu, piano, lush strings, longing|悲伤
+仙门试炼|60|adventurous Chinese fantasy orchestral, driving percussion, determined
+月宫清冷|60|cold ethereal pads, solo xiao, distant bells, lonely moon palace
+丹炉夜火|60|mysterious low plucked strings, soft percussion, alchemy, curious
+秘境探险|60|mysterious Chinese adventure score, marimba, pizzicato, bamboo flute, exploration
+九天雷动|60|epic taiko and brass, electric energy, Chinese fantasy battle|战斗
+凤凰涅槃|60|slow build to triumphant Chinese orchestral climax, rebirth, choir
+幽冥鬼域|60|dark ghostly Chinese underworld ambient, xun ocarina, whispering winds, drones|恐怖
+少年侠气|60|upbeat heroic wuxia theme, dizi lead, strummed pipa, galloping drums|欢快
+仙魔大战|60|colossal orchestral battle with Chinese instruments, choir, relentless drums|战斗
+尘缘已尽|60|sorrowful solo erhu and piano, farewell of immortals|悲伤
+灵泉静修|60|water-like guzheng ripples, soft pads, healing meditation|舒缓
+归隐山林|60|peaceful guqin, bamboo flute, light strings, retiring to the mountains|舒缓
+# 悬疑|紧张,悬疑
+心跳低音|40|minimal dark thriller underscore, slow ticking clock pulse, deep sub bass heartbeat, long low cello tremolo, rising tension, cold, sinister, film score, D minor, 60 bpm
+侦探追查|40|mystery investigation soundtrack, muted plucked double bass ostinato, soft ticking percussion, eerie high violin sustain, suspicious, noir crime film, C minor, 85 bpm
+暗流低鸣|30|dark cinematic suspense music, low ominous drone, slow deep heartbeat thumps, tense string tremolo rising||moss
+步步逼近|30|tense thriller film score, ticking clock, pulsing low synth bass, dissonant sustained strings building tension||moss
+案发现场|40|cold forensic crime underscore, sparse piano notes, icy synth pad, ticking hi-hat, E minor, 70 bpm
+尾随|40|stealthy tailing music, soft brushed percussion, creeping double bass, short muted trumpet, noir, 90 bpm
+密谋|40|conspiracy underscore, low clarinet, pulsing synth bass, secretive, B minor, 80 bpm
+倒计时|40|urgent countdown thriller, fast ticking clock, pulsing bass, staccato strings accelerating, 120 bpm
+审讯室|30|interrogation room tension, one low sustained drone, faint metallic hits, slow pulse||moss
+谜团重重|40|mysterious pizzicato strings, celesta, soft bass clarinet, puzzling detective theme, 95 bpm
+真相浮现|40|revelation underscore, slowly rising strings, piano ostinato, growing realisation, 75 bpm
+失踪|40|lonely missing person theme, distant piano, cold strings, uneasy silence, 60 bpm
+深夜来电|30|late night suspense, low dark synth drone, subtle dissonant bells, slow pulse||moss
+暗号|40|spy code breaking music, muted guitar, ticking percussion, minimal synth, 100 bpm
+追凶|40|fast crime chase, driving electronic pulse, staccato cellos, 130 bpm|追逐
+对峙|30|standoff tension, long low strings swelling, deep drum hits far apart||moss
+阴谋背后|40|political thriller score, repeating low piano motif, dark strings, 78 bpm
+迷雾街巷|40|foggy noir jazz, slow upright bass, smoky muted trumpet, brushed drums, mysterious
+嫌疑人|40|suspicious quirky suspense, bassoon, plucked strings, ticking, 88 bpm
+雨夜谜案|30|dark mystery atmosphere, low cello drone, distant metallic echoes, slow heartbeat||moss
+潜入|40|stealth infiltration, muted electronic pulse, soft taiko taps, tense, 105 bpm
+破局|40|clever breakthrough, building string ostinato, pulsing synth, confident tension, 110 bpm
+不安预感|30|uneasy premonition, quiet high string harmonics over a deep rumbling drone||moss
+旧档案|40|melancholic mystery piano, dusty tape texture, slow strings, cold case, 65 bpm
+命悬一线|40|extreme suspense, trembling strings, pounding heartbeat drum, rising pitch, 100 bpm
+暗夜跟踪|30|sinister pulsing bass, ticking percussion, dark atmospheric pads, thriller||moss
+宫闱疑云|40|ancient Chinese palace intrigue, low guqin plucks, tense strings, soft drum pulse|古代
+江湖暗杀|40|wuxia assassin suspense, xiao flute, sudden pipa plucks, quiet drums|古代
+密道|30|creeping underground tension, dark drone, slow dripping percussion, low strings||moss
+真假难辨|40|twisting mystery waltz, detuned piano, pizzicato, uncertain, 3/4
+沉默证人|30|very quiet tense drone, faint bowed metal, suspended feeling||moss
+最后线索|40|hopeful yet tense piano ostinato, light pulses, strings climbing, 92 bpm
+# 恐怖|恐怖,紧张
+尖锐弦乐|40|terrifying horror film score, screeching dissonant violin clusters, atonal, sudden low brass stabs, deep rumbling sub drone, dread, nightmare, no melody, no beat
+诡异童谣|40|creepy horror music box lullaby, slow broken out-of-tune toy piano, dark reverberant drone underneath, haunted, sinister, unsettling, minor key
+惊魂|30|horror movie music, deep evil drone, screeching dissonant strings, distant ghostly moans, terrifying atmosphere||moss
+鬼屋|30|creepy haunted house soundtrack, eerie detuned music box melody over a dark rumbling drone, unsettling||moss
+深渊凝视|30|horror soundtrack, enormous dark sub drone, slow groaning low brass, dread||moss
+红衣|40|Chinese ghost horror, eerie erhu glissando, distorted opera-like suona far away, cold drone
+冥婚|40|sinister Chinese wedding music, slow distorted suona, detuned gongs, dark drone, horror
+纸人|30|unsettling horror music, paper-like rustles, dissonant plucked strings, ghostly drone||moss
+废弃病院|30|horror hospital soundtrack, metallic scrapes, distorted hum, dissonant tones||moss
+黑暗中的呼吸|30|terrifying dark ambient music, slow breathing-like swells, sub bass rumble||moss
+恶灵附身|40|possession horror, frantic atonal strings, whispered textures, pounding low drum
+午夜钟声|30|horror score, distant tolling bell, dark choir-like drone, eerie strings||moss
+无人小镇|30|abandoned town horror ambient, lonely detuned piano notes, cold wind drone||moss
+怨念|30|vengeful ghost theme, wailing string glissandi, dark reverberant drone||moss
+破旧玩偶|40|creepy doll waltz, broken toy piano, music box, off-key, slow, horror
+祭祀|40|dark ritual horror, slow tribal drum, low male humming, ominous drones
+深海恐惧|30|deep sea horror soundtrack, vast underwater groans, sub drone, unsettling||moss
+血月|30|blood moon horror music, dissonant swelling brass, low evil drone||moss
+尸变|40|zombie horror action, distorted synth bass, frantic percussion, screeching strings, 140 bpm|追逐
+门后有人|30|quiet horror tension, very soft high strings, sudden deep thump, dark drone||moss
+镜中人|30|eerie glass harmonica tones, dissonant shimmering, haunted, cold||moss
+古墓惊魂|30|ancient tomb horror music, low stone rumble, ghostly flute, dissonant drone||moss
+梦魇|40|surreal nightmare score, reversed piano, warped strings, unstable pitch, dark
+诅咒|30|curse theme, slow ominous strings, low chanting texture, dark drone||moss
+荒村|30|deserted village horror, sparse detuned plucked strings, eerie wind drone||moss
+疯狂边缘|40|madness horror, spiraling violins, erratic piano clusters, growing chaos
+# 都市|都市
+雨夜咖啡|60|mellow lo-fi jazz, warm electric piano, brushed drums, upright bass, rainy night mood, relaxed|舒缓
+城市清晨|60|light acoustic guitar, soft piano, fresh optimistic city morning, 100 bpm|欢快
+地铁通勤|60|chill electronic beat, muted synth plucks, urban commute, 95 bpm
+深夜独行|60|lonely ambient electric guitar, soft pads, empty city at night|舒缓
+职场快节奏|60|busy corporate pulse, piano and light percussion, focused, 115 bpm
+商战风云|60|serious modern business drama, driving strings and electronic pulse|紧张
+周末时光|60|sunny indie pop instrumental, ukulele, claps, whistle, carefree|欢快
+酒吧微醺|60|slow smoky jazz trio, piano, double bass, brushes|舒缓
+校园青春|60|youthful acoustic pop instrumental, bright guitars, nostalgic campus|欢快
+毕业季|60|bittersweet piano and acoustic guitar, graduation, memories
+篮球少年|60|energetic hip hop beat, funky bass, sporty, 105 bpm|欢快
+都市霓虹|60|synthwave city night, retro synths, steady drums, 100 bpm
+出租屋|60|sparse melancholic lo-fi piano, vinyl crackle, solitude|悲伤
+豪门宴会|60|elegant string quartet waltz, luxurious ballroom
+豪车夜驰|60|sleek deep house, night drive, cool bass, 118 bpm
+医院长廊|60|quiet anxious piano, soft sustained strings, waiting|紧张
+逆袭时刻|60|confident trap orchestral, rising brass, powerful comeback, 90 bpm
+奋斗之路|60|inspirational piano and strings building with drums, determination
+雨中偶遇|60|soft romantic piano, light rain mood, gentle strings|浪漫
+电竞对决|60|aggressive electronic dubstep, gaming tournament, 140 bpm|战斗
+街头烟火|60|warm accordion and acoustic guitar, street food, everyday life|舒缓
+搬家那天|60|gentle folk guitar, reflective, new beginnings
+# 温情|舒缓,温情
+旧时光|60|gentle solo piano with soft strings, nostalgic, tender, slow tempo, emotional film score
+母亲的灯|60|warm lullaby piano, soft cello, motherly love, tender
+归家|60|heartwarming acoustic guitar and strings, coming home, hopeful
+冬日暖炉|60|cozy soft piano and clarinet, winter fireplace
+儿时夏天|60|nostalgic harmonica and guitar, childhood summer
+久别重逢|60|emotional strings swelling with piano, reunion
+静夜安眠|60|very soft ambient piano, sleep, calm night
+晨光微露|60|delicate piano, warm pads, sunrise, hopeful
+老友重聚|60|friendly acoustic folk, soft guitar, relaxed
+外婆的院子|60|gentle Chinese folk flute and guitar, countryside memories
+一封家书|60|tender solo cello and piano, letter from home
+原谅|60|quiet reconciling piano, gradually warmer strings
+守候|60|patient slow piano, sustained strings, faithful waiting
+小城故事|60|simple nostalgic melodica and guitar, small town, original melody
+治愈时刻|60|healing ambient, soft harp, warm synth pads
+初雪|60|sparkling celesta, soft piano, first snowfall
+感恩|60|uplifting gentle strings and piano, gratitude
+平凡一天|60|light marimba, acoustic guitar, simple daily happiness
+与猫午睡|60|sleepy soft electric piano, cozy, slow
+灯塔|60|calm hopeful piano, slow ocean-like strings
+# 悲伤|悲伤
+无声告别|60|sorrowful solo piano, very slow, grief, minor key
+孤坟|60|desolate solo erhu, mourning, sparse|古代
+雨中诀别|60|tragic strings and piano, heartbreak in the rain
+遗物|60|fragile piano, faint strings, loss and memory
+碎梦|60|melancholic cello solo with ambient pads
+英雄陨落|60|mournful brass and strings, funeral of a hero, slow
+空房间|60|minimal lonely piano, long reverb, emptiness
+错过|60|bittersweet piano and violin, regret
+战后哀歌|60|elegy for strings, aftermath of war
+泪落无痕|60|soft weeping violin, delicate piano
+末路|60|dark sorrowful cello, hopeless, slow
+思乡|60|lonely xiao flute and strings, homesick|古代
+最后的信|60|quiet piano, trembling strings, final letter
+离人|60|slow guzheng and cello, separation|古代
+失去你之后|60|sad ambient guitar, soft piano, numb
+悔恨|60|heavy low strings, slow piano chords, remorse
+枯叶|60|autumnal melancholy, clarinet and piano
+白发|60|aged tender sadness, solo viola, soft harp
+# 战斗|战斗,紧张
+短兵相接|60|fast action battle music, driving taiko and war drums, staccato strings, brass hits, urgent, intense
+千军万马|60|epic war orchestra, galloping rhythm, huge drums, brass fanfare
+沙场点兵|60|ancient Chinese army, large war drums, horns, commanding|古代
+决战之巅|60|final duel, epic orchestra with choir, dramatic, powerful
+生死追逐|60|relentless chase, fast percussion, staccato strings, 150 bpm|追逐
+刺客|60|swift stealth action, light fast percussion, plucked strings, sharp accents
+围城|60|heavy siege music, slow massive drums, ominous brass
+绝地反击|60|heroic comeback battle, rising strings, pounding drums, triumphant brass
+武馆切磋|60|energetic kung fu fight, Chinese percussion, dizi riffs, 130 bpm|古代
+街头混战|60|gritty rock fight music, distorted guitars, aggressive drums
+枪林弹雨|60|modern military action, electronic percussion, tense brass
+空中缠斗|60|high speed aerial combat, soaring brass, fast strings
+破阵|60|pounding Chinese drums, suona calls, charging army|古代
+魔王之战|60|dark epic boss battle, choir, organ, furious drums
+机甲出击|60|hybrid industrial metal and orchestra, mecha battle, 140 bpm|科幻
+困兽之斗|60|desperate low strings, erratic percussion, struggling
+骑兵突袭|60|galloping strings and horns, cavalry charge
+胜利凯旋|60|triumphant orchestral march, bright brass, victory|欢快
+热血擂台|60|adrenaline rock with electronic beats, tournament, 128 bpm
+暴风前夕|60|ominous build up, slow war drums, tense strings before battle
+末日决战|60|apocalyptic orchestra, enormous drums, choir, chaos
+双雄对决|60|dramatic spaghetti-style duel, tense guitar, tolling bell
+# 科幻|科幻
+深空|60|sci-fi ambient, vast analog synth pads, slow evolving, mysterious deep space, subtle arpeggio
+赛博都市|60|dark cyberpunk synth bass, industrial beat, neon city, 100 bpm
+星际远航|60|majestic space orchestral, wide synths, wonder and exploration
+人工智能|60|cold minimal electronic, glitchy blips, precise pulses
+时空穿梭|60|swirling arpeggios, time travel, accelerating synths
+外星文明|60|alien ambient, strange microtonal textures, mysterious
+废土独行|60|desolate post-apocalyptic ambient, distorted guitar drones
+未知实验|60|curious electronic textures, clinical pulses, discovery
+虚拟世界|60|dreamy digital synth, bright arpeggios, virtual reality
+机械之心|60|emotional piano with robotic glitches, android feelings|舒缓
+太空战舰|60|powerful sci-fi march, brass and synth, fleet|战斗
+黑洞|60|enormous dark drone, slow gravitational swells|紧张
+系统觉醒|60|futuristic rising synths, activation, confident electronic beat
+殖民星球|60|hopeful sci-fi ambient, warm pads, new world|舒缓
+数据追踪|60|fast techno pulse, hacking, tense, 128 bpm|紧张
+失重漂流|60|weightless slow ambient, soft bells in space|舒缓
+克隆人|60|unsettling clinical ambient, repeating detuned motif|悬疑
+霓虹追击|60|high speed synthwave chase, 150 bpm|追逐
+# 诙谐|诙谐,欢快
+市井趣事|60|playful comedic underscore, pizzicato strings, bassoon, woodblock, light bouncing rhythm, mischievous
+笨贼|60|sneaky cartoon tiptoe music, pizzicato, clarinet, silly
+鸡飞狗跳|60|frantic slapstick comedy, fast xylophone, tuba, chaos
+尴尬时刻|60|awkward comedy, slow tuba, sparse plucks, pauses
+欢喜冤家|60|flirty comic waltz, clarinet and strings
+小聪明|60|clever quirky tune, muted trumpet, finger snaps, walking bass
+吃货日常|60|bouncy ukulele, kazoo, cheerful cooking
+宠物捣蛋|60|cute mischievous marimba and flute
+衙门闹剧|60|comic Chinese folk, sanxian, woodblock, small gongs|古代
+师徒斗嘴|60|humorous Chinese plucked strings, playful dizi|古代
+吹牛大王|60|pompous comic march, tuba and piccolo
+糊涂侦探|60|goofy detective jazz, bassoon, walking bass|悬疑
+赶集|60|lively folk accordion and fiddle, busy fun market
+慌张出门|60|rushed comic piano, quick woodblock ticks
+# 浪漫|浪漫,舒缓
+初见|60|shy romantic piano, light strings, first meeting
+心动|60|sweet acoustic guitar, glockenspiel, crush
+月下定情|60|romantic guzheng and strings, moonlit vow|古代
+告白|60|building romantic piano ballad instrumental
+共舞|60|graceful waltz, warm strings, dancing couple
+海边牵手|60|breezy acoustic guitar, soft percussion, seaside love
+甜蜜日常|60|cute light pop instrumental, ukulele and bells
+暧昧|60|slow sensual jazz, soft saxophone, warm electric piano
+异地思念|60|longing piano and cello, distant love|悲伤
+婚礼誓言|60|elegant wedding strings and harp, tender
+星空下|60|dreamy ambient piano, starry night romance
+重新相爱|60|hopeful tender piano and violin
+# 西方奇幻|奇幻
+骑士远征|60|heroic medieval orchestral adventure, horns, strings
+精灵之森|60|enchanted celtic harp, flute, soft choir vowels|舒缓
+巨龙苏醒|60|massive low brass, dark choir, awakening dragon|紧张
+酒馆欢歌|60|medieval tavern dance, fiddle, lute, tambourine|欢快
+魔法课堂|60|whimsical celesta, playful strings, magic school
+王城|60|regal medieval fanfare, noble strings, castle
+女巫小屋|60|quirky dark harpsichord, bubbling pizzicato
+暗夜城堡|60|gothic organ and strings, vampire castle|恐怖
+海盗船|60|swashbuckling accordion, fiddle, drums, sea adventure
+神殿遗迹|60|mystical ancient choir vowels, deep bells, ruins|舒缓
+吟游诗人|60|solo lute, gentle medieval ballad|舒缓
+北境寒风|60|nordic folk, tagelharpa, deep frame drums, cold
+# 历史权谋|古代
+朝堂对弈|60|solemn low guqin, slow drum, restrained strings, court politics|紧张
+帝王登基|60|majestic Chinese imperial ceremony, bronze bells, huge drums, brass
+后宫心计|60|delicate pipa over uneasy strings, palace scheming|紧张
+王朝落日|60|grand sorrowful orchestra with erhu, fall of a dynasty|悲伤
+密诏|60|hushed tense strings, soft wooden percussion, secret edict|紧张
+运筹帷幄|60|strategic calm guzheng ostinato, low drums, thoughtful
+民国风云|60|1930s Shanghai jazz, muted trumpet, clarinet, vintage
+谍影上海|60|1930s spy noir, tango rhythm, violin, suspense|悬疑
+烽火年代|60|wartime strings and snare drum, solemn, resilient
+丝绸之路|60|Central Asian strings, hand drums, caravan journey
+# 片头|片头
+说书开场|6|very short Chinese storytelling intro jingle, sanxian and pipa riff, wooden clapper, ends with a final hit
+暖声开场|6|short modern audiobook intro logo, warm piano chord and soft bells, uplifting, resolves and ends
+悬疑开场|6|short dark thriller intro sting, low piano hit, tense strings, ends with a deep boom|悬疑
+武侠开场|6|short heroic wuxia intro, dizi flourish, war drum hits, strong ending|古代
+仙侠开场|6|short ethereal Chinese fantasy intro, guzheng sweep, soft choir, final bell|仙侠
+科幻开场|6|short futuristic intro logo, rising synth, digital chime, clean ending|科幻
+恐怖开场|6|short horror intro, detuned music box, dissonant string swell, abrupt end|恐怖
+都市开场|6|short upbeat modern intro, acoustic guitar strum, claps, clean ending|都市
+童话开场|6|short whimsical fairy tale intro, celesta and harp, sparkling ending
+历史开场|6|short grand historical intro, big drum and brass chord, solemn ending|古代
+浪漫开场|6|short romantic intro, gentle piano phrase and strings, resolves
+喜剧开场|6|short comedic intro, pizzicato and bassoon, cheeky final note|诙谐
+新闻开场|6|short energetic news intro, pulsing strings, bright brass, ending hit
+史诗开场|6|short epic orchestral intro, rising brass, massive final hit
+爵士开场|6|short jazzy intro, piano lick, upright bass, cymbal ending
+# 片尾|片尾
+温柔落幕|15|short gentle outro, solo piano, slowing down, final soft chord|舒缓
+古风落幕|15|short Chinese outro, guqin and xiao, fading final note|古代
+悬念落幕|10|short cliffhanger outro, tense strings rising then a single low hit|紧张,悬疑
+欢乐落幕|10|short cheerful outro, acoustic guitar and bells, happy final chord|欢快
+史诗落幕|15|short triumphant orchestral outro, big final chord
+科幻落幕|10|short synth outro, slow descending pads, clean ending|科幻
+未完待续|8|short suspenseful to be continued sting, low brass swell, final drum|紧张
+晚安落幕|15|short lullaby outro, music box and soft pads, fade|舒缓
+# 转场音乐|转场
+琴音过场|6|very short gentle piano transition, a few notes, resolves|舒缓
+古筝过场|6|very short guzheng transition phrase, elegant, resolves|古代
+紧张过场|6|very short tense string transition, ending with a low hit|紧张
+欢快过场|6|very short cheerful pizzicato transition, light ending|欢快
+神秘过场|6|very short mysterious celesta and harp transition|悬疑
+战鼓过场|6|very short war drum transition, powerful ending hit|战斗
+吉他过场|6|very short warm acoustic guitar transition|舒缓
+电子过场|6|very short modern synth transition, clean ending|科幻
+竹笛过场|6|very short bamboo flute transition phrase, airy|古代
+# 童话|童话
+森林小屋|60|whimsical fairy tale, celesta, flute, soft strings, cozy cottage|舒缓
+小动物派对|60|cheerful children's instrumental, xylophone, recorder, bouncy|欢快
+睡前故事|60|bedtime story music, soft music box, warm pads, slow|舒缓
+会飞的船|60|magical children's adventure, sweeping strings, bells, wonder
+糖果王国|60|sparkling toy piano, glockenspiel, light waltz, sweet|欢快
+迷路的小熊|60|gentle curious clarinet and pizzicato, slightly sad, tender
+# 励志史诗|史诗
+黎明将至|60|hopeful epic orchestra, slow build, bright brass, dawn after darkness
+万里长征|60|determined orchestral march, long journey, steady drums, perseverance
+逐梦|60|inspiring piano ostinato, soaring strings, modern epic
+山河壮阔|60|wide majestic Chinese orchestral landscape, horns and dizi, grand
+少年远行|60|optimistic adventurous strings, acoustic guitar, setting out
+重生|60|emotional epic, solo cello growing into full orchestra, rebirth

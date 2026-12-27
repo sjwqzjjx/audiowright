@@ -56,6 +56,20 @@ struct SoundSuggestion: Codable, Hashable, Identifiable, Sendable {
             ($0.matches(event) || $0.id == preferredID || (!prompt.isEmpty && $0.matches(prompt))) }
     }
 
+    /// 自动选用的素材：用户指定的 → 用户自己的 → 内置素材库 → 程序合成的预设。
+    func choice(in assets: [SoundAsset], library: BuiltinSounds = .shared) -> SoundChoice? {
+        if let preferredID {
+            if let own = assets.first(where: { $0.id == preferredID && $0.kind == kind && $0.isUsable }) { return .local(own) }
+            if let sound = library[preferredID], sound.kind == kind { return .builtin(sound) }
+        }
+        let found = matches(in: assets)
+        if let own = found.first(where: { !SoundPreset.isBuiltin($0.id) && !BuiltinSound.isBuiltin($0.id) }) { return .local(own) }
+        if let sound = library.matches(event: event, kind: kind).first {
+            return assets.first { $0.isUsable && SoundReference($0) == sound.reference }.map(SoundChoice.local) ?? .builtin(sound)
+        }
+        return found.first.map(SoundChoice.local)
+    }
+
     /// 重新分析时保留用户的决定。原文没变就整条沿用，变了只留下可复用的选择。
     func keeping(_ old: SoundSuggestion, segmentID: Int64) -> SoundSuggestion {
         if old.evidence == evidence && old.occurred == occurred && old.segmentID == segmentID { return old }
@@ -77,6 +91,24 @@ struct SoundSuggestion: Codable, Hashable, Identifiable, Sendable {
     func canGenerate(in library: [SoundAsset]) -> Bool {
         occurred && state == .accepted && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && matches(in: library).isEmpty
+    }
+}
+
+/// 建议选用的素材：已经在项目里，或者在内置素材库里、用时再下载。
+enum SoundChoice: Equatable {
+    case local(SoundAsset), builtin(BuiltinSound)
+
+    var id: String {
+        switch self {
+        case .local(let asset): asset.id
+        case .builtin(let sound): sound.assetID
+        }
+    }
+    var name: String {
+        switch self {
+        case .local(let asset): asset.name
+        case .builtin(let sound): sound.name
+        }
     }
 }
 
@@ -152,6 +184,9 @@ enum SoundDirector {
         "紧张": ("music", "情绪骤变，低沉克制的紧张配乐"),
         "舒缓": ("music", "紧张消退，温和舒缓的弦乐过渡")
     ]
+
+    /// 事件 → 素材类别。
+    static var kinds: [String: String] { catalog.mapValues(\.kind) }
 
     static func analyze(_ lines: [SoundLine], consent: Set<String>,
                         previous: [SoundSuggestion]) throws -> [SoundSuggestion] {

@@ -1,0 +1,317 @@
+# 雨|雨声,下雨
+屋檐夜雨|steady night rain falling on a tiled roof with water dripping from the eaves, outdoor ambience
+蒙蒙细雨|very light drizzle, soft delicate rain on grass
+倾盆大雨|torrential downpour, extremely heavy rain pouring
+窗外雨声|rain heard from inside a quiet room, drops tapping on the window glass
+雨打芭蕉|raindrops pattering on large banana leaves in a garden
+雨打油纸伞|rain falling on a paper umbrella, close perspective drops
+铁皮屋顶雨|heavy rain falling on a metal roof, loud steady patter
+雷雨交加|heavy thunderstorm, pouring rain with frequent rolling thunder|雷声
+远雷夜雨|gentle night rain with soft distant thunder rumbling|雷声
+林中落雨|rain falling through dense forest leaves
+雨落湖面|rain falling onto the surface of a calm lake
+雨中长街|rain on an empty city street at night, occasional car passing on wet asphalt
+雨中车内|rain hitting the roof of a parked car heard from inside
+雨刮器与雨|inside a moving car in the rain, windshield wipers sweeping rhythmically
+雨后滴水|after the rain, slow water drops falling from leaves and gutters
+帐篷夜雨|rain pattering on a canvas tent at night
+雨中竹林|rain falling in a bamboo grove, leaves rustling
+山间暴雨|violent rainstorm in the mountains with gusting wind
+排水沟急流|rain water rushing down a gutter and into a storm drain
+冰雹|hailstones hitting the ground and a roof, hailstorm
+# 风雪|风声
+旷野寒风|cold howling wind blowing across an open plain, desolate
+窗缝风声|wind whistling through a gap in a window, eerie
+山顶狂风|very strong gusting wind on a mountain peak
+沙漠风沙|desert wind blowing sand, dry hissing
+暴风雪|raging blizzard, howling snow storm wind
+落雪静夜|very quiet snowy night, faint soft wind
+春风拂叶|gentle spring breeze rustling fresh leaves
+秋风落叶|autumn wind blowing dry leaves along the ground
+竹林风声|wind in a bamboo forest, bamboo stalks creaking and leaves rustling
+松涛|wind roaring through tall pine trees like waves
+草原长风|wide steppe wind blowing through tall grass
+台风过境|typhoon, violent wind and debris rattling
+屋内听风|strong wind outside heard from inside an old wooden house, walls creaking
+峡谷回风|strong wind blowing and howling through a canyon
+旗帜猎猎|large cloth banners flapping in strong wind
+高空气流|high altitude air rushing past, continuous wind
+冰原|frozen arctic plain, icy wind and distant ice cracking
+风铃轻响|light breeze with a few wind chimes ringing softly
+# 水域|水声
+海滩浪涌|ocean waves rolling onto a sandy beach, gentle surf, wide open ambience
+礁石惊涛|powerful waves crashing against rocks
+深海|deep underwater ambience, muffled low rumble
+水下气泡|underwater ambience with streams of bubbles rising
+山涧溪流|small mountain stream babbling over stones
+大河奔流|wide powerful river flowing fast
+瀑布近处|huge waterfall roaring up close
+远处瀑布|distant waterfall in a quiet valley
+湖畔微波|small lake waves lapping gently at the shore
+池塘蛙鸣|pond at night with many frogs croaking
+江边夜泊|night river, water lapping against a moored wooden boat
+码头|harbor ambience, water slapping against docks, ropes creaking, seagulls
+温泉|hot spring bubbling gently, water trickling
+庭院流水|garden fountain with a small trickle of water into a stone basin
+竹筒惊鹿|Japanese garden, trickling water and an occasional bamboo knock
+溶洞滴水|cave with water drops echoing into a pool
+下水道|sewer tunnel ambience, flowing water with echo
+沼泽|swamp ambience, bubbling mud, insects and strange birds
+暴风海面|stormy open sea, huge waves and strong wind
+冰河开裂|ice on a frozen river creaking and cracking
+# 山林田野|自然
+清晨鸟鸣|early morning forest ambience, many small birds chirping, light breeze through leaves
+深林幽静|deep quiet forest, occasional bird call, faint rustling
+夏夜虫鸣|summer night countryside, crickets chirping steadily, distant frogs
+盛夏蝉鸣|loud cicadas buzzing on a hot summer day
+热带雨林|tropical rainforest, exotic birds, insects, dense jungle
+夜晚丛林|jungle at night, loud insects and mysterious animal calls
+夜半枭鸣|dark forest at night, owl hooting occasionally, light wind
+狼嚎荒野|wilderness at night with distant wolves howling
+乌鸦枯林|bleak dead forest, crows cawing, dry wind
+田间午后|farmland in the afternoon, skylarks, distant insects, breeze
+稻田蛙声|rice fields at night, chorus of frogs and insects
+麦浪|wind sweeping through a ripe wheat field, dry stalks brushing
+农家院落|farmyard with chickens clucking, a dog barking far away
+牧场|pasture with cows mooing and cowbells ringing
+羊群|flock of sheep bleating on a hillside
+蜂场|bees buzzing around hives
+果园|orchard with bees, songbirds and soft breeze
+山谷回声|quiet mountain valley, distant bird calls echoing
+荒漠夜晚|desert at night, sparse insects, faint wind
+湿地水鸟|wetland with ducks, geese and other water birds calling
+篝火营地|campfire crackling outdoors at night with crickets
+竹林鸟语|birds singing in a peaceful bamboo forest
+秋夜蟋蟀|a few lonely crickets on a cool autumn night
+雪林|silent snow covered forest, branches creaking, snow falling from trees
+# 古代市井|古代
+古镇集市|busy outdoor traditional market, crowd murmuring, distant vendors, footsteps, no clear speech
+茶馆人声|indoor teahouse ambience, quiet crowd chatter, porcelain cups clinking
+酒楼喧闹|noisy old tavern, many people drinking and laughing, cups and bowls
+客栈大堂|old inn hall, quiet diners, wooden stools moving, bowls clinking
+青石长街|old stone street, pedestrians walking, a wooden cart rolling by
+夜市灯会|festive night fair, cheerful crowd, distant drums and gongs
+庙会|temple fair, large happy crowd, distant suona and drums
+深夜更声|silent ancient town at night, distant wooden clapper of a night watchman
+铁匠铺|blacksmith workshop, hammer striking an anvil, bellows and fire
+学堂|old classroom, children murmuring as they read aloud together, indistinct
+药铺|quiet traditional medicine shop, wooden drawers sliding, mortar and pestle grinding
+染坊|traditional dye workshop, water splashing, wet cloth being wrung
+磨坊|watermill interior, wooden gears turning and grain grinding
+驿站马厩|horse stable, horses snorting, shifting hooves and hay
+渡口|ancient river ferry crossing, water, oars and distant voices
+戏园后台|backstage of an old opera theatre, muffled gongs, drums and audience
+当铺算盘|an abacus being used, wooden beads clicking and clacking in a quiet room
+书肆|quiet ancient bookshop, pages turning, light street noise outside
+赌坊|gambling den, dice rattling in a bowl, excited crowd
+车马街市|ancient street with horses, wooden carriages and crowd noise
+# 宫廷宗教|古代
+空旷大殿|water dripping slowly in a huge empty stone hall with long echo
+宫廷宴会|ancient royal banquet, soft plucked strings, crowd murmur, clinking cups
+朝堂低语|large hall with court officials murmuring quietly, reverberant
+佛寺晨钟|Buddhist temple morning, large bell ringing slowly, birds
+僧人诵经|monks chanting low in a temple with wooden fish percussion, indistinct
+道观清修|quiet mountain temple, small bells in the breeze, distant birds
+祠堂|old ancestral hall, quiet, candles flickering, faint creaks
+大教堂|vast cathedral interior ambience, soft reverberant footsteps and murmurs
+教堂管风琴远声|distant pipe organ playing softly inside a large church
+御花园|palace garden, songbirds, small stream, light breeze
+冷宫|deserted old palace courtyard, lonely wind, a loose shutter creaking
+祭坛|ritual ceremony, slow deep drums and low humming voices
+# 战场军旅|战争
+两军厮杀|medieval battlefield, swords clashing, men shouting, horses
+远处战鼓|distant war drums beating slowly before battle
+军营夜晚|ancient army camp at night, campfires, distant soldiers talking, horses
+骑兵冲锋|large cavalry charge, hundreds of galloping horses and battle cries
+攻城|medieval battle, crowd of soldiers shouting, swords clashing and rocks crashing
+箭雨|volley after volley of arrows whistling through the air
+战后荒场|aftermath of battle, crackling fires, crows, cold wind
+行军|large army marching in step on dirt, armor rattling
+校场操练|soldiers training outdoors, shouting in unison, wooden weapons striking
+现代战场|modern battlefield, distant gunfire and explosions
+战壕炮火|trench warfare, artillery shells exploding in the distance
+空袭警报|air raid sirens wailing over a city
+坦克推进|tanks rolling forward, heavy engines and tracks
+海战|naval cannon battle, booming guns and splashing water
+# 城市街道|城市
+白天街道|city street traffic ambience, cars passing by, distant horns
+深夜街头|quiet city street late at night, distant traffic hum
+堵车|traffic jam, many car horns honking, idling engines
+高架桥下|under a highway overpass, constant vehicle rumble above
+步行街|busy pedestrian shopping street, crowd chatter and footsteps
+早市|morning vegetable market, crowd bargaining, indistinct
+夜宵摊|street food stall at night, sizzling wok, people chatting
+公园午后|city park, children playing far away, birds, light breeze
+广场|large public square, scattered crowd, pigeons flapping
+游乐园|amusement park, rides whirring, distant screams of joy, crowd
+建筑工地|construction site, hammering, drilling and machinery
+居民小区|residential courtyard, distant children, a bicycle bell, birds
+小巷|narrow alley, distant voices, an air conditioner humming
+地下通道|pedestrian underpass, echoing footsteps
+天台|city rooftop, wind and faint traffic far below
+加油站|gas station, cars stopping, pump humming
+停车场|underground parking garage, ventilation hum, echoing car tires squeaking
+警笛远去|police siren wailing in the distance, city traffic at night
+烟花夜|distant fireworks booming and crackling, crowd cheering
+球场外|a large crowd cheering and roaring in a stadium in the distance
+# 室内生活|室内
+安静房间|quiet room tone, very soft air, faint clock ticking
+柴火炉边|crackling wood fire in a fireplace, warm quiet room
+厨房做饭|home kitchen, chopping vegetables, pan sizzling
+家庭聚餐|family dinner, dishes clinking, soft happy chatter, indistinct
+客厅电视|living room with a muffled television playing in another room
+浴室淋浴|shower running in a tiled bathroom
+洗衣房|washing machine tumbling steadily
+老宅深夜|old house at night, wooden floor creaks, slow clock
+阁楼|dusty attic, wind outside, wooden beams creaking softly
+地下室|damp basement, dripping pipe, low electrical hum
+卧室空调|bedroom with a soft air conditioner hum
+老式风扇|old electric fan rotating with a gentle rattle
+婴儿房|baby room, soft music box and gentle breathing
+空屋|quiet empty house, wind outside and slow dripping water
+儿童房|children playing with toys in a room, giggling
+储物仓库|metal clanging and echoing in a large empty warehouse
+# 公共场所|室内
+咖啡馆|coffee shop, quiet chatter, espresso machine, cups
+餐厅|busy restaurant, cutlery, plates, crowd conversation
+酒吧|crowded bar, loud chatter, glasses clinking, muffled music
+夜店门外|muffled nightclub bass heard from outside
+图书馆|quiet library, pages turning, soft footsteps, rare cough
+教室课间|children talking and laughing loudly in a classroom
+考场|silent exam room, pencils writing on paper, clock ticking
+办公室|open plan office, keyboards typing, phones ringing softly
+会议室|meeting room, people settling, papers shuffling, low murmur
+医院走廊|hospital corridor, distant monitor beeps, footsteps, trolleys
+病房监护|hospital room, steady heart monitor beeping, ventilator
+手术室|operating room, monitor beeps, metal instruments, soft suction
+警局|police station, phones ringing, typing, radio chatter, indistinct
+法庭|courtroom murmuring, wooden benches creaking
+监狱|prison block, metal doors clanging, echoing distant voices
+商场|shopping mall, large crowd echo, soft background music
+超市|supermarket, checkout scanner beeps, shopping carts
+电影院|cinema before the film, audience murmuring, popcorn rustling
+博物馆|museum hall, quiet footsteps, whispered voices with long reverb
+健身房|gym, weights clanking, treadmills running
+游泳馆|indoor swimming pool, splashing, echoing voices
+体育馆|basketball arena, sneakers squeaking, ball bouncing, cheering
+剧场开场前|theatre audience settling before a performance, orchestra tuning
+录音室静音|dead quiet studio, very faint electronic hiss
+网吧|internet cafe, many keyboards and mouse clicks, computer fans
+酒店大堂|hotel lobby, soft footsteps on marble, suitcases rolling, quiet talk
+银行大厅|bank hall, quiet queue, counting machine, soft announcements
+电梯内|inside a moving elevator, low motor hum
+拍卖厅|auction room, excited murmuring crowd
+宴会厅|formal party, elegant crowd chatter, glasses clinking
+# 交通出行|交通
+高铁车厢|inside a moving train, steady low rumble and rushing air
+绿皮火车|inside an old train, rhythmic wheels clacking on rail joints
+火车站|railway station hall, crowd, rolling luggage, echoing announcements, indistinct
+地铁车厢|inside an old metro train in a tunnel, rhythmic wheels clacking on rails
+地铁站台|subway platform, a train arriving, doors beeping
+汽车行驶|inside a car driving on a highway, road noise
+公交车内|inside a city bus, diesel engine, brakes hissing
+飞机客舱|airplane cabin in flight, constant jet engine hum
+机场大厅|airport terminal, crowd, luggage wheels, chime announcements, indistinct
+直升机内|inside a helicopter, loud rotor blades
+轮船甲板|ship deck at sea, engine rumble, waves and wind
+木船航行|old wooden sailing ship, hull creaking, sails flapping, waves
+船舱|inside a ship cabin, creaking wood, muffled water
+马车行进|inside a horse carriage moving on a dirt road, wheels and hooves
+雪橇|sleigh gliding on snow with small bells
+摩托车队|group of motorcycles cruising on a road
+乡间单车|riding a bicycle on a gravel country path
+隧道|cars driving through a long road tunnel, roaring echo
+潜艇|inside a submarine, sonar pings, low hum, hull groaning
+飞艇|airship cabin, slow propellers and creaking ropes
+# 工业机械|机械
+工厂车间|factory floor, heavy machines running rhythmically
+纺织厂|textile mill, many looms clattering
+发电机房|generator room, loud steady electrical hum
+锅炉房|boiler room, hissing steam, pipes rattling
+服务器机房|server room, many cooling fans whirring
+印刷厂|printing press running fast, paper feeding
+矿井|hammering and chipping on rock in an echoing cave
+炼钢厂|loud industrial factory machinery with metal banging and clanking
+木工坊|carpentry workshop, hand saw and planing wood
+修车铺|mechanic working in a garage, an electric impact wrench and metal tools clanking
+蒸汽机房|steam engine pistons pumping and hissing
+钟表铺|clock shop, dozens of clocks ticking
+实验室|laboratory, bubbling liquids, soft electronic beeps, fans
+废弃工厂|abandoned factory, wind through broken windows, loose metal creaking
+变电站|electrical substation, strong buzzing hum
+# 恐怖阴森|恐怖,紧张
+地牢|dark stone dungeon ambience, slow water drips echoing, low rumble
+古墓|ancient tomb, cold hollow air, sand trickling, deep silence
+乱葬岗|graveyard at night, cold wind, crows, eerie atmosphere
+鬼宅|haunted house, creaking floors, faint ghostly whispers
+低语缠绕|many creepy whispering voices surrounding the listener, unintelligible
+深渊|bottomless dark abyss, deep evil drone, distant groans
+废弃医院|electrical buzzing of a fluorescent light in an empty room, metal creaking in the distance
+密室|sealed room, oppressive low hum, faint heartbeat
+血色祭典|dark cult ritual, low ominous chanting and slow drum
+迷雾|thick fog, eerie wind, unsettling distant tones
+阴兵过境|ghost army passing, distant ethereal marching and chains
+心跳逼近|slow heavy heartbeat in darkness, tense breathing
+虫群|swarm of insects crawling and skittering
+丧尸围城|crowd of zombies groaning and shuffling
+下水怪物|dark tunnel, something large breathing in the distance, dripping water
+诡异八音盒|slow broken music box playing in an empty room, eerie
+# 奇幻仙侠|奇幻
+仙境|heavenly fairyland, shimmering chimes, soft airy tones, gentle water
+灵气涌动|magical energy flowing, soft glowing hum and sparkles
+云海|floating above a sea of clouds, soft wind and ethereal tones
+灵泉|enchanted spring, sparkling water with magical chimes
+炼丹房|alchemy furnace burning, bubbling cauldron, low fire roar
+法阵运转|magic circle rotating, pulsing low energy hum
+魔界|demonic realm, lava bubbling, deep growls, burning wind
+龙巢|a huge monster breathing slowly and growling in a cave, fire crackling
+幽冥地府|underworld, ghostly wails, cold wind, chains dragging
+精灵森林|enchanted forest, tiny fairy bells, magical birds
+剑冢|wind blowing with metal wind chimes ringing and humming
+秘境洞天|mysterious crystal cave, resonant ringing and water drops
+魔法学院|great magical hall, floating candles, whispered spells, soft sparkles
+渡劫雷云|supernatural storm cloud, crackling lightning gathering, deep rumble|雷声
+时空裂隙|rift in space and time, warping whooshes and unstable energy
+结界|protective magic barrier, constant soft shimmering hum
+# 科幻未来|科幻
+飞船舰桥|spaceship bridge, computer beeps, low engine hum
+飞船引擎室|spaceship engine room, powerful pulsing reactor
+太空静默|deep space ambience, vast low drone
+空间站走廊|space station corridor, air vents, distant airlock hiss
+休眠舱|a medical monitor beeping slowly with a soft hiss of air
+未来都市|futuristic city, flying vehicles passing, electronic hum
+赛博雨夜|cyberpunk street at night, rain, neon buzz, distant synthetic music|雨声
+全息机房|computer room with electronic beeps and a steady electric hum
+外星荒原|alien planet surface, strange wind and unknown creatures
+机甲舱|robot motors whirring with electronic beeping
+虚拟空间|virtual reality space, soft digital glitches and tones
+末日废土|howling wind in abandoned ruins, a loose metal sheet banging and creaking
+红色警报|spaceship red alert, repeating alarm, tense hum|紧张
+传送枢纽|a steady deep electrical hum with a pulsing sci-fi energy field
+实验体培养室|laboratory with bubbling tanks and low electrical hum
+无线电噪声|radio static with drifting faint signals
+# 灾难|灾难
+森林大火|forest fire, roaring flames and falling branches
+房屋着火|burning building, loud fire, wood collapsing
+地震|earthquake, deep ground rumble, objects rattling and falling
+洪水|flood water rushing violently through a street
+雪崩|avalanche, massive roaring snow sliding down
+火山喷发|volcano erupting, deep explosions and falling rocks
+沙尘暴|massive sandstorm, roaring wind full of sand
+沉船|sinking ship, metal groaning, water pouring in
+塌方|cave collapsing, falling rocks and dust
+人群恐慌|panicked crowd screaming and running
+废墟|ruins after disaster, small debris falling, distant sirens
+# 人群|人群
+人群低语|many people murmuring and whispering in a large reverberant hall
+热烈欢呼|large crowd cheering loudly and continuously
+掌声雷动|big audience applauding for a long time
+愤怒人群|angry mob shouting and protesting, indistinct
+哄堂大笑|audience laughing together repeatedly
+婚礼|festive wedding crowd, cheerful chatter, celebration
+葬礼|a church bell tolling slowly in the distance, light rain and wind
+儿童操场|school playground, many children shouting and playing
+球迷呐喊|football fans chanting rhythmically, stadium
+记者发布会|press conference, many camera shutters clicking, reporters shouting
+集会演讲|outdoor rally crowd listening and reacting, distant loudspeaker, indistinct
+街头卖艺|street performance, gathered crowd clapping along, hand drum

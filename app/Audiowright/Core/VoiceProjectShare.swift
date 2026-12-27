@@ -34,7 +34,8 @@ enum VoiceProjectShare {
         else { return [] }
         let directory = try SoundFiles.folder(source, create: false)
         return try SoundFiles.index(directory).filter { asset in
-            asset.shareable && !SoundPreset.isBuiltin(asset.id) && used.contains(SoundReference(asset))
+            asset.shareable && !SoundPreset.isBuiltin(asset.id) && !BuiltinSound.isBuiltin(asset.id)
+                && used.contains(SoundReference(asset))
                 && (try? SoundFiles.check(asset, root: source)) != nil
         }
     }
