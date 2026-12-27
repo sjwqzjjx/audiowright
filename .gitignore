@@ -31,6 +31,9 @@ app/Packages/AWCore/Sources/AWCore/awcore.swift
 # XcodeGen 生成的工程
 spikes/XpcSpike/XpcSpike.xcodeproj/
 
+# 界面样稿，只留在本机
+spikes/UIPrototype/
+
 # 开发用的模型本地副本（scripts/localize-models.sh）
 /models/
 
