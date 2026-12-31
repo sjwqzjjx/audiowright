@@ -134,6 +134,26 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertEqual(store.bookStatus, core)
     }
 
+    func testVolumeProgressIgnoresUnnarratedChapters() async throws {
+        let store = try await open(TestBooks.small, structure: .volumes)
+        let volume = try XCTUnwrap(store.volumes.first)
+        let chapters = store.chapters(in: volume.id)
+        XCTAssertEqual(chapters.count, 2)
+        let body = try XCTUnwrap(chapters.first)
+        let skipped = try XCTUnwrap(chapters.last)
+        try store.project.setChapterNarrate(chapterId: skipped.id, narrate: false)
+        store.chapters = try store.project.chapters()
+        XCTAssertEqual(store.volumeStatus(volume.id), try store.project.volumeRenderStatus(volumeId: volume.id))
+
+        // 模拟正文全部就绪，不朗读的章仍有待合成句。
+        var status = try XCTUnwrap(store.chapterStatus[body.id])
+        XCTAssertGreaterThan(status.total, 0)
+        status.ready = status.total
+        status.estRemainingMs = 0
+        store.chapterStatus[body.id] = status
+        XCTAssertEqual(store.volumeStatus(volume.id).readyFraction, 1)
+    }
+
     /// 播放高亮跑到还没读入的分页时，先补读到那一句。
     func testEnsureLoadedPagesUntilSegment() async throws {
         let store = try await open(TestBooks.big(chapters: 1, sentences: 450))

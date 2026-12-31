@@ -16,7 +16,7 @@ struct ChapterVolumeRow: View {
 
     var body: some View {
         let s = store.volumeStatus(volume.id)
-        let progress = s.total == 0 ? 0 : Double(s.ready) / Double(s.total)
+        let progress = s.readyFraction
         Button(action: toggle) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {

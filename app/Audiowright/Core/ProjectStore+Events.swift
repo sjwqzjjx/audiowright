@@ -4,6 +4,12 @@
 import AWCore
 import Foundation
 
+extension RenderStatus {
+    var readyFraction: Double {
+        total > 0 ? Double(ready) / Double(total) : 0
+    }
+}
+
 /// 渲染事件 → 句子状态、失败原因；有变化的章在后台节流重查，全书进度由各章相加（不扫全书）。
 extension ProjectStore {
     func apply(_ events: [CoreEvent]) {
@@ -90,29 +96,25 @@ extension ProjectStore {
         refreshingChapters = false
     }
 
-    /// 全书进度 = 朗读的章各自进度之和（与 Project.bookRenderStatus 口径相同），只在内存里加。
-    func recomputeBookStatus() {
+    /// 全书和分卷都只汇总参与朗读的章节，与核心的渲染范围一致。
+    private func narratedStatus(in chapters: [ChapterInfo]) -> RenderStatus {
         let zero = RenderStatus(total: 0, ready: 0, failed: 0, rendering: 0, estRemainingMs: 0)
-        let sum = chapters.filter(\.narrate).reduce(zero) { acc, c in
-            guard let s = chapterStatus[c.id] else { return acc }
+        return chapters.reduce(zero) { acc, c in
+            guard c.narrate, let s = chapterStatus[c.id] else { return acc }
             return RenderStatus(total: acc.total + s.total, ready: acc.ready + s.ready, failed: acc.failed + s.failed,
                                 rendering: acc.rendering + s.rendering, estRemainingMs: acc.estRemainingMs + s.estRemainingMs)
         }
+    }
+
+    func recomputeBookStatus() {
+        let sum = narratedStatus(in: chapters)
         if sum != bookStatus { bookStatus = sum }
     }
 
-    /// 卷的进度：卷内各章状态之和。
     func volumeStatus(_ volumeID: Int64) -> RenderStatus {
-        chapters(in: volumeID).reduce(RenderStatus(total: 0, ready: 0, failed: 0, rendering: 0, estRemainingMs: 0)) { acc, c in
-            guard let s = chapterStatus[c.id] else { return acc }
-            return RenderStatus(total: acc.total + s.total, ready: acc.ready + s.ready, failed: acc.failed + s.failed,
-                                rendering: acc.rendering + s.rendering, estRemainingMs: acc.estRemainingMs + s.estRemainingMs)
-        }
+        narratedStatus(in: chapters(in: volumeID))
     }
 
     /// 全书完成度 0…1。
-    var bookFraction: Double {
-        guard let s = bookStatus, s.total > 0 else { return 0 }
-        return Double(s.ready) / Double(s.total)
-    }
+    var bookFraction: Double { bookStatus?.readyFraction ?? 0 }
 }
